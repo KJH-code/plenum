@@ -85,7 +85,7 @@ Node 18 이상 (컴파일러), Node 20.19 이상 (앱). GitHub Actions가 ubuntu
 
 ## 남은 일 (3단계 리뷰 하·노트북 확인, 0.3.x)
 - 끝난 채팅과 이벤트 버퍼가 서버가 도는 동안 메모리에 계속 남는다 — 개수·시간 상한을 두고 버리기
-- PowerShell 세션 허용: Plenum 이 (도구 Bash·PowerShell, description 뺀 입력, 실제 폴더, blocked_path)를 기억해 같은 요청을 카드 없이 대신 허용하게 바꿨다(D안). 실제 폴더는 Plenum 이 채팅에 붙인 PreToolUse 훅(`--include-hook-events` + `--settings`)이 알려 준 셸 cwd. 노트북에서 장면 07(ⓐ~ⓔ, 하위 폴더로 `Set-Location` 한 뒤 같은 명령은 카드)을 다시 녹화해 PowerShell 훅 cwd 가 Set-Location 을 따라가는지 확인 필요
+- PowerShell 세션 허용: Plenum 이 (도구 Bash·PowerShell, description 뺀 입력, 실제 폴더, blocked_path)를 기억해 같은 요청을 카드 없이 대신 허용하게 바꿨다(D안). 실제 폴더는 Plenum 이 채팅에 붙인 PreToolUse 훅(`--include-hook-events` + `--settings`)이 알려 준 셸 cwd. 노트북 녹화 07(2026-11-26, claude 2.1.248)에서 훅 cwd 가 `Set-Location` 을 따라가는 것까지 확인했고 계약 테스트가 재생한다
 - 자동 허용은 Plenum 이 붙인 PreToolUse 훅이 알려 준 실제 폴더가 있을 때만 — 훅이 안 돌거나 `--include-hook-events` 가 없는 버전이면 같은 명령도 매번 카드. 훅 설정은 채팅마다 `<설정 폴더>/hooks/<chatId>.json` 파일로 써서 `--settings <경로>` 로 넘기고(.cmd·.exe 같은 길) 채팅이 끝나면·서버가 다시 켜지면 지운다. 설정 폴더 경로에 `"`·`%` 가 있으면(cmd 가 해석) 훅을 안 붙인다 → 자동 허용 꺼짐
 - 하위 에이전트(Agent·Task) 호출이 나오면 세션 허용 기억을 모두 비운다(하위 에이전트 도구 호출의 훅 cwd 가 그 호출의 실제 폴더인지 진짜 claude 로 확인 전 — 안전한 쪽)
 - 같은 request_id 로 거절 답과 첫 카드 답이 둘 다 갈 수 있다(진짜 claude 는 id 가 UUID 라 실제로 생기기 어렵다)
@@ -93,6 +93,8 @@ Node 18 이상 (컴파일러), Node 20.19 이상 (앱). GitHub Actions가 ubuntu
 - Plenum 서버를 같은 설정 폴더로 둘 띄우면 나중 서버가 시작할 때 앞 서버의 훅 설정 파일을 지운다(이미 띄운 claude 는 시작 때 읽었으면 영향 없음 — 확인 전)
 - Bash 는 addRules 를 session 으로 보내므로 Claude Code 규칙이 명령 글자만 보고, 다른 폴더에서도 다시 묻지 않는다(0.3.x 부터 같음)
 - 같은 프로젝트 동시 응답 경고가 아직 init 전(`starting`) 채팅과 훅으로 보이는 터미널 세션을 세지 않는다
+- 계약 테스트 07 은 사람 답을 녹화 글자만으로 못 가른다(기억으로 처리되는 세션 허용 답이 한 번 허용과 글자가 같다) → `tools/probe/scenes/<장면>.json` 의 답 규칙으로 다시 고른다. 다음 녹화부터는 녹화 도구가 고른 답을 녹화에 남기기
+- Windows 에서 막 끝난 pid 의 시작 시각이 잠깐 더 읽힐 수 있다(`procStartTime`) — 테스트는 5초까지 기다리고 그래도 읽히면 Windows 에서만 그 단언을 건너뛴다(고아 정리는 시작 시각까지 대조해 영향 없음)
 - `main.ts` 의 SIGINT·SIGHUP 연결(그리고 `node --import tsx` 신호 전달)을 자동 테스트로 검사하기(지금은 수동 측정만)
 - (0.3.x) 도구 한 줄 요약이 `command` 를 Bash 에서만 읽어 PowerShell 도구 줄이 "PowerShell" 만 나온다 — `command` 가 있는 도구는 다 명령을 붙이기(노트북 2026-11-15)
 - (0.3.x) 설치본 비교가 Claude Code 관리 파일까지 센다: 캐시 폴더의 `.in_use/<pid>`(세션마다)·`.orphaned_at`(새 버전 설치 때) 때문에 파일 수가 54→56→57 로 늘고 "내용 다름" 오표시 → 비교에서 점으로 시작하는 Claude Code 관리 항목 제외(노트북 2026-11-15)
@@ -102,6 +104,8 @@ Node 18 이상 (컴파일러), Node 20.19 이상 (앱). GitHub Actions가 ubuntu
 
 ### 0.4.0-dev
 - 앱 내부: Claude 채팅 해석을 드라이버(`app/server/provider/claude.ts`, 내부 이벤트 모델 `provider/events.ts`)로 옮겼다. 화면·API는 그대로. 녹화 fixture는 `app/test/fixtures/providers/claude/2.1.323/`, 계약 테스트 `app/test/contract.test.ts`. 컴파일러(루트 패키지)는 바뀌지 않아 0.3.1 그대로
+- PowerShell 도 "이 세션 동안 허용"이 듣는다: Plenum 이 같은 요청을 기억해 대신 허용(폴더는 Plenum 이 붙인 PreToolUse 훅이 알려 준 실제 cwd, nonce 로 흉내 막음, 모르면 자동 허용 안 함). 기억하는 카드는 "허용 · 이 세션 동안 같은 명령은 Plenum이 대신 허용"
+- 녹화 도구 `tools/probe/`(record·redact·scan, 스트리밍 조각 이어 붙여 치환·검사), 녹화 07 `providers/claude/2.1.248/`, 계약 테스트가 버전 폴더 여러 개와 폴더 훅 재생을 지원. 루트에서도 `npm run probe:scan`
 
 ### 0.3.1
 - 컴파일러: 판(variant) 틀. `kit/variants/<이름>.yaml`(하네스 출력에서 빼기·치환·매니페스트 덮어쓰기, 뺀 이름이 남으면 WARN), `plenum-pack --kit/--variant/--variant-file`. 기본은 `kit.yaml` `name`과 같은 판, `variants/`가 없으면 지금과 같은 zip. 앱은 바뀌지 않았다
