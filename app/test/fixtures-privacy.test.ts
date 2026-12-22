@@ -38,7 +38,8 @@ const HOME_PATHS: [string, RegExp][] = [
   // Windows 홈 4형태(X:\Users\·/c/Users/·//c/Users/·/mnt/c/Users/·평탄화 C--Users-) — redact 와 같은 규칙(tools/probe/variants.ts).
   // 예외: 녹화에서 홈을 치환한 `홍길동` 하나만(JSON 이스케이프·슬래시·드라이브·대소문자 무관). `홍길동x`·`홍길동2` 는 막힌다
   ...WIN_HOME_CHECKS,
-  ['macOS 사용자 폴더', /(?<![A-Za-z])\/Users\//],
+  // 드라이브 뒤 슬래시 꼴(C:/Users/…)은 Windows 규칙이 잡는다(홍길동 허용 포함). 여기서 또 잡으면 치환한 이름도 막힌다(녹화 07 blocked_path)
+  ['macOS 사용자 폴더', /(?<![A-Za-z]|[A-Za-z]:)\/Users\//],
   ['/root 홈', /(?<![A-Za-z0-9_-])\/root\//],
   ['hong 아닌 /home', /\/home\/(?!hong\/)[^/"\\\s]+\//],
 ];
@@ -193,6 +194,13 @@ test('검사 규칙이 실제로 잡는다 (규칙이 아무것도 못 잡으면
   expect(RATE_CREDIT.test('ratelimitresetcredit_Zq-9')).toBe(true);
   expect(RATE_CREDIT.test('RateLimitResetCredit_0-x')).toBe(true);
   expect(RATE_CREDIT.test('RateLimitResetCredit_0 ')).toBe(false);
+});
+
+test('macOS 규칙은 드라이브 뒤 슬래시 꼴을 Windows 규칙에 맡긴다 (치환한 홍길동 허용, 다른 이름은 여전히 막힘)', () => {
+  expect(homeHits(['"blocked_path":"C:/Users/홍길동/AppData/Local/Temp/x"'])).toEqual([]);
+  expect(homeHits(['"blocked_path":"C:/Users/누군가/AppData/Local/Temp/x"'])).not.toEqual([]);
+  expect(homeHits(['open /Users/someone/x'])).not.toEqual([]);
+  expect(homeHits(['"/Users/someone/x"'])).not.toEqual([]);
 });
 
 test('이어 붙인 스트리밍 조각 검사가 실제로 잡는다 (조각 경계에서 끊긴 홈·낱말)', () => {
