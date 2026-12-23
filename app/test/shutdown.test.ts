@@ -87,7 +87,7 @@ it('procStartTime: 지금 뜬 프로세스는 지금 근처, 없는 pid 는 null
     let deadT = await procStartTime(dead);
     for (let i = 0; i < 20 && deadT !== null; i++) { await sleep(250); deadT = await procStartTime(dead); }
     if (process.platform !== 'win32') expect(deadT).toBeNull();
-    else if (deadT !== null) console.warn(`[shutdown] Windows: 끝난 pid ${dead} 의 시작 시각이 5초 뒤에도 읽힌다 — 단언 건너뜀`);
+    else if (deadT !== null) console.warn(`[shutdown] Windows: 끝난 pid ${dead} 의 시작 시각이 20번 다시 읽어도(250ms 간격) 읽힌다 — 단언 건너뜀`);
     expect(await procStartTime(0)).toBeNull();
   } finally { kill(p); }
 });

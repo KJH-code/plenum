@@ -15,7 +15,7 @@ Windows PowerShell 에서 한다. 블록마다 `cd` 로 시작하고 한 줄에 
 ```powershell
 cd $HOME\Documents\GitHub\plenum
 git fetch origin
-git checkout claude/awesome-bell-zvjj96
+git checkout claude/friendly-newton-ewi2dj
 git pull
 ```
 
@@ -53,7 +53,7 @@ npm.cmd start
 - 다른 명령을 시킨다: `PowerShell 로 Set-Content -Path $env:TEMP\plenum-p1-c.txt -Value three 를 그대로 실행해줘.`
 
 기대 결과:
-- 카드가 "허용 · 이 세션 동안 다시 묻지 않음"으로 바뀐다.
+- 카드가 "허용 · 이 세션 동안 같은 명령은 Plenum이 대신 허용"으로 바뀐다(훅을 못 붙인 claude 면 "허용 · 이 세션 동안 다시 묻지 않음" — 이때는 같은 명령도 카드가 다시 뜬다).
 - 같은 명령은 다시 묻지 않고 실행된다.
 - 다른 명령은 승인 카드가 다시 뜬다.
 
