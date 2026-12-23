@@ -14,8 +14,8 @@ import { BRANCHES, DENIED, branchHits, createClaudeDriver } from '../server/prov
 import type { ProviderEvent } from '../server/provider/events.ts';
 import { makeFakeStreamClaude, writeScript } from './fakeclaudeStream.ts';
 import {
-  FOLDERS, NONCE_MARK, PROVIDERS_DIR, SCENES, commandOf, expectPath, folderOf, goldenPath, humanAnswer, readScript, replay, sameDump, sceneChooser,
-  scenePath, serialize, type Dump,
+  FOLDERS, NONCE_MARK, PROVIDERS_DIR, SCENES, commandOf, expectPath, folderOf, goldenPath, humanAnswer, probeScenePath, readScript, replay, sameDump,
+  sceneChooser, scenePath, serialize, type Dump,
 } from './contract/replay.ts';
 
 const UPDATE = process.env.UPDATE_GOLDEN === '1';
@@ -36,6 +36,9 @@ describe('계약: fixture', () => {
       expect(path.basename(f.dir), f.dir).toBe(f.meta.version);
     }
     for (const s of SCENES) expect(fs.existsSync(scenePath(s)), s).toBe(true);
+    // 훅 폴더 장면은 녹화 장면 파일(답 규칙)이 꼭 있어야 한다 — 없으면 세션 허용을 녹화 글자로 못 가른다(재생기·decode 도 throw)
+    expect(FOLDERS.some((f) => f.hooks)).toBe(true);
+    for (const f of FOLDERS) if (f.hooks) for (const s of f.meta.scenes) expect(fs.existsSync(probeScenePath(s)), `${s}: ${probeScenePath(s)}`).toBe(true);
     if (UPDATE) return;
     for (const f of FOLDERS) {
       const golden = fs.readdirSync(f.dir).filter((x) => x.endsWith('.golden.json'));
@@ -59,6 +62,33 @@ describe('계약: 재생 = 기준', () => {
     const golden = fs.readFileSync(goldenPath(scene), 'utf8');
     if (!sameDump(actual, golden)) expect(actual).toBe(golden); // 다르면 차이를 보여 준다
     expect(sameDump(actual, golden)).toBe(true);
+  }, 60000);
+
+  // 07 고정 단언: golden 과 무관하게 테스트 코드 안 상수로. 자동 허용 키에서 cwd·blocked_path 가 빠지는 회귀 뒤 golden 을 다시 만들어도 여기서 걸린다.
+  // 녹화 요청 id(녹화 jsonl 의 request_id) 순서대로: 단계 → 카드 | 자동 허용 (9단계 Set-Location 은 승인 요청 없음)
+  it('(d-07) 07-powershell-session: 자동 허용은 2·5·7단계, 카드는 1·3·4·6·8·10단계. stdin 의 답 줄은 녹화 in 과 바이트까지 같다', async () => {
+    const scene = '07-powershell-session';
+    const STEPS: [number, string, 'card' | 'auto'][] = [
+      [1, '7aca1a7c-5f88-4539-95cb-ba340ecd8ba6', 'card'], // ps-a (세션 허용)
+      [2, '5cee9830-926b-4bcc-96a4-d9f822ce2fe5', 'auto'], // 같은 ps-a
+      [3, 'eb32cd55-bd45-4853-ae81-bf4d0f04c0b2', 'card'], // ps-b
+      [4, '28e78330-8347-44eb-a4e8-7b058edf53c3', 'card'], // $env:TEMP\plenum-ps-x.txt (세션 허용, addRules)
+      [5, '3b3c97b8-64ae-40bf-907e-b868471dfc43', 'auto'], // 같은 명령
+      [6, 'c41b726c-6253-433d-aea0-d6de8fd496d1', 'card'], // 고정 경로 plenum-ps-y.txt (세션 허용)
+      [7, 'eba6f70c-022f-400c-bf52-64eb58415ba9', 'auto'], // 같은 명령
+      [8, '61c490f8-d61e-449b-b38b-0666d10c3768', 'card'], // sub 폴더 만들기
+      [10, '3d212c98-64de-4798-a0f9-8c822574c96d', 'card'], // Set-Location .\sub 뒤 ps-a (훅 cwd 가 sub)
+    ];
+    const r = await replay(scene);
+    const seen = (r.events as any[]).flatMap((e) => (e.type === 'card' ? [[e.card.requestId, 'card']] : e.type === 'autoAllowed' ? [[e.requestId, 'auto']] : []));
+    expect(seen).toEqual(STEPS.map(([, rid, k]) => [rid, k]));
+    // 재생 stdin 의 control_response 줄 = 녹화 in 의 control_response 줄(같은 순서, 글자 그대로)
+    const recorded = readScript(scenePath(scene)).filter((x) => x.dir === 'in' && x.msg?.type === 'control_response').map((x) => JSON.stringify(x.msg));
+    const sent = r.stdin.filter((l) => JSON.parse(l).type === 'control_response');
+    expect(recorded.length).toBe(STEPS.length);
+    expect(sent).toEqual(recorded);
+    // 같은 단언을 decode 단위로도: 드라이버가 자동 허용한 요청 id
+    expect(decodeScene(scene).answered.filter((a) => a.auto).map((a) => a.rid)).toEqual(STEPS.filter(([, , k]) => k === 'auto').map(([, rid]) => rid));
   }, 60000);
 });
 

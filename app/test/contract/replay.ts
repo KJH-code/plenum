@@ -53,9 +53,14 @@ export const expectPath = (scene: string) => path.join(folderOf(scene).dir, `${s
 // 같다({behavior:allow, updatedInput}). 그 장면의 녹화 장면 파일(tools/probe/scenes/<장면>.json)이 있으면 녹화 도구와 같은 함수(record.ts pickPermission)로
 // 그때 고른 답을 다시 고른다. history = 이번 승인 카드 전까지의 승인 카드 명령들(녹화 도구와 같다 — 자동 허용은 넣지 않는다)
 export type Chooser = (command: string, offered: string[]) => OptionId;
+export const probeScenePath = (scene: string) => path.join(PROBE_SCENES, `${scene}.json`);
+// 훅 폴더 장면은 장면 파일이 꼭 있어야 한다(fail-closed): 없으면 세션 허용이 한 번 허용으로 조용히 읽혀 UPDATE_GOLDEN 이 틀린 기준을 굳힌다
 export function sceneChooser(scene: string): Chooser | null {
-  const file = path.join(PROBE_SCENES, `${scene}.json`);
-  if (!fs.existsSync(file)) return null;
+  const file = probeScenePath(scene);
+  if (!fs.existsSync(file)) {
+    if (folderOf(scene).hooks) throw new Error(`${scene}: 훅 폴더 장면인데 녹화 장면 파일이 없다(${file}) — 세션 허용과 한 번 허용을 녹화 글자로 못 가른다`);
+    return null;
+  }
   const s = parseScene(fs.readFileSync(file, 'utf8'));
   const history: string[] = [];
   return (command, offered) => { const pick = pickPermission(s, history, command, offered).optionId; history.push(command); return pick; };
