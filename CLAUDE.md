@@ -17,7 +17,7 @@ DevVault: Projects/jh-kit
 - `compiler/test/` — fixture kit(`fixtures/kit`)으로 도는 컴파일러·pack 테스트
 - `app/server/` — `node:http` 서버. config(설정·목록), git(감지·clone), projects, kit(워커: 컴파일러의 `loadKit` 재사용), versions(트리 해시), open(폴더·에디터·외부 명령 실행 `commandFor`·`runCommand`), kitedit(워커 머리말·버전 줄 고치기, 미리보기), kitgit(원격 비교·받아오기·우리 커밋 되돌리기), kitsave(저장 job: 검사→빌드→commit→push), install(설치본 반영). 3단계: chat(`claude -p` stream-json 매니저·카드·SSE `chatRoutes`), proc(트리 종료·`chat-pids.json`), claudecaps(`--effort` 감지), history(지난 세션·기록, `cwd` 대조), activity(작동 중: 훅 + 채팅 이벤트), serverfile(`server.json` 포트), terminal(터미널로 열기), store(`sessions.json`·`limits.json`), pathkey, 공용 타입 `chatTypes.ts`, `provider/`(`events.ts` 내부 이벤트 모델, `claude.ts` Claude 드라이버: stream-json 줄 → 내부 이벤트·stdin 답 원문. chat 이 쓴다). 모듈 연결은 `app.ts` `createHandler`
 - `app/web/src/` — React. 설정 › 워커 편집은 `WorkerEdit.tsx`, 설치본 반영은 `InstallPanel.tsx`. 세션 화면은 `Project.tsx` + `Chat.tsx`·`Cards.tsx`·`SessionSide.tsx`·`Limits.tsx`·`Markdown.tsx`(`mdparse.ts` 파서). `api.ts` `call()`이 서버 꺼짐(`ServerDownError`)을 공통 처리. `theme.css` 색 토큰 접두어 `--bg-*`·`--fg-*`·`--line-*`(대비 테스트가 모든 쌍을 잰다), 해시 라우팅
-- `app/test/` — Vitest, `contract.test.ts`(녹화 재생 = golden 완전 일치, decode 요약 = expect, unknown 수는 래칫) + `contract/replay.ts`(재생기). `app/test/fixtures/` — `providers/claude/2.1.323/`(진짜 claude 녹화 jsonl·`*.golden.json`·`*.expect.json`·meta.json)·세션 기록(history), 가짜 claude stream 모드 `fakeclaudeStream.ts`. `app/e2e/screens.ts` — Playwright 스크린샷, `e2e/chat.ts` — 채팅 흐름
+- `app/test/` — Vitest, `contract.test.ts`(녹화 재생 = golden 완전 일치, decode 요약 = expect, unknown 수는 래칫) + `contract/replay.ts`(재생기). `app/test/fixtures/` — `providers/claude/<버전>/`(진짜 claude 녹화 jsonl·`*.golden.json`·`*.expect.json`·meta.json. 2.1.323 = 01~06, 2.1.248 = 07 폴더 훅 — 훅 폴더 장면은 `tools/probe/scenes/<장면>.json` 답 규칙으로 재생)·세션 기록(history), 가짜 claude stream 모드 `fakeclaudeStream.ts`. `app/e2e/screens.ts` — Playwright 스크린샷, `e2e/chat.ts` — 채팅 흐름
 
 ## 명령
 - 컴파일러 테스트: `npm test` (루트)
@@ -28,7 +28,7 @@ DevVault: Projects/jh-kit
 - 설정 파일: `%APPDATA%\plenum\config.json` (그 밖 `~/.config/plenum`, 테스트는 `PLENUM_CONFIG_DIR`). 설치본은 `~/.claude/plugins/installed_plugins.json`(`CLAUDE_CONFIG_DIR`)
 
 ## 규칙
-- 일부러 망가뜨려 보는 검증(수정을 끄고 테스트가 실패하는지 보기 등)은 임시 브랜치 `claude/verify-<무엇>-<YYYYMMDD>`에서만 하고, 확인이 끝나면 바로 원격에서 지운다. 작업 브랜치·main 에는 검증 커밋을 올리지 않는다(노트북이 중간 상태를 받는다, 2026-11-21 재혁 결정)
+- 일부러 망가뜨려 보는 검증(수정을 끄고 테스트가 실패하는지 보기 등)은 로컬 임시 브랜치 `claude/verify-<무엇>-<YYYYMMDD>`에서만 하고 push 하지 않는다. 확인이 끝나면 로컬에서 지운다. 작업 브랜치·main 에는 검증 커밋을 올리지 않는다(노트북이 중간 상태를 받는다, 2026-11-21 재혁 결정 · 2026-11-23 원격에 올리지 않기로 바꿈)
 - 생성물은 결정적이어야 한다 (날짜·시각·정렬 안 된 순회 금지)
 - 머리말은 YAML로 다시 직렬화하지 않는다 (원문 줄 유지)
 - 컴파일러를 바꾸면 jh-kit 레포에서 `plenum-compile` 결과가 커밋된 `build/`와 같은지(또는 의도한 차이만 있는지) 확인한다. 태그를 올려야 kit 레포에 반영된다

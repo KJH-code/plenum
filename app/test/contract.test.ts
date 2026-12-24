@@ -1,6 +1,6 @@
 // 계약 테스트: 녹화(fixtures/providers/<제공자>/<버전>/)를 지금 채팅 매니저로 재생한 결과가 커밋된 기준(<장면>.golden.json)과
 // 바이트 단위로 같은지 본다. 기준은 손으로 쓰지 않는다 — UPDATE_GOLDEN=1 npx vitest run test/contract.test.ts 로 지금 코드 출력을 쓴다.
-// 장면 목록·비교 함수는 test/contract/replay.ts 에 있다(decode 단위 검사도 같은 것을 쓴다).
+// 장면 목록·비교 함수는 test/contract/replay.ts 에 있다(decode 단위 검사도 같은 것을 쓴다). 버전 폴더는 claude/<버전>/ 전부, 장면 → 폴더는 각 meta.json scenes.
 // decode 단위 검사((b)(c)(e)(f)(h))는 드라이버(server/provider/claude.ts)만 돌린다. (c) 기준은
 // UPDATE_EXPECT=1 npx vitest run test/contract.test.ts 로 지금 드라이버 출력을 쓴다(golden 은 건드리지 않는다).
 // (c) 의 unknown 수는 래칫: 장면별로 기준보다 늘면 실패, 같거나 줄면 통과(줄면 경고). 나머지 칸은 정확히 같아야 한다.
@@ -14,7 +14,8 @@ import { BRANCHES, DENIED, branchHits, createClaudeDriver } from '../server/prov
 import type { ProviderEvent } from '../server/provider/events.ts';
 import { makeFakeStreamClaude, writeScript } from './fakeclaudeStream.ts';
 import {
-  CLAUDE_DIR, PROVIDERS_DIR, SCENES, expectPath, goldenPath, readScript, replay, sameDump, scenePath, serialize, type Dump,
+  FOLDERS, NONCE_MARK, PROVIDERS_DIR, SCENES, commandOf, expectPath, folderOf, goldenPath, humanAnswer, probeScenePath, readScript, replay, sameDump,
+  sceneChooser, scenePath, serialize, type Dump,
 } from './contract/replay.ts';
 
 const UPDATE = process.env.UPDATE_GOLDEN === '1';
@@ -22,19 +23,27 @@ const UPDATE_EXPECT = process.env.UPDATE_EXPECT === '1';
 const subdirs = (d: string) => (fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => path.join(d, e.name)) : []);
 
 describe('계약: fixture', () => {
-  it('(a) 제공자/버전 폴더 ≥1, 녹화 jsonl ≥1, 장면마다 녹화와 기준이 있다', () => {
+  it('(a) 제공자/버전 폴더 ≥1, 버전 폴더마다 녹화 jsonl ≥1 = meta.scenes, 장면마다 녹화와 기준이 있다', () => {
     const versions = subdirs(PROVIDERS_DIR).flatMap(subdirs);
     expect(versions.length).toBeGreaterThanOrEqual(1);
-    expect(versions).toContain(CLAUDE_DIR);
-    const jsonl = fs.readdirSync(CLAUDE_DIR).filter((f) => f.endsWith('.jsonl'));
-    expect(jsonl.length).toBeGreaterThanOrEqual(1);
+    expect(FOLDERS.length).toBeGreaterThanOrEqual(1);
+    for (const f of FOLDERS) expect(versions).toContain(f.dir);
     expect(SCENES.length).toBeGreaterThan(0);
-    expect(jsonl.sort()).toEqual(SCENES.map((s) => `${s}.jsonl`).sort());
+    for (const f of FOLDERS) {
+      const jsonl = fs.readdirSync(f.dir).filter((x) => x.endsWith('.jsonl'));
+      expect(jsonl.length, f.dir).toBeGreaterThanOrEqual(1);
+      expect(jsonl.sort(), f.dir).toEqual(f.meta.scenes.map((s) => `${s}.jsonl`).sort());
+      expect(path.basename(f.dir), f.dir).toBe(f.meta.version);
+    }
     for (const s of SCENES) expect(fs.existsSync(scenePath(s)), s).toBe(true);
+    // 훅 폴더 장면은 녹화 장면 파일(답 규칙)이 꼭 있어야 한다 — 없으면 세션 허용을 녹화 글자로 못 가른다(재생기·decode 도 throw)
+    expect(FOLDERS.some((f) => f.hooks)).toBe(true);
+    for (const f of FOLDERS) if (f.hooks) for (const s of f.meta.scenes) expect(fs.existsSync(probeScenePath(s)), `${s}: ${probeScenePath(s)}`).toBe(true);
     if (UPDATE) return;
-    const golden = fs.readdirSync(CLAUDE_DIR).filter((f) => f.endsWith('.golden.json'));
-    expect(golden.length).toBe(SCENES.length);
-    expect(golden.sort()).toEqual(SCENES.map((s) => `${s}.golden.json`).sort());
+    for (const f of FOLDERS) {
+      const golden = fs.readdirSync(f.dir).filter((x) => x.endsWith('.golden.json'));
+      expect(golden.sort(), f.dir).toEqual(f.meta.scenes.map((s) => `${s}.golden.json`).sort());
+    }
   });
 });
 
@@ -53,6 +62,33 @@ describe('계약: 재생 = 기준', () => {
     const golden = fs.readFileSync(goldenPath(scene), 'utf8');
     if (!sameDump(actual, golden)) expect(actual).toBe(golden); // 다르면 차이를 보여 준다
     expect(sameDump(actual, golden)).toBe(true);
+  }, 60000);
+
+  // 07 고정 단언: golden 과 무관하게 테스트 코드 안 상수로. 자동 허용 키에서 cwd·blocked_path 가 빠지는 회귀 뒤 golden 을 다시 만들어도 여기서 걸린다.
+  // 녹화 요청 id(녹화 jsonl 의 request_id) 순서대로: 단계 → 카드 | 자동 허용 (9단계 Set-Location 은 승인 요청 없음)
+  it('(d-07) 07-powershell-session: 자동 허용은 2·5·7단계, 카드는 1·3·4·6·8·10단계. stdin 의 답 줄은 녹화 in 과 바이트까지 같다', async () => {
+    const scene = '07-powershell-session';
+    const STEPS: [number, string, 'card' | 'auto'][] = [
+      [1, '7aca1a7c-5f88-4539-95cb-ba340ecd8ba6', 'card'], // ps-a (세션 허용)
+      [2, '5cee9830-926b-4bcc-96a4-d9f822ce2fe5', 'auto'], // 같은 ps-a
+      [3, 'eb32cd55-bd45-4853-ae81-bf4d0f04c0b2', 'card'], // ps-b
+      [4, '28e78330-8347-44eb-a4e8-7b058edf53c3', 'card'], // $env:TEMP\plenum-ps-x.txt (세션 허용, addRules)
+      [5, '3b3c97b8-64ae-40bf-907e-b868471dfc43', 'auto'], // 같은 명령
+      [6, 'c41b726c-6253-433d-aea0-d6de8fd496d1', 'card'], // 고정 경로 plenum-ps-y.txt (세션 허용)
+      [7, 'eba6f70c-022f-400c-bf52-64eb58415ba9', 'auto'], // 같은 명령
+      [8, '61c490f8-d61e-449b-b38b-0666d10c3768', 'card'], // sub 폴더 만들기
+      [10, '3d212c98-64de-4798-a0f9-8c822574c96d', 'card'], // Set-Location .\sub 뒤 ps-a (훅 cwd 가 sub)
+    ];
+    const r = await replay(scene);
+    const seen = (r.events as any[]).flatMap((e) => (e.type === 'card' ? [[e.card.requestId, 'card']] : e.type === 'autoAllowed' ? [[e.requestId, 'auto']] : []));
+    expect(seen).toEqual(STEPS.map(([, rid, k]) => [rid, k]));
+    // 재생 stdin 의 control_response 줄 = 녹화 in 의 control_response 줄(같은 순서, 글자 그대로)
+    const recorded = readScript(scenePath(scene)).filter((x) => x.dir === 'in' && x.msg?.type === 'control_response').map((x) => JSON.stringify(x.msg));
+    const sent = r.stdin.filter((l) => JSON.parse(l).type === 'control_response');
+    expect(recorded.length).toBe(STEPS.length);
+    expect(sent).toEqual(recorded);
+    // 같은 단언을 decode 단위로도: 드라이버가 자동 허용한 요청 id
+    expect(decodeScene(scene).answered.filter((a) => a.auto).map((a) => a.rid)).toEqual(STEPS.filter(([, , k]) => k === 'auto').map(([, rid]) => rid));
   }, 60000);
 });
 
@@ -103,19 +139,50 @@ describe('계약: 비교기 자가검사', () => {
 });
 
 // ── decode 단위 검사 ─────────────────────────────────────
-const rawOf = (text: string) => ({ provider: 'claude', version: '2.1.323', channel: 'stdout' as const, text });
+const rawOf = (text: string, version = '2.1.323') => ({ provider: 'claude', version, channel: 'stdout' as const, text });
+// 녹화 in 의 control_response 하나에 대해 드라이버가 만든 답. auto = 드라이버가 그 요청을 스스로 허용했다(permissionAutoAllowed.reply)
+interface Answered { scene: string; rid: string; recorded: unknown; mine: unknown; auto: boolean }
 // 녹화 한 장면의 out 줄을 새 드라이버 하나에 순서대로 넣는다. 가짜 claude 가 쓰는 줄과 같은 글자(JSON.stringify).
-// in 의 interrupt 자리에서는 매니저처럼 d.interrupt() 를 부른다(드라이버가 그 턴을 cancelled 로 본다)
-function decodeScene(scene: string): { events: ProviderEvent[]; throws: number; thrown: number } {
-  const d = createClaudeDriver();
+// 훅 폴더(meta.command 에 --include-hook-events)면 드라이버 nonce = __PLENUM_NONCE__(녹화의 우리 훅 줄이 그 글자로 치환돼 있다).
+// in 의 interrupt 자리에서는 매니저처럼 d.interrupt() 를 부른다(드라이버가 그 턴을 cancelled 로 본다).
+// in 의 control_response 자리: 드라이버가 자동 허용한 요청이면 그 답, 아니면 재생기와 같은 규칙(humanAnswer)으로 드라이버에 답하게 한다
+// (세션 허용이 기억돼야 뒤 요청의 자동 허용이 녹화대로 나온다)
+function decodeScene(scene: string): { events: ProviderEvent[]; throws: number; thrown: number; answered: Answered[] } {
+  const folder = folderOf(scene);
+  const d = createClaudeDriver(folder.hooks ? { hookNonce: NONCE_MARK } : {});
+  const choose = sceneChooser(scene);
   const events: ProviderEvent[] = [];
+  const answered: Answered[] = [];
+  const perms = new Map<string, { command: string; offered: string[] } | null>();
+  const autos = new Map<string, unknown>();
   let throws = 0;
   for (const x of readScript(scenePath(scene))) {
     if (x.dir === 'in' && x.msg?.type === 'control_request' && x.msg?.request?.subtype === 'interrupt') { d.interrupt(); continue; }
+    if (x.dir === 'in' && x.msg?.type === 'control_response') {
+      const rid: string = x.msg.response?.request_id;
+      if (autos.has(rid)) { answered.push({ scene, rid, recorded: x.msg, mine: autos.get(rid), auto: true }); continue; }
+      if (!perms.has(rid)) throw new Error(`${scene}: 드라이버가 카드도 자동 허용도 안 낸 요청의 답 ${rid}`);
+      const perm = perms.get(rid)!;
+      const h = humanAnswer(`${scene} ${rid}`, x.msg, perm, choose);
+      let mine: unknown;
+      if (h.action === 'allow-session') mine = d.answerPermission(rid, { outcome: 'selected', optionId: 'allow_session' });
+      else if (h.action === 'answer') mine = d.answerQuestion(rid, { action: 'accept', answers: h.answers });
+      else if (h.action === 'allow') mine = d.answerPermission(rid, { outcome: 'selected', optionId: 'allow_once' });
+      else mine = d.answerPermission(rid, { outcome: 'selected', optionId: 'reject_once', message: h.message });
+      answered.push({ scene, rid, recorded: x.msg, mine, auto: false });
+      continue;
+    }
     if (x.dir !== 'out') continue;
-    try { events.push(...d.decode(rawOf(JSON.stringify(x.msg)))); } catch { throws++; }
+    let evs: ProviderEvent[] = [];
+    try { evs = d.decode(rawOf(JSON.stringify(x.msg), folder.meta.version)); } catch { throws++; }
+    for (const e of evs) {
+      if (e.type === 'requestPermission') perms.set(e.requestId, { command: commandOf(e.toolCall.rawInput), offered: e.options.map((o) => o.optionId) });
+      else if (e.type === 'elicitation') perms.set(e.requestId, null);
+      else if (e.type === 'permissionAutoAllowed') autos.set(e.requestId, e.reply);
+    }
+    events.push(...evs);
   }
-  return { events, throws, thrown: d.stats().thrown };
+  return { events, throws, thrown: d.stats().thrown, answered };
 }
 
 interface Expect { types: string[]; permissionCards: number; questionCards: number; sessionScopeOption: boolean; stopReasons: string[]; windows: string[]; unknown: number }
@@ -161,26 +228,18 @@ describe('계약: decode', () => {
     if (actual.unknown < want.unknown) console.warn(`[contract (c)] ${scene}: unknown ${want.unknown} → ${actual.unknown}. expect 갱신 가능(UPDATE_EXPECT=1)`);
   });
 
-  it('(e) 녹화 in 의 control_response 마다 드라이버가 만든 답의 키 집합·값 타입이 같다', () => {
-    let checked = 0;
+  // 사람 답: 키 집합·값 타입이 같다. 자동 허용 답(녹화 도구가 드라이버의 permissionAutoAllowed.reply 를 그대로 보낸 것): 글자까지 같다
+  it('(e) 녹화 in 의 control_response 마다 드라이버가 만든 답의 키 집합·값 타입이 같다(자동 허용 답은 글자까지)', () => {
+    let human = 0;
+    let auto = 0;
     for (const scene of SCENES) {
-      const d = createClaudeDriver();
-      for (const x of readScript(scenePath(scene))) {
-        if (x.dir === 'out') { d.decode(rawOf(JSON.stringify(x.msg))); continue; }
-        if (x.dir !== 'in' || x.msg?.type !== 'control_response') continue;
-        const rid: string = x.msg.response.request_id;
-        const b = x.msg.response.response ?? {};
-        let mine: unknown;
-        if (b.behavior === 'allow' && Array.isArray(b.updatedPermissions)) mine = d.answerPermission(rid, { outcome: 'selected', optionId: 'allow_session' });
-        else if (b.behavior === 'allow' && b.updatedInput?.answers) mine = d.answerQuestion(rid, { action: 'accept', answers: b.updatedInput.answers });
-        else if (b.behavior === 'allow') mine = d.answerPermission(rid, { outcome: 'selected', optionId: 'allow_once' });
-        else if (b.behavior === 'deny') mine = d.answerPermission(rid, { outcome: 'selected', optionId: 'reject_once', message: String(b.message ?? '') });
-        else throw new Error(`${scene}: 모르는 control_response ${JSON.stringify(x.msg).slice(0, 200)}`);
-        expect(shape(mine), `${scene} ${rid}`).toEqual(shape(x.msg));
-        checked++;
+      for (const a of decodeScene(scene).answered) {
+        if (a.auto) { expect(JSON.stringify(a.mine), `${scene} ${a.rid} 자동 허용`).toBe(JSON.stringify(a.recorded)); auto++; }
+        else { expect(shape(a.mine), `${scene} ${a.rid}`).toEqual(shape(a.recorded)); human++; }
       }
     }
-    expect(checked).toBeGreaterThanOrEqual(4);
+    expect(human).toBeGreaterThanOrEqual(4);
+    expect(auto).toBeGreaterThanOrEqual(1);
   });
 
   it('(f) 합성 줄: 모르는 것은 unknown 으로, 모르는 요청은 거절 답과 함께', () => {

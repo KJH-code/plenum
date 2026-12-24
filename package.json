@@ -16,7 +16,10 @@
     "compiler/lib/"
   ],
   "scripts": {
-    "test": "node compiler/run-tests.js"
+    "test": "node compiler/run-tests.js",
+    "probe": "npm --prefix app run probe --",
+    "probe:redact": "npm --prefix app run probe:redact --",
+    "probe:scan": "npm --prefix app run probe:scan --"
   },
   "dependencies": {
     "js-yaml": "^4.1.0"

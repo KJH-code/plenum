@@ -1,0 +1,30 @@
+{
+  "provider": "claude",
+  "version": "2.1.248",
+  "os": "windows",
+  "recordedAt": "2026-11-26",
+  "command": [
+    "claude",
+    "-p",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--include-partial-messages",
+    "--permission-prompt-tool",
+    "stdio",
+    "--permission-mode",
+    "default",
+    "--allowedTools",
+    "Read(//c/Users/홍길동/.claude/plugins/cache/**)",
+    "--model",
+    "haiku",
+    "--include-hook-events",
+    "--settings",
+    "<hook-settings>"
+  ],
+  "scenes": [
+    "07-powershell-session"
+  ]
+}

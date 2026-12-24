@@ -81,7 +81,13 @@ it('procStartTime: 지금 뜬 프로세스는 지금 근처, 없는 pid 는 null
     const t = await procStartTime(p.pid!);
     expect(t).not.toBeNull();
     expect(Math.abs(t! - Date.now())).toBeLessThan(10000);
-    expect(await procStartTime(await deadPid())).toBeNull();
+    // Windows 는 막 끝난 프로세스를 잠깐 더 들고 있어 Get-Process 가 아직 답할 수 있다 → null 이 될 때까지 조금 기다린다.
+    // 그래도 안 되면(pid 재사용 등) Windows 에서만 이 단언을 건너뛴다(README 한계)
+    const dead = await deadPid();
+    let deadT = await procStartTime(dead);
+    for (let i = 0; i < 20 && deadT !== null; i++) { await sleep(250); deadT = await procStartTime(dead); }
+    if (process.platform !== 'win32') expect(deadT).toBeNull();
+    else if (deadT !== null) console.warn(`[shutdown] Windows: 끝난 pid ${dead} 의 시작 시각이 20번 다시 읽어도(250ms 간격) 읽힌다 — 단언 건너뜀`);
     expect(await procStartTime(0)).toBeNull();
   } finally { kill(p); }
 });
@@ -278,7 +284,8 @@ it('isPlenumChatCommandLine: 채팅 인자가 있는 claude 만, 데스크톱 �
   // Windows: winget claude.exe, npm claude.cmd 를 감싼 cmd.exe
   expect(isPlenumChatCommandLine(`"C:\\Users\\홍길동\\AppData\\Local\\Microsoft\\WinGet\\Links\\claude.exe" ${chat}`)).toBe(true);
   // npm claude.cmd: 진짜 commandFor 가 만드는 cmd.exe 명령줄(인자마다 따옴표) 그대로 — 손으로 쓴 따옴표 없는 명령줄로는 Windows 에서만 깨지는 걸 못 잡았다(CI #17)
-  const viaCmd = commandFor('C:\\Users\\홍길동\\AppData\\Roaming\\npm\\claude.cmd', chatArgs({ model: 'haiku' }), 'win32');
+  const viaCmd = commandFor('C:\\Users\\홍길동\\AppData\\Roaming\\npm\\claude.cmd', chatArgs({ model: 'haiku', hookSettingsPath: 'C:\\Users\\홍길동\\AppData\\Roaming\\plenum\\hooks\\0a1b.json' }), 'win32'); // 훅 설정은 파일 경로라 .cmd 도 거부하지 않는다
+  expect(viaCmd.args.join(' ')).toContain('"--include-hook-events" "--settings" "C:\\Users\\홍길동\\AppData\\Roaming\\plenum\\hooks\\0a1b.json"');
   expect(viaCmd.args.join(' ')).toContain('"--input-format" "stream-json"');
   expect(isPlenumChatCommandLine(`C:\\Windows\\system32\\cmd.exe ${viaCmd.args.join(' ')}`)).toBe(true);
   expect(isPlenumChatCommandLine(`/usr/local/bin/node /usr/local/bin/claude ${chat}`)).toBe(true);

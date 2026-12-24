@@ -3,7 +3,7 @@
 // 줄 모양 근거: test/fixtures/providers/claude/2.1.323/*.jsonl (진짜 claude 녹화). 모르는 줄은 'unknown' 으로 올린다.
 import { toolLabel, type LimitWindow as ChatLimitWindow, type Limits, type Question, type SessionRule } from '../chatTypes.ts';
 import type {
-  Driver, LimitWindow, PermissionOption, PermissionOutcome, ProviderEvent, QuestionOutcome, Raw, StopReason, ToolKind, UnknownEvent, UsageEvent,
+  Driver, LimitWindow, PermissionAutoAllowedEvent, PermissionOption, PermissionOutcome, ProviderEvent, QuestionOutcome, Raw, StopReason, ToolKind, UnknownEvent, UsageEvent,
 } from './events.ts';
 
 // 거부 deny message 머리. "훅이 막았다"로 읽히지 않게(2.1.248 haiku) 사람이 거부했다고 못 박는다
@@ -17,11 +17,11 @@ const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
 // ── 분기 도달 계측 (계약 테스트가 fixture 전체를 돈 뒤 안 닿은 분기를 출력한다). 동작에는 쓰지 않는다
 export const BRANCHES = [
   'parse', 'throw',
-  'system/init', 'system/task', 'system/task-no-id', 'system/other',
+  'system/init', 'system/task', 'system/task-no-id', 'system/hook-cwd', 'system/hook-cwd-conflict', 'system/other',
   'stream/no-event', 'stream/sub', 'stream/message_start', 'stream/text_delta', 'stream/text_delta-no-id', 'stream/other',
   'assistant/no-content', 'assistant/text', 'assistant/tool_use', 'assistant/other-block',
   'user/no-content', 'user/tool_result',
-  'control_request/field', 'control_request/question', 'control_request/permission', 'control_request/permission-session', 'control_request/other',
+  'control_request/field', 'control_request/question', 'control_request/permission', 'control_request/permission-session', 'control_request/permission-auto', 'control_request/duplicate-id', 'control_request/other',
   'control_response',
   'rate_limit/field', 'rate_limit/usage', 'rate_limit/rejected',
   'result',
@@ -129,6 +129,27 @@ function sessionRulesFrom(suggestions: unknown): SessionRule[] {
   return out;
 }
 
+const commandOfInput = (input: unknown): string | null => (isObj(input) && typeof input.command === 'string' ? input.command : null);
+// 하위 에이전트(Agent·Task) tool_use 가 나오면 세션 허용 기억을 모두 비운다. 하위 에이전트의 도구 호출도 PreToolUse 훅을 거쳐
+// 훅 cwd 가 그 호출의 실제 폴더라면 필요 없지만, 진짜 claude 로 (worktree) 하위 에이전트를 돌려 확인하지 못했다 → 안전한 쪽
+const clearsMemory = (name: string): boolean => name === 'Agent' || name === 'Task';
+// Plenum 이 붙인 PreToolUse 훅이 stdout 에 쓰는 줄의 머리. 뒤에 "<nonce> <JSON {c: cwd, i: tool_use_id, t: tool_name}>"
+export const HOOK_MARK = 'PLENUM_CWD';
+const HOOK_TOOLS: Record<string, string> = { 'PreToolUse:Bash': 'Bash', 'PreToolUse:PowerShell': 'PowerShell' };
+// Plenum 이 세션 허용을 기억하는 도구(입력 모양을 아는 것만). MCP 등 다른 command 도구는 기억하지 않는다
+const REMEMBER_TOOLS = new Set(['Bash', 'PowerShell']);
+// 키 정렬한 JSON(중첩 객체도). 배열 순서는 그대로
+function canonical(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(canonical);
+  if (isObj(v)) { const o: Record<string, unknown> = {}; for (const k of Object.keys(v).sort()) o[k] = canonical(v[k]); return o; }
+  return v;
+}
+// 키에 넣을 입력: description 만 뺀 전체(dangerouslyDisableSandbox·run_in_background·timeout 이 달라도 다른 키)
+function inputKey(input: Record<string, any>): string {
+  const { description: _d, ...rest } = input;
+  return JSON.stringify(canonical(rest));
+}
+
 // 도구 이름 → kind. 승인 카드·요약은 이름이 아니라 command 칸 유무로 다루므로(Windows PowerShell) 여기 값은 참고용
 const TOOL_KIND: Record<string, ToolKind> = {
   Read: 'read', NotebookRead: 'read', Edit: 'edit', MultiEdit: 'edit', Write: 'edit', NotebookEdit: 'edit',
@@ -155,11 +176,17 @@ function thrownRequest(text: string): { requestId: string; subtype: string | nul
 }
 
 // ── 드라이버 ────────────────────────────────────────────
-export function createClaudeDriver() {
+// hookNonce: 이 채팅의 claude 에 붙인 훅 명령의 nonce(chat.ts chatArgs). 없으면 훅 줄을 하나도 믿지 않는다 → 자동 허용 꺼짐
+export function createClaudeDriver(opts: { hookNonce?: string | null } = {}) {
+  const hookPrefix = typeof opts.hookNonce === 'string' && opts.hookNonce ? `${HOOK_MARK} ${opts.hookNonce} ` : null;
   let lastMessageId: string | null = null;
   let sessionId: string | null = null;
   const taskToTool = new Map<string, string>();
-  const pending = new Map<string, { input: unknown; sessionRules: SessionRule[] }>();
+  const pending = new Map<string, { input: unknown; sessionRules: SessionRule[]; key?: string }>();
+  // "이 세션 동안 허용"을 누른 (도구, 입력, 실제 폴더, blocked_path). 이 드라이버(= 채팅 프로세스) 동안만. 이어하기면 새 드라이버라 비어 있다
+  const sessionAllowed = new Set<string>();
+  // tool_use_id → 우리 PreToolUse 훅이 알려 준 셸의 실제 폴더. null = 같은 id 에 다른 값이 와서 모름(자동 허용 안 함)
+  const cwdByToolUse = new Map<string, string | null>();
   let intN = 0;
   let interrupted = false;                     // 이번 턴에 interrupt() 를 만들었음. result 를 받으면 내린다
   let thrown = 0;                              // decode 가 안에서 잡은 예외 수(계약 테스트 (b) 가 0 인지 본다)
@@ -197,8 +224,30 @@ export function createClaudeDriver() {
         description: m.subtype === 'task_started' ? str(m.description) : null, status, background: !!m.is_backgrounded,
       }];
     }
+    if (m.subtype === 'hook_response' && hookCwd(m)) return [];
     hit('system/other');
     return [unknown(raw, 'event', `system/${String(m.subtype ?? '')}`)];
+  }
+
+  // hook_response 가 우리 훅의 표시 줄이면 cwdByToolUse 에 넣고 true. 조건: PreToolUse 이고 hook_name 이 PreToolUse:Bash·PowerShell,
+  // stdout 의 줄이 정확히 "PLENUM_CWD <우리 nonce> " 로 시작, JSON 의 t 가 hook_name 의 도구와 같음. 그 밖(다른 훅·틀린 nonce)은 false → 지금처럼 unknown
+  function hookCwd(m: Record<string, any>): boolean {
+    if (!hookPrefix || m.hook_event !== 'PreToolUse' || typeof m.hook_name !== 'string' || typeof m.stdout !== 'string') return false;
+    const tool = Object.prototype.hasOwnProperty.call(HOOK_TOOLS, m.hook_name) ? HOOK_TOOLS[m.hook_name] : null;
+    if (!tool) return false;
+    let ours = false;
+    for (const line of m.stdout.split(/\r?\n/)) {
+      if (!line.startsWith(hookPrefix)) continue;
+      let j: unknown;
+      try { j = JSON.parse(line.slice(hookPrefix.length)); } catch { continue; }
+      if (!isObj(j) || typeof j.c !== 'string' || typeof j.i !== 'string' || j.t !== tool) continue;
+      ours = true;
+      const before = cwdByToolUse.get(j.i);
+      if (before === undefined) { hit('system/hook-cwd'); cwdByToolUse.set(j.i, j.c); }
+      else if (before !== j.c) { hit('system/hook-cwd-conflict'); cwdByToolUse.set(j.i, null); }
+      else hit('system/hook-cwd');
+    }
+    return ours;
   }
 
   function decodeControlRequest(raw: Raw, m: Record<string, any>): ProviderEvent[] {
@@ -209,6 +258,11 @@ export function createClaudeDriver() {
       hit('control_request/other');
       // 답을 안 하면 claude 가 멈춘다 → error 로 거절하는 답을 같이 올린다(앱이 쓴다)
       return [unknown(raw, 'event', String(req.subtype ?? ''), { answeredWithDefault: true, reply: unhandled(requestId), requestId })];
+    }
+    // 아직 답하지 않은 요청과 같은 id: 기존 카드(pending)는 그대로 두고 새 요청만 거절한다(덮어쓰면 첫 카드의 답이 엉뚱한 입력·키로 간다)
+    if (pending.has(requestId)) {
+      hit('control_request/duplicate-id');
+      return [unknown(raw, 'field', 'can_use_tool/duplicate-id', { answeredWithDefault: true, reply: unhandled(requestId), requestId })];
     }
     const toolName = String(req.tool_name ?? '');
     const toolUseId = str(req.tool_use_id) ?? undefined;
@@ -223,9 +277,27 @@ export function createClaudeDriver() {
     }
     hit('control_request/permission');
     const sessionRules = sessionRulesFrom(req.permission_suggestions);
-    pending.set(requestId, { input: req.input, sessionRules });
+    // 기억하는 도구(Bash·PowerShell, input.command 가 문자열)이고 우리 훅이 그 tool_use 의 실제 폴더를 알려 줬을 때만:
+    // 키 = [도구, description 뺀 입력 전체(키 정렬), 훅 cwd, blocked_path ?? null]. 폴더를 모르면 키가 없다 → 자동 허용도 기억도 안 함.
+    // 요청의 cwd 칸·init 의 cwd 는 쓰지 않는다(기준을 훅 하나로)
+    const command = commandOfInput(req.input);
+    const folder = toolUseId !== undefined ? cwdByToolUse.get(toolUseId) : undefined;
+    const key = command === null || !REMEMBER_TOOLS.has(toolName) || typeof folder !== 'string' ? undefined
+      : JSON.stringify([toolName, inputKey(req.input), folder, str(req.blocked_path)]);
+    const toolCall = { toolCallId: toolUseId ?? '', title: toolLabel(toolName, req.input), kind: kindOf(toolName, req.input), toolName, rawInput: req.input };
+    if (key !== undefined && sessionAllowed.has(key)) {
+      hit('control_request/permission-auto');
+      // 카드 없이 allow(한 번)로 대신 답한다. pending 에 넣지 않는다
+      const ev: PermissionAutoAllowedEvent = {
+        ...base(), type: 'permissionAutoAllowed', requestId, toolCall,
+        reply: success(requestId, { behavior: 'allow', updatedInput: req.input }),
+        ext: { claude: { ...(toolUseId !== undefined ? { toolUseId } : {}) } },
+      };
+      return [ev];
+    }
+    pending.set(requestId, { input: req.input, sessionRules, ...(key !== undefined ? { key } : {}) });
     const options: PermissionOption[] = [{ optionId: 'allow_once', name: '허용', kind: 'allow_once', scope: 'once' }];
-    if (sessionRules.length) {
+    if (sessionRules.length || key !== undefined) {
       hit('control_request/permission-session');
       options.push({ optionId: 'allow_session', name: '이 세션 동안 허용', kind: 'allow_always', scope: 'session' });
     }
@@ -233,11 +305,11 @@ export function createClaudeDriver() {
     const diff = diffFrom(toolName, req.input);
     return [{
       ...base(), type: 'requestPermission', requestId,
-      toolCall: { toolCallId: toolUseId ?? '', title: toolLabel(toolName, req.input), kind: kindOf(toolName, req.input), toolName, rawInput: req.input },
+      toolCall,
       options,
       ...(diff ? { diff: [diff] } : {}),
       ...(typeof req.description === 'string' ? { reason: req.description } : {}),
-      ext: { claude: { sessionRules, ...(toolUseId !== undefined ? { toolUseId } : {}) } },
+      ext: { claude: { sessionRules, remembers: key !== undefined, ...(toolUseId !== undefined ? { toolUseId } : {}) } },
     }];
   }
 
@@ -274,6 +346,7 @@ export function createClaudeDriver() {
           } else if (b.type === 'tool_use' && typeof b.id === 'string') {
             hit('assistant/tool_use');
             const name = String(b.name ?? '');
+            if (clearsMemory(name)) sessionAllowed.clear();
             out.push({
               ...base(), type: 'toolCall', toolCallId: b.id, title: toolLabel(name, b.input), kind: kindOf(name, b.input), status: 'pending', toolName: name, rawInput: b.input, parentToolCallId: parent,
               ...(typeof b.name === 'string' ? {} : { toolNameNotString: true as const }),
@@ -312,6 +385,8 @@ export function createClaudeDriver() {
         const isError = !!m.is_error;
         const wasInterrupted = interrupted;
         interrupted = false;
+        // 턴이 끝나면 claude 가 답을 더 기다리지 않는다(앱도 카드를 취소한다)
+        pending.clear();
         return [{
           ...base(), type: 'turnEnd', stopReason: stopReasonOf(rawSubtype, isError, wasInterrupted), text: str(m.result),
           deniedCount: Array.isArray(m.permission_denials) ? m.permission_denials.length : 0, rawSubtype, isError,
@@ -339,17 +414,24 @@ export function createClaudeDriver() {
     stats: () => ({ thrown }),
     answerPermission(requestId: string, o: PermissionOutcome) {
       const p = pending.get(requestId);
+      pending.delete(requestId);
       if (o.outcome === 'selected' && o.optionId === 'allow_once') return success(requestId, { behavior: 'allow', updatedInput: p?.input });
       if (o.outcome === 'selected' && o.optionId === 'allow_session') {
-        return success(requestId, { behavior: 'allow', updatedInput: p?.input, updatedPermissions: [{ type: 'addRules', rules: p?.sessionRules ?? [], behavior: 'allow', destination: 'session' }] });
+        // 명령 도구면 키를 기억한다(같은 키는 다음부터 드라이버가 대신 허용). addRules 제안이 있으면 그 rules 만 session 으로 같이 보낸다.
+        // addDirectories·setMode 는 절대 보내지 않는다. 제안이 없으면 빈 addRules 도 보내지 않는다
+        if (p?.key !== undefined) sessionAllowed.add(p.key);
+        const rules = p?.sessionRules ?? [];
+        if (!rules.length) return success(requestId, { behavior: 'allow', updatedInput: p?.input });
+        return success(requestId, { behavior: 'allow', updatedInput: p?.input, updatedPermissions: [{ type: 'addRules', rules, behavior: 'allow', destination: 'session' }] });
       }
       // 거부(그리고 cancelled·모르는 optionId): "사용자가" 를 밝힌다 — 그냥 message 만 주면 Claude 가 훅이 막은 것으로 이해했다(노트북 2.1.248)
       const reason = o.outcome === 'selected' ? o.message : undefined;
       return success(requestId, { behavior: 'deny', message: reason ? `${DENIED}. 이유: ${reason}` : `${DENIED}.` });
     },
     answerQuestion(requestId: string, o: QuestionOutcome) {
-      if (o.action !== 'accept') return success(requestId, { behavior: 'deny', message: `${DENIED}.` });
       const input = pending.get(requestId)?.input;
+      pending.delete(requestId);
+      if (o.action !== 'accept') return success(requestId, { behavior: 'deny', message: `${DENIED}.` });
       return success(requestId, { behavior: 'allow', updatedInput: { ...(isObj(input) ? input : {}), answers: o.answers } });
     },
     interrupt() {
