@@ -20,6 +20,17 @@ kit 레포의 `package.json`:
 npm run build
 ```
 
+### providers.yaml
+
+`kit/providers.yaml`은 참조(3단)만 담는다. 항목 칸은 `id`(필수, `^[a-z0-9-]+$`, 중복 금지)와 `used_by`(선택, 그 프로바이더를 외부 실행기로 부르는 워커 이름 목록)뿐이다. 실행 방법(`headless` 같은 명령 칸)은 Plenum 프로바이더 설정(1·2단)에 두며, kit에 있으면 빌드 ERROR다. 워커 머리말 `provider`는 그 워커 자체를 돌리는 실행기로, 여기 `id` 중 하나여야 한다. 빌드는 하네스 출력 루트에 `providers.json`(`{ providers: [{id, used_by?}], schema: 1 }`, id·used_by 정렬, 빈 `used_by`는 생략)을 만든다. 판에서 빼려면 `exclude.files: [providers.json]`.
+
+```yaml
+providers:
+  - id: claude
+  - id: codex
+    used_by: [w-external]
+```
+
 ### 판(variant)
 
 판은 한 하네스(지금은 `claude-code`)의 출력에서 일부를 빼고 글자를 바꾼 묶음이다. 친구용 공유판처럼 같은 kit에서 다른 zip을 만들 때 쓴다. `kit/variants/<이름>.yaml`에 두고, 이 폴더는 출력에 들어가지 않는다.
@@ -110,6 +121,9 @@ Node 18 이상 (컴파일러), Node 20.19 이상 (앱). GitHub Actions가 ubuntu
 - 앱 내부: Claude 채팅 해석을 드라이버(`app/server/provider/claude.ts`, 내부 이벤트 모델 `provider/events.ts`)로 옮겼다. 화면·API는 그대로. 녹화 fixture는 `app/test/fixtures/providers/claude/2.1.323/`, 계약 테스트 `app/test/contract.test.ts`. 컴파일러(루트 패키지)는 바뀌지 않아 0.3.1 그대로
 - PowerShell 도 "이 세션 동안 허용"이 듣는다: Plenum 이 같은 요청을 기억해 대신 허용(폴더는 Plenum 이 붙인 PreToolUse 훅이 알려 준 실제 cwd, nonce 로 흉내 막음, 모르면 자동 허용 안 함). 기억하는 카드는 "허용 · 이 세션 동안 같은 명령은 Plenum이 대신 허용"
 - 녹화 도구 `tools/probe/`(record·redact·scan, 스트리밍 조각 이어 붙여 치환·검사), 녹화 07 `providers/claude/2.1.248/`, 계약 테스트가 버전 폴더 여러 개와 폴더 훅 재생을 지원. 루트에서도 `npm run probe`·`probe:redact`·`probe:scan`(위임 — 경로 인자는 `app/` 기준이라 `../tools/probe/…` 꼴로)
+
+### 0.3.2
+- 컴파일러: `providers.yaml` 검증(칸은 `id`·`used_by`만 — `headless` 같은 실행 방법 칸은 ERROR, `used_by`에 없는 워커·id 형식·중복 ERROR)과 출력 루트 `providers.json`(schema 1) 생성. 앱은 바뀌지 않았다
 
 ### 0.3.1
 - 컴파일러: 판(variant) 틀. `kit/variants/<이름>.yaml`(하네스 출력에서 빼기·치환·매니페스트 덮어쓰기, 뺀 이름이 남으면 WARN), `plenum-pack --kit/--variant/--variant-file`. 기본은 `kit.yaml` `name`과 같은 판, `variants/`가 없으면 지금과 같은 zip. 앱은 바뀌지 않았다

@@ -131,7 +131,7 @@ const ALL_EXTRA = ['skills/extra/SKILL.md', 'hooks/guard.js', 'hooks/notify.js',
 test('기본 판: variants/ 없음 → 판 없이 그대로 묶인다', () => {
   const c = kitCase();
   const r = packOk([], { cwd: c.dir });
-  assert.match(r.stdout, /^dist\/demo-kit-0\.0\.1\.zip \(14 files\)\s*$/);
+  assert.match(r.stdout, /^dist\/demo-kit-0\.0\.1\.zip \(15 files\)\s*$/);
   const z = zipOf(path.join(c.dir, 'dist', 'demo-kit-0.0.1.zip'));
   for (const f of ALL_EXTRA) assert.ok(z.files.has(f), f);
 });
@@ -139,7 +139,7 @@ test('기본 판: variants/ 없음 → 판 없이 그대로 묶인다', () => {
 test('기본 판: variants/demo-kit.yaml 있으면 그 판이 적용된다', () => {
   const c = kitCase({ variants: { 'demo-kit': 'harness: claude-code\nexclude:\n  skills: [extra]\n', other: 'harness: claude-code\n' } });
   const r = packOk([], { cwd: c.dir });
-  assert.match(r.stdout, /^dist\/demo-kit-0\.0\.1\.zip \(13 files\)\s*$/);
+  assert.match(r.stdout, /^dist\/demo-kit-0\.0\.1\.zip \(14 files\)\s*$/);
   const z = zipOf(path.join(c.dir, 'dist', 'demo-kit-0.0.1.zip'));
   assert.ok(!z.files.has('skills/extra/SKILL.md'));
   assert.ok(z.files.has('skills/demo/SKILL.md'));
@@ -163,7 +163,7 @@ test('variants/의 .yaml 아닌 파일·점 파일·폴더는 건너뛴다 (buil
   const b = compile([], { cwd: c.dir });
   assert.strictEqual(b.status, 0, b.stderr);
   const r = packOk([], { cwd: c.dir });
-  assert.match(r.stdout, /\(13 files\)\s*$/);
+  assert.match(r.stdout, /\(14 files\)\s*$/);
   assert.ok(!r.stderr.includes('ERROR'), r.stderr);
   for (const name of ['notes', '.hidden', 'drafts']) {
     const e = pack(['--variant', name], { cwd: c.dir });
@@ -192,7 +192,7 @@ test('variants/는 plenum-compile 출력과 zip에 들어가지 않는다', () =
   assert.ok(built.includes('docs/notes.md'));
   assert.deepStrictEqual(built.filter((f) => f.startsWith('variants')), []);
   const zr = packOk(['--kit', c.kit, '--out', path.join(c.dir, 'z.zip')]);
-  assert.match(zr.stdout, /\(14 files\)/);
+  assert.match(zr.stdout, /\(15 files\)/);
   const z = zipOf(path.join(c.dir, 'z.zip'));
   assert.deepStrictEqual(z.order.filter((f) => f.startsWith('variants')), []);
   assert.deepStrictEqual(z.order, built);
@@ -221,7 +221,7 @@ test('등가: 빈 판·판 없음·plenum-compile 후 --build 의 zip이 바이�
 
   const ref = fs.readFileSync(viaBuild);
   const z = readZip(ref);
-  assert.strictEqual(z.order.length, 14);
+  assert.strictEqual(z.order.length, 15);
   for (const f of ALL_EXTRA) assert.ok(z.files.has(f), f);
   assert.strictEqual(z.modes.get('hooks/guard.js'), 0o755);
   assert.strictEqual(z.modes.get('hooks/guard-data.json'), 0o644);
@@ -254,6 +254,15 @@ test('빼기: 네 단위 각각, 빼기 전에는 있었다', () => {
       assert.ok(z.files.get(f).equals(base.files.get(f)), `${label}: ${f}`);
     }
   }
+});
+
+test('빼기: exclude.files: [providers.json] 이면 providers.json 만 빠진다', () => {
+  const c = kitCase();
+  const base = packBase(c);
+  assert.ok(base.files.has('providers.json'));
+  const { z } = packVariant(c, 'ex-prov', 'harness: claude-code\nexclude:\n  files: [providers.json]\n');
+  assert.ok(!z.files.has('providers.json'));
+  assert.deepStrictEqual(z.order, base.order.filter((f) => f !== 'providers.json'));
 });
 
 // ---- 5. include ----
@@ -368,7 +377,7 @@ test('매니페스트: 값이 바뀌고 zip 이름이 <name>-<version>.zip', () 
     '  description: "공유판"', '  author: { name: "친구" }', '',
   ].join('\n'));
   const r = packOk(['--kit', c.kit, '--variant-file', vf], { cwd: c.dir });
-  assert.match(r.stdout, /^dist\/demo-share-1\.0\.0\.zip \(14 files\)\s*$/);
+  assert.match(r.stdout, /^dist\/demo-share-1\.0\.0\.zip \(15 files\)\s*$/);
   const z = zipOf(path.join(c.dir, 'dist', 'demo-share-1.0.0.zip'));
   const raw = text(z, '.claude-plugin/plugin.json');
   assert.strictEqual(raw, JSON.stringify({ name: 'demo-share', version: '1.0.0', description: '공유판', author: { name: '친구' } }, null, 2) + '\n');

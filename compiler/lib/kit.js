@@ -157,7 +157,9 @@ function loadKit(kitDir) {
   if (!fs.existsSync(path.join(dir, 'kit.yaml'))) throw new KitError(`kit.yaml이 없음: ${dir}`);
   const meta = readYaml(path.join(dir, 'kit.yaml')) || {};
   const prov = fs.existsSync(path.join(dir, 'providers.yaml')) ? readYaml(path.join(dir, 'providers.yaml')) : null;
-  const providers = (prov && Array.isArray(prov.providers) ? prov.providers : []).map((p) => String(p && p.id));
+  // providerList: providers.yaml 원래 항목 (검증은 대상 컴파일러가 한다). null = providers.yaml 없음
+  const providerList = prov === null ? null : (prov && prov.providers !== undefined ? prov.providers : []);
+  const providers = (Array.isArray(providerList) ? providerList : []).map((p) => String(p && p.id));
 
   const workers = new Map();
   const wdir = path.join(dir, 'workers');
@@ -177,7 +179,7 @@ function loadKit(kitDir) {
   }
 
   return {
-    dir, meta, providers, workers, modes: loadDir(dir, 'modes'), tables: loadDir(dir, 'tables'), files,
+    dir, meta, providers, providerList, workers, modes: loadDir(dir, 'modes'), tables: loadDir(dir, 'tables'), files,
     proseIgnore: loadProseIgnore(dir),
     variants: loadVariantList(dir),
   };

@@ -1,2 +1,4 @@
 providers:
+  - id: codex
+    used_by: [rev, impl]
   - id: claude
