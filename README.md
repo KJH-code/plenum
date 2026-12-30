@@ -123,7 +123,7 @@ Node 18 이상 (컴파일러), Node 20.19 이상 (앱). GitHub Actions가 ubuntu
 - 녹화 도구 `tools/probe/`(record·redact·scan, 스트리밍 조각 이어 붙여 치환·검사), 녹화 07 `providers/claude/2.1.248/`, 계약 테스트가 버전 폴더 여러 개와 폴더 훅 재생을 지원. 루트에서도 `npm run probe`·`probe:redact`·`probe:scan`(위임 — 경로 인자는 `app/` 기준이라 `../tools/probe/…` 꼴로)
 
 ### 0.3.2
-- 컴파일러: `providers.yaml` 검증(칸은 `id`·`used_by`만 — `headless` 같은 실행 방법 칸은 ERROR, `used_by`에 없는 워커·id 형식·중복 ERROR)과 출력 루트 `providers.json`(schema 1) 생성. 앱은 바뀌지 않았다
+- 컴파일러: `providers.yaml` 검증(칸은 `id`·`used_by`만 — `headless` 같은 실행 방법 칸은 ERROR, `used_by`에 없는 워커·id 형식·중복 ERROR)과 출력 루트 `providers.json`(schema 1) 생성. 앱의 워커 화면은 옛 kit 의 `headless` 칸을 빼고 읽어서 그대로 열린다(빌드·저장은 kit 레포가 고정한 컴파일러가 하므로 영향 없음)
 - 호환 주의: 패치 버전이지만 `providers.yaml` 에 `headless` 등 실행 방법 칸이 있는 kit 은 이 버전부터 빌드 ERROR — 그 칸을 지우고 올린다. 판(variant)이 워커를 빼도 `providers.json` 의 `used_by` 에는 이름이 남는다(판 엔진은 파일 내용을 고치지 않음, 필요하면 판에서 `providers.json` 을 뺀다)
 
 ### 0.3.1

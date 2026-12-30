@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { APP, inProcess, tmpDir } from './helpers.ts';
+import { FIXTURE_KIT } from './kitrepo.ts';
 
 const require = createRequire(import.meta.url);
 const yaml = require(path.join(APP, '..', 'node_modules', 'js-yaml'));
@@ -65,13 +66,18 @@ describe.skipIf(!HAS_KIT)(`워커 대조 (${KIT_REPO})`, () => {
 
   test('쓰는 모드: modes/*.yaml 슬롯과 fallback, tables/check.yaml에서 거꾸로 계산', () => {
     const by = Object.fromEntries(data.workers.map((w: any) => [w.name, w.modes.map((m: any) => (m.fallback ? `${m.mode}(대체)` : m.mode))]));
-    expect(by['su-builder']).toEqual(['최대', '극한(대체)']);
-    expect(by['su-builder-fable']).toEqual(['극한']);
+    // 손으로 센 기대값이 아니라 yaml에서 다시 센다 (kit 이 슬롯을 바꾸면 손으로 적은 값은 낡는다). 모든 워커를 빠짐없이 대조
+    const files: [string, string][] = [['modes/lite', '절약'], ['modes/orchestrate', '기본'], ['modes/plus', '강화'], ['modes/super', '최대'], ['modes/fable', '극한'], ['tables/check', '/check']];
+    const want: Record<string, string[]> = Object.fromEntries(data.workers.map((w: any) => [w.name, []]));
+    const put = (w: string, label: string) => { if (!want[w].includes(label)) want[w].push(label); };
+    for (const [file, label] of files) {
+      const t = yaml.load(fs.readFileSync(path.join(KIT_REPO, 'kit', ...`${file}.yaml`.split('/')), 'utf8'));
+      for (const s of t.slots) put(s.worker, label);
+      for (const f of t.fallback || []) put(f, `${label}(대체)`);
+    }
+    expect(by).toEqual(want);
     expect(by['checker-test']).toContain('/check');
-    // 손으로 센 기대값이 아니라 yaml에서 다시 센다
-    const fable = yaml.load(fs.readFileSync(path.join(KIT_REPO, 'kit', 'modes', 'fable.yaml'), 'utf8'));
-    for (const s of fable.slots) expect(by[s.worker]).toContain('극한');
-    for (const f of fable.fallback) expect(by[f]).toContain('극한(대체)');
+    expect(Object.values(by).flat()).toContain('극한(대체)');
   });
 
   test('isolation 칸이 있는 워커는 su-builder·su-builder-fable 둘뿐', () => {
@@ -88,4 +94,31 @@ test('kit 레포가 없으면 워커 대신 이유를 돌려준다', async () =>
   expect(bad.body.error).toMatch(/kit\/kit\.yaml이 없다/);
   expect((await srv.call('GET', '/api/settings')).body.kitRepoPath).toBeNull();
   await srv.close();
+});
+
+// jh-kit 2.8.x 의 providers.yaml 에는 headless 칸이 있다. 컴파일러 0.3.2 는 이 칸을 막지만 앱의 워커 화면은 열려야 한다
+describe('옛 kit 의 providers.yaml', () => {
+  async function workersOf(providers: string) {
+    const repo = path.join(tmpDir(), '홍길동 kit');
+    fs.cpSync(FIXTURE_KIT, path.join(repo, 'kit'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'kit', 'providers.yaml'), providers);
+    fs.mkdirSync(path.join(repo, 'build', 'claude-code'), { recursive: true });
+    const srv = await inProcess({ cfgDir: path.join(tmpDir(), 'cfg') });
+    try {
+      expect((await srv.call('PUT', '/api/settings', { kitRepoPath: repo })).status).toBe(200);
+      return (await srv.call('GET', '/api/kit/workers')).body;
+    } finally { await srv.close(); }
+  }
+
+  test('headless 칸이 있어도 워커 목록이 나온다', async () => {
+    const r = await workersOf('providers:\n  - id: claude\n    headless: "claude -p"\n  - id: codex\n');
+    expect(r).toMatchObject({ ok: true });
+    expect(r.workers.length).toBeGreaterThan(0);
+  });
+
+  test('그 밖의 모르는 칸은 그대로 이유를 보여준다', async () => {
+    const r = await workersOf('providers:\n  - id: claude\n    headless: "claude -p"\n    comand: x\n  - id: codex\n');
+    expect(r).toMatchObject({ ok: false });
+    expect(r.message).toMatch(/모르는 칸 "comand"/);
+  });
 });
