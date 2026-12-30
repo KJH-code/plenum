@@ -19,7 +19,7 @@ it.each(['PowerShell', 'Bash'])('%s {command, description} → 명령 코드 블
   expect(codeOf(html)).toBe('Get-ChildItem -Force');
   expect(html).toContain('이 명령을 실행할까?');
   expect(html).toContain('>숨긴 파일까지 목록<');
-  expect(html).toContain(`${tool} · 작업 폴더 C:\\Users\\홍길동\\프로젝트`);
+  expect(html).toContain(`${tool} · 지금 작업 폴더는 모른다 · 프로젝트 C:\\Users\\홍길동\\프로젝트`);
   expect(html).not.toContain('&quot;command&quot;');
   expect(html).not.toContain('{');
 });
@@ -95,6 +95,21 @@ it('세션 허용 규칙이 길면 버튼에 다 넣지 않는다: 위의 명령
 });
 
 // ── 보이는 것 = 허용되는 것 ──
+it('명령은 실제로 도는 폴더를 보인다. 프로젝트 밖이면 경고하고, 파일 도구는 프로젝트만 말한다', () => {
+  const cmd = (x: Partial<Perm>) => textOf(render('Bash', { command: 'rm -rf ./*' }, x));
+  expect(cmd({ cwd: 'C:\\Users\\홍길동\\프로젝트\\sub' })).toContain('Bash · 작업 폴더 C:\\Users\\홍길동\\프로젝트\\sub|');
+  expect(cmd({ cwd: 'C:\\Users\\홍길동\\프로젝트\\sub' })).not.toContain('프로젝트 폴더 밖');
+  expect(cmd({ cwd: 'D:\\백업', outside: true })).toMatch(/프로젝트 폴더 밖에서 실행한다.*Bash · 작업 폴더 D:\\백업\|/);
+  expect(cmd({})).toContain('지금 작업 폴더는 모른다');
+  expect(textOf(render('Edit', { file_path: '/p/a', old_string: 'a', new_string: 'b' }))).toContain('Edit · 프로젝트 C:\\Users\\홍길동\\프로젝트');
+});
+it('줄바꿈 문자만 바뀌는 수정은 똑같아 보이므로 말한다. 빈 셀 종류도 빠뜨리지 않는다', () => {
+  const e = (a: string, b: string) => textOf(render('Edit', { file_path: '/p/a.sh', old_string: a, new_string: b }));
+  expect(e('a\nb\n', 'a\r\nb\r\n')).toContain('줄바꿈 문자(CRLF·LF)도 바뀐다');
+  expect(e('a\r\nb', 'a\nc')).toContain('줄바꿈 문자(CRLF·LF)도 바뀐다');
+  for (const [a, b] of [['a\nb', 'a\nc'], ['a\r\nb', 'a\r\nc'], ['a', 'b\r\nc'], ['a\r\nb', 'a']]) expect(e(a, b)).not.toContain('줄바꿈 문자');
+  expect(textOf(render('NotebookEdit', { notebook_path: '/p/a.ipynb', cell_id: 'c', cell_type: '', edit_mode: 'replace', new_source: 'x' }))).toContain('cell_type: ""');
+});
 it('카드에 안 나온 입력 칸은 그 밖의 입력에 모두 나온다', () => {
   const t = textOf(render('Bash', { command: 'ls', timeout: 600000, 새칸: { a: [1] }, dangerouslyDisableSandbox: false, run_in_background: 'true' }));
   expect(t).toContain('이 명령을 실행할까?');

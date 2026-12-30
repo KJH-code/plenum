@@ -120,7 +120,9 @@
         "description": "Step 1: Create ps-a.txt",
         "sessionRules": [],
         "sessionAllow": true,
-        "remembers": true
+        "remembers": true,
+        "cwd": "C:\\Users\\홍길동\\AppData\\Local\\Temp\\plenum-rec-홍길동-AbCdEf\\proj",
+        "outside": true
       },
       "seq": 13,
       "at": 0
@@ -226,7 +228,9 @@
         "description": "Step 3: Create ps-b.txt",
         "sessionRules": [],
         "sessionAllow": true,
-        "remembers": true
+        "remembers": true,
+        "cwd": "C:\\Users\\홍길동\\AppData\\Local\\Temp\\plenum-rec-홍길동-AbCdEf\\proj",
+        "outside": true
       },
       "seq": 23,
       "at": 0
@@ -289,7 +293,9 @@
           }
         ],
         "sessionAllow": true,
-        "remembers": true
+        "remembers": true,
+        "cwd": "C:\\Users\\홍길동\\AppData\\Local\\Temp\\plenum-rec-홍길동-AbCdEf\\proj",
+        "outside": true
       },
       "seq": 29,
       "at": 0
@@ -376,7 +382,9 @@
         "description": "Step 6: Create plenum-ps-y.txt with full path",
         "sessionRules": [],
         "sessionAllow": true,
-        "remembers": true
+        "remembers": true,
+        "cwd": "C:\\Users\\홍길동\\AppData\\Local\\Temp\\plenum-rec-홍길동-AbCdEf\\proj",
+        "outside": true
       },
       "seq": 38,
       "at": 0
@@ -463,7 +471,9 @@
         "description": "Step 8: Create sub directory",
         "sessionRules": [],
         "sessionAllow": true,
-        "remembers": true
+        "remembers": true,
+        "cwd": "C:\\Users\\홍길동\\AppData\\Local\\Temp\\plenum-rec-홍길동-AbCdEf\\proj",
+        "outside": true
       },
       "seq": 47,
       "at": 0
@@ -541,7 +551,9 @@
         "description": "Step 10: Create ps-a.txt inside sub directory",
         "sessionRules": [],
         "sessionAllow": true,
-        "remembers": true
+        "remembers": true,
+        "cwd": "C:\\Users\\홍길동\\AppData\\Local\\Temp\\plenum-rec-홍길동-AbCdEf\\proj\\sub",
+        "outside": true
       },
       "seq": 55,
       "at": 0

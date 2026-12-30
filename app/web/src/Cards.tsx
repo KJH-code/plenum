@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { Card, CardReply, Question, SessionRule } from './api';
 import { hasHidden, safeParts } from './safetext';
 
@@ -178,6 +178,7 @@ function viewOf(card: PermCard): View {
     shown.add('command');
     if (!v.desc && typeof input.description === 'string') v.desc = input.description;
     if (input.description === v.desc || input.description === command) shown.add('description');
+    if (card.outside) v.notes.push('프로젝트 폴더 밖에서 실행한다. 아래 작업 폴더를 확인한다');
     flag('dangerouslyDisableSandbox', '보호 구역(샌드박스) 밖에서 실행한다');
     flag('run_in_background', '뒤에서 계속 돈다');
   } else {
@@ -200,6 +201,7 @@ function viewOf(card: PermCard): View {
     }
   } else if (tool === 'NotebookEdit') {
     const mode = text('edit_mode'), id = text('cell_id'), type = text('cell_type');
+    if (type === '') shown.delete('cell_type');
     v.cell = [`셀 ID ${id || '없음'}`, ...(type ? [`종류 ${type}`] : [])].join(' · ');
     if (mode === 'replace') v.cell += ' · 원래 내용은 요청에 없다';
     else if (mode === null && input.edit_mode === undefined) v.cell += ' · edit_mode가 요청에 없다(Claude Code 기본은 셀 바꾸기). 원래 내용은 요청에 없다';
@@ -207,6 +209,8 @@ function viewOf(card: PermCard): View {
     if (mode === 'delete') { if (input.new_source === '') shown.add('new_source'); } // 지울 때는 안 쓰는 칸. 글이 있으면 "그 밖의 입력"으로
     else v.source = text('new_source');
   }
+  // 줄바꿈 문자는 화면에 안 보인다. 바뀌면 말한다(셸 스크립트는 \r\n 이면 안 돈다)
+  if (v.hunks.some((h) => h.old.includes('\n') && h.new.includes('\n') && h.old.includes('\r\n') !== h.new.includes('\r\n'))) v.notes.push('줄바꿈 문자(CRLF·LF)도 바뀐다. 아래 글에서는 안 보인다');
   if (v.desc !== null && [v.body, baseName(v.body)].includes(v.desc.trim())) v.desc = null; // 이미 보이는 글
   v.others = Object.keys(input).filter((k) => !shown.has(k)).map((name) => ({ name, value: valueText(input[name]) }));
   return v;
@@ -251,9 +255,10 @@ export function resolvedText(r: Resolved, card?: PermCard): string {
 }
 
 // 안 보이는 문자를 표시로 바꿔 그린다
-function Safe({ text }: { text: string }) {
+export function Safe({ text }: { text: string }) {
   return <>{safeParts(text).map((p, i) => (p.mark ? <span key={i} className="c-hid">{p.v}</span> : p.v))}</>;
 }
+export const CARD_GREW = 'c-grew';
 // 높이를 제한한 칸. 글자 수로 짐작하지 않고 실제로 넘치는지 잰다(창 폭이 바뀌거나 접힌 것을 펼치면 ResizeObserver 가 다시 부른다)
 function Clip({ tag = 'code', className = 'cmd', label, children }: { tag?: 'code' | 'div'; className?: string; label: string; children: ReactNode }) {
   const Tag = tag as 'div';
@@ -268,6 +273,8 @@ function Clip({ tag = 'code', className = 'cmd', label, children }: { tag?: 'cod
     setEnd(el.scrollTop + el.clientHeight >= el.scrollHeight - 2);
   };
   useEffect(measure);
+  // 안내 줄이 붙어 카드가 길어졌다고 알린다. 대화 칸이 카드까지 다시 내려간다(Chat.tsx)
+  useLayoutEffect(() => { if (over) ref.current!.dispatchEvent(new Event(CARD_GREW, { bubbles: true })); }, [over]);
   useEffect(() => {
     const ro = new ResizeObserver(measure);
     ro.observe(ref.current!);
@@ -344,14 +351,22 @@ function Scope({ list, star }: { list: string[]; star: boolean }) {
   );
 }
 
-export function PermissionCard({ card, resolved, cwd, onReply }: { card: PermCard; resolved: Resolved | null; cwd: string; onReply: Reply }) {
+// 명령은 앞에서 cd 한 폴더에서 돈다. 서버가 알려 준 실제 폴더를 쓰고, 모르면 모른다고 한다. 파일 도구는 전체 경로가 카드에 있다
+function whereText(card: PermCard, project: string): string {
+  if (!COMMANDS.includes(card.toolName)) return `${card.toolName} · 프로젝트 ${project}`;
+  return card.cwd !== undefined ? `${card.toolName} · 작업 폴더 ${card.cwd}` : `${card.toolName} · 지금 작업 폴더는 모른다 · 프로젝트 ${project}`;
+}
+type PermProps = { card: PermCard; resolved: Resolved | null; cwd: string; onReply: Reply };
+// 답한 카드는 바뀔 것이 없다. 글을 칠 때마다 긴 diff 를 다시 그리지 않는다
+export const PermissionCard = memo(PermissionCardView, (a: PermProps, b: PermProps) => a.card === b.card && a.resolved === b.resolved && a.cwd === b.cwd && (a.resolved !== null || a.onReply === b.onReply));
+function PermissionCardView({ card, resolved, cwd, onReply }: PermProps) {
   const { busy, err, send } = useSend(onReply);
   const [denyOpen, setDenyOpen] = useState(false);
   const [reason, setReason] = useState('');
   const v = viewOf(card);
   const canSession = card.sessionAllow ?? (card.remembers === true || card.sessionRules.length > 0);
   const scope = sessionScope(card);
-  const meta = v.local ? `${card.toolName} · 작업 폴더 ${cwd}` : null;
+  const meta = v.local ? whereText(card, cwd) : null;
   const hidden = [v.title, v.body, v.cell, v.source, v.desc, meta, ...v.notes, ...v.others.flatMap((o) => [o.name, o.value]), ...v.hunks.flatMap((h) => [h.head, h.old, h.new]), ...card.sessionRules.map(ruleText)]
     .some((t) => t !== null && hasHidden(t));
   const warn = hidden && <p className="c-line warn" data-testid="hidden-warn"><Mark kind="warn" /><span>눈에 안 보이거나 글 방향을 바꾸는 문자가 있다. 표시한 곳을 확인한다</span></p>;

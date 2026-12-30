@@ -85,6 +85,7 @@ describe('드라이버: 세션 허용 기억 (훅 cwd)', () => {
     const ev = ask(d, 'r-2', 'PowerShell', { command: PS_A }, {}, `${WORK}\\sub`);
     expect(ev.type).toBe('requestPermission');
     expect(remembers(ev)).toBe(true);
+    expect((ev as any).ext.claude.cwd).toBe(`${WORK}\\sub`);   // 카드가 보일 실제 폴더
     d.answerPermission('r-2', { outcome: 'selected', optionId: 'allow_session' });
     expect(ask(d, 'r-3', 'PowerShell', { command: PS_A }, {}, `${WORK}\\sub`).type).toBe('permissionAutoAllowed');
     expect(ask(d, 'r-4', 'PowerShell', { command: PS_A }, {}, WORK).type).toBe('permissionAutoAllowed');
@@ -376,7 +377,7 @@ describe('채팅 매니저: 자동 허용', () => {
       { dir: 'out', msg: req('r-3', 'PowerShell', { command: PS_A }) },
       { dir: 'in', msg: { type: 'control_response', response: { request_id: 'r-3' } } },
       // 다른 명령
-      { dir: 'out', msg: hookResp(mark('tu-r-4', 'PowerShell', projDir, '__PLENUM_NONCE__')) },
+      { dir: 'out', msg: hookResp(mark('tu-r-4', 'PowerShell', root, '__PLENUM_NONCE__')) },
       { dir: 'out', msg: req('r-4', 'PowerShell', { command: PS_B }) },
       { dir: 'in', msg: { type: 'control_response', response: { request_id: 'r-4' } } },
       { dir: 'out', msg: { type: 'result', subtype: 'success', is_error: false, result: '끝', permission_denials: [] } },
@@ -396,16 +397,19 @@ describe('채팅 매니저: 자동 허용', () => {
     expect(pc1.sessionRules).toEqual([]);
     expect(pc1.sessionAllow).toBe(true);
     expect(pc1.remembers).toBe(true);
+    expect([pc1.cwd, pc1.outside]).toEqual([projDir, undefined]);
     m.respond(id, { requestId: 'r-1', action: 'allow-session' });
 
     const auto = await waitEvent(m, id, 'autoAllowed');
     expect(auto).toMatchObject({ type: 'autoAllowed', toolName: 'PowerShell', summary: `PowerShell ${PS_A}`, requestId: 'r-2', toolUseId: 'tu-r-2' });
     const c3 = await waitEvent(m, id, 'card', (e) => e.card.requestId === 'r-3');
     expect((c3.card as any).input.command).toBe(PS_A);
+    expect([(c3.card as any).cwd, (c3.card as any).outside]).toEqual([path.join(projDir, 'sub'), undefined]);
     expect(m.get(id)!.state).toBe('waiting');
     m.respond(id, { requestId: 'r-3', action: 'allow' });
     const c4 = await waitEvent(m, id, 'card', (e) => e.card.requestId === 'r-4');
     expect((c4.card as any).input.command).toBe(PS_B);
+    expect([(c4.card as any).cwd, (c4.card as any).outside]).toEqual([root, true]);   // 프로젝트 밖
     m.respond(id, { requestId: 'r-4', action: 'allow' });
     await waitEvent(m, id, 'result');
 

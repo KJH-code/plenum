@@ -4,7 +4,7 @@ import {
   api, ApiError, ServerDownError, SERVER_DOWN,
   type Card, type CardReply, type ChatConflict, type ChatEvent, type ChatInfo, type ChatState, type Limits, type ModeName, type SessionSummary, type TranscriptItem, type WorkerRun,
 } from './api';
-import { Line, Mark, PermissionCard, permTitle, QuestionCard, resolvedText, UnknownCard, type Resolved } from './Cards';
+import { CARD_GREW, Line, Mark, PermissionCard, permTitle, QuestionCard, resolvedText, Safe, UnknownCard, type Resolved } from './Cards';
 import { AiMark } from './common';
 import { chatDraft, drafts, NEW_DRAFT, sessionDraft, useDraft } from './drafts';
 import { afterScroll, atBottom, cardScroll, type Follow } from './follow';
@@ -48,6 +48,12 @@ function stopRuns(v: ChatView) { for (const t of runsOf(v)) if (!t.result && t.h
 const cardTool = (c: Card) => (c.kind === 'unknown' ? undefined : c.toolUseId);
 // 채팅이 끝났으면 답 안 한 카드는 이제 답할 수 없다(모르는 요청 카드도)
 export function closeCards(v: ChatView) { for (const it of v.items) if (it.k === 'card' && !it.resolved) it.resolved = { outcome: 'cancelled' }; }
+// 채팅이 끝났다: 카드·도구·워커 모두 더 움직이지 않는다. 턴만 끝났을 때는 stopRuns 만(백그라운드 워커는 계속 돈다)
+export function endChat(v: ChatView) {
+  closeCards(v);
+  stopRuns(v);
+  for (const w of Object.values(v.workers)) if (w.state === 'running') v.workers[w.id] = { ...w, state: 'stopped' };
+}
 
 // 물어본 도구는 그 카드(자동 허용 줄) 바로 뒤 묶음에 둔다: "파일 2개 읽음 → ✓ a.txt 허용 → 파일 1개 고침".
 // 도구 이벤트와 카드 중 무엇이 먼저 와도, 여러 개를 한꺼번에 물어도 같은 자리가 된다
@@ -130,8 +136,8 @@ export function applyEvent(v: ChatView, ev: ChatEvent): boolean {
     }
     case 'autoAllowed': pushAsked(v, { k: 'auto', key, summary: ev.summary }, ev.toolUseId); break;
     case 'mode': v.mode = ev.mode; break;
-    case 'state': v.state = ev.state; if (ev.state === 'idle' || ev.state === 'ended') stopRuns(v); if (ev.state === 'ended') closeCards(v); break;
-    case 'exit': closeCards(v); stopRuns(v); break;
+    case 'state': v.state = ev.state; if (ev.state === 'idle') stopRuns(v); if (ev.state === 'ended') endChat(v); break;
+    case 'exit': endChat(v); break;
     case 'notice':
       if (ev.code !== 'unknown-request') v.items.push({ k: 'notice', key, level: ev.level, message: ev.message, code: ev.code }); // 모르는 요청은 카드가 안내한다
       break;
@@ -207,6 +213,7 @@ export function elapsed(ms: number): string {
 export function workerState(w: WorkerRun, now: number): string {
   if (w.state === 'running') return `실행 중 · ${elapsed(now - w.startedAt)}`;
   if (w.state === 'error') return '오류';
+  if (w.state === 'stopped') return '채팅이 끝나 멈춤';
   return w.endedAt ? `끝남 · ${elapsed(w.endedAt - w.startedAt)}` : '끝남';
 }
 function Workers({ ids, workers, now }: { ids: string[]; workers: Record<string, WorkerRun>; now: number }) {
@@ -340,7 +347,7 @@ export function Chat(props: ChatProps) {
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [warn, setWarn] = useState<string[]>([]);
   const [err, setErr] = useState<string | null>(null);
-  const [termBlocked, setTermBlocked] = useState<{ text: string; sid: string } | null>(null); // 터미널에서 열려 있어 409 로 막힌 글과 그 세션
+  const [termBlocked, setTermBlocked] = useState<{ text: string | null; sid: string } | null>(null); // 터미널에서 열려 있어 409 로 막힌 세션. text 는 입력창 밖에서 보낸 글(단추), null 이면 입력창의 글
   const [cardBlocked, setCardBlocked] = useState<{ chatId: string; message: string } | null>(null); // 이어할 채팅이 카드 답을 기다려 409
   const [down, setDown] = useState(false);
   const [meta, setMeta] = useState<{ model: string | null; effort: string | null } | null>(null);
@@ -386,8 +393,7 @@ export function Chat(props: ChatProps) {
           clearTimeout(timer);
           const v = viewRef.current;
           v.state = 'ended';
-          closeCards(v);
-          stopRuns(v);
+          endChat(v);
           v.items.push({ k: 'notice', key: `gone${Date.now()}`, level: 'warn', message: '서버에 이 채팅이 없다 (서버를 다시 켜면 채팅은 끝난다) — 글을 보내면 이어진다' });
           rerender();
           cbRef.current.onChanged();
@@ -453,14 +459,17 @@ export function Chat(props: ChatProps) {
   };
   useLayoutEffect(() => { if (following()) goDown(); }, [v.gen, v.lastSeq, v.items.length, past, pastErr, down, !!rej, empty]);
   // 새 카드는 위를 읽는 중이어도 보여 준다
-  useLayoutEffect(() => {
+  const toCard = () => {
     const show = pend ?? unknown, el = chatRef.current;
     if (!show || !el) return;
     // 답 안 한 카드는 그려진 차례가 items 와 같다
     const n = v.items.filter((x) => x.k === 'card' && !x.resolved).findIndex((x) => x.k === 'card' && x.card === show);
     const card = el.querySelectorAll<HTMLElement>('[data-open]')[n];
     if (card) scrollTo(cardScroll(el, card.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop));
-  }, [pend?.requestId, unknown?.requestId]);
+  };
+  const toCardNow = useRef(toCard);
+  toCardNow.current = toCard;
+  useLayoutEffect(toCard, [pend?.requestId, unknown?.requestId]);
   useEffect(() => {
     const el = chatRef.current;
     if (!el) return;
@@ -468,10 +477,12 @@ export function Chat(props: ChatProps) {
     const onToggle = () => { follow.current = { stuck: atBottom(el), top: el.scrollTop }; setAway(!follow.current.stuck); };
     // 입력창이 늘거나 창이 줄어서 대화 칸 높이가 바뀔 때
     const ro = new ResizeObserver(() => { if (following()) goDown(); });
+    const onGrew = () => { if (following()) toCardNow.current(); };
     el.addEventListener('scroll', following);
+    el.addEventListener(CARD_GREW, onGrew);
     el.addEventListener('toggle', onToggle, true);
     ro.observe(el);
-    return () => { el.removeEventListener('scroll', following); el.removeEventListener('toggle', onToggle, true); ro.disconnect(); };
+    return () => { el.removeEventListener('scroll', following); el.removeEventListener(CARD_GREW, onGrew); el.removeEventListener('toggle', onToggle, true); ro.disconnect(); };
   }, [empty]);
 
   // 글 칸은 내용만큼 늘어난다(2~10줄, talk.css). 재는 동안 대화 칸이 밀린 것은 되돌린다
@@ -511,8 +522,7 @@ export function Chat(props: ChatProps) {
     drafts.move(from, chatDraft(r.chat.chatId));
     // 같은 세션을 다시 시작해도 앞 줄은 그대로 둔다
     const old = viewRef.current;
-    closeCards(old);
-    stopRuns(old);
+    endChat(old);
     viewRef.current = { ...emptyView(), items: old.items, workers: old.workers, mode: old.mode, sessionId: old.sessionId, gen: old.gen + 1 };
     setMeta({ model: r.chat.model, effort: r.chat.effort });
     setChatId(r.chat.chatId);
@@ -540,7 +550,7 @@ export function Chat(props: ChatProps) {
       // 409 는 서버가 준 reason 으로만 가른다(목록을 다시 읽으면 그사이 바뀐 상태와 경쟁한다). 입력 글은 그대로 둔다
       const a = conflictAction(e, resume ?? null);
       if (a?.kind === 'go-chat') { if (resume) drafts.link(a.chatId, resume); setCardBlocked({ chatId: a.chatId, message: a.message }); } // 그 채팅으로 가면 같은 글이 보인다
-      else if (a?.kind === 'terminal') setTermBlocked({ text: body, sid: a.sid });
+      else if (a?.kind === 'terminal') setTermBlocked({ text: body === text ? null : body, sid: a.sid });
       else setErr(e.message);
     } finally { drafts.end(draftKey); }
   }
@@ -550,7 +560,8 @@ export function Chat(props: ChatProps) {
     drafts.begin(draftKey); setErr(null);
     try {
       await api.forgetTerminal(projectId, termBlocked.sid);
-      await start(termBlocked.text, termBlocked.sid);
+      const body = termBlocked.text ?? text;   // 막힌 뒤 고쳐 썼으면 고친 글을 보낸다. 다 지웠으면 보내지 않는다
+      if (body.trim()) await start(body, termBlocked.sid);
       setTermBlocked(null); goDown();
     } catch (e: any) { setErr(e.message); } finally { drafts.end(draftKey); }
   }
@@ -567,7 +578,7 @@ export function Chat(props: ChatProps) {
   let prevUser = true;
   for (const it of v.items) {
     if (it.k === 'user') { rows.push(<Bubble key={it.key} text={it.text} />); prevUser = true; continue; }
-    if (it.k === 'auto') { rows.push(<div key={it.key} className="c-done c-done-line"><Mark kind="ok" /><span data-testid="auto-allowed">자동 허용: {it.summary}</span></div>); continue; }
+    if (it.k === 'auto') { rows.push(<div key={it.key} className="c-done c-done-line"><Mark kind="ok" /><span data-testid="auto-allowed">자동 허용: <Safe text={it.summary} /></span></div>); continue; }
     if (it.k === 'notice') {
       if (it.code === 'limit-rejected' && gate.kind !== 'open') continue; // 아래 한도 안내가 같은 말을 한다
       const msg = it.message.replace(/\((five_hour|seven_day)\)/, (_, w) => `(${windowName(w)})`);

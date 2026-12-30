@@ -1,7 +1,7 @@
 // 도구 기록 한 줄(web/src/toolsum.ts)과 채팅 이벤트 → 도구 상태(Chat.tsx applyEvent·runInfo)
 import { describe, expect, it } from 'vitest';
 import type { ChatEvent } from '../server/chatTypes.ts';
-import { applyEvent, closeCards, effortName, emptyView, modelName, openUnknown, pendingCard, runInfo, type Item } from '../web/src/Chat.tsx';
+import { applyEvent, closeCards, effortName, emptyView, workerState, modelName, openUnknown, pendingCard, runInfo, type Item } from '../web/src/Chat.tsx';
 import { busyMs, duration, pastRuns, toolParts, toolText, type RunInfo } from '../web/src/toolsum.ts';
 
 const run = (name: string, target = '', extra: Partial<RunInfo> = {}): RunInfo => ({ name, target, state: 'done', ...extra });
@@ -147,6 +147,13 @@ describe('물어본 도구는 카드 뒤 묶음에', () => {
     play([end], v);
     expect([pendingCard(v), openUnknown(v)]).toEqual([null, null]);
     expect(seen(v)).toEqual(['카드 a cancelled', '끝나지 않음 1', '카드 u cancelled']);
+  });
+  it('채팅이 끝나면 돌던 워커도 멈춘다. 턴만 끝나면 백그라운드 워커는 계속 돈다', () => {
+    const w = (id: string, state: 'running' | 'done'): Body => ({ type: 'worker', worker: { id, worker: 'w', model: null, description: null, background: true, state, startedAt: 0, endedAt: state === 'done' ? 5000 : null } });
+    const v = play([w('1', 'running'), w('2', 'done'), { type: 'state', state: 'idle' }]);
+    expect(workerState(v.workers['1'], 9000)).toBe('실행 중 · 0:09');
+    play([{ type: 'exit', code: 1, signal: null }], v);
+    expect([workerState(v.workers['1'], 9000), workerState(v.workers['2'], 9000)]).toEqual(['채팅이 끝나 멈춤', '끝남 · 0:05']);
   });
   it('이미 답한 카드는 그대로. 다시 시작한 채팅의 같은 요청 ID 는 새 카드에 적용된다', () => {
     const v = play([card('a'), answer('a', 'deny'), card('b')]);

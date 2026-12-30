@@ -44,6 +44,9 @@ export type Card =
       // 세션 허용을 누르면 Plenum 이 이 요청을 기억해 같은 요청을 대신 허용함(Bash·PowerShell 이고 PreToolUse 훅이 실제 폴더를 알려 줬을 때).
       // 아니면 Claude Code 규칙(addRules)에만 맡김
       remembers?: boolean;
+      // 명령이 실제로 도는 폴더(앞에서 cd 했으면 프로젝트 폴더와 다르다). 훅이 안 알려 줘서 모르면 없음
+      cwd?: string;
+      outside?: boolean;         // cwd 가 프로젝트 폴더 밖
       diff?: { path: string; old: string; new: string } }    // Edit/Write/MultiEdit 접힌 diff
   | { kind: 'unknown'; requestId: string; subtype: string; version: string | null }; // 처리 못 하는 control_request → 터미널로 열기 안내
 
@@ -85,7 +88,7 @@ export interface WorkerRun {
   model: string | null;      // kit 워커 정의에서 읽은 모델(없으면 null)
   description: string | null;
   background: boolean;
-  state: 'running' | 'done' | 'error';
+  state: 'running' | 'done' | 'error' | 'stopped';   // stopped: 화면에서만. 끝나기 전에 채팅이 끝나 결과를 모른다
   startedAt: number;
   endedAt: number | null;
 }

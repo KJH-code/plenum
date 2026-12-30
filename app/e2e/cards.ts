@@ -175,7 +175,14 @@ try {
   for (const id of ['edit', 'mcp', 'nb-replace', 'nb-delete', 'multi', 'other']) {
     c = await at(id);
     if (id === 'edit') assert.equal((await c.innerText()).split('README.md').length - 1, 2, 'README.md 는 제목과 경로에만');
-    if (id === 'other') await c.getByText(MORE).waitFor(T);
+    if (id === 'other') {
+      // 안내 줄은 카드로 내려간 뒤에 붙는다. 그래도 허용 단추가 대화 칸 안에 다 보인다
+      await c.getByText(MORE).waitFor(T);
+      await page.waitForTimeout(200);
+      const [scrolls, hidden] = await c.locator('.c-acts').evaluate((e) => { const b = document.querySelector('.chat')!; return [b.scrollHeight > b.clientHeight, e.getBoundingClientRect().bottom - b.getBoundingClientRect().bottom]; });
+      assert.ok(scrolls, '대화가 짧아서 스크롤되지 않는다: 이 검사가 뜻이 없다');
+      assert.ok(hidden <= 0, `넘치는 카드의 단추가 화면 아래로 ${hidden}px 밀렸다`);
+    }
     await snap(id, c);
     await allow(c);
   }

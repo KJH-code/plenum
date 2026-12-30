@@ -18,6 +18,7 @@ import { claudeCaps, type ClaudeCaps } from './claudecaps.ts';
 import { UserError } from './errors.ts';
 import { oneLine } from './history.ts';
 import { commandFor, resolveCommand } from './open.ts';
+import { insidePath } from './pathkey.ts';
 import { addPid, isAlive, killTree, killTreeNow, ownerStartTime, removePid } from './proc.ts';
 import { readLimits, saveLimits, updateSession } from './store.ts';
 
@@ -84,6 +85,7 @@ interface PendingCard { card: Card; resolved: boolean }
 interface Chat {
   info: ChatInfo;
   projectId: string;
+  cwd: string;                                             // 프로젝트 폴더
   child: ChildProcess;
   events: ChatEvent[];
   listeners: Set<(ev: ChatEvent) => void>;
@@ -97,6 +99,8 @@ interface Chat {
 }
 
 const isObj = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v);
+// 심볼릭 링크로 연 프로젝트도 같은 폴더로 본다. 없는 폴더면 받은 그대로
+const realOf = (p: string): string => { try { return fs.realpathSync(p); } catch { return p; } };
 
 // 플러그인 스킬 파일(프로젝트 밖) 읽기는 묻지 않는다. Read 만 — 쓰기·실행은 그대로 카드로 묻는다.
 // claude 2.1.323 으로 확인: 이 규칙이 있으면 그 경로 Read 카드가 안 뜨고, 없으면 뜬다
@@ -329,12 +333,14 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
       case 'requestPermission': {
         const toolUseId = ev.ext?.claude.toolUseId;
         const diff = ev.diff?.[0];
+        const cwd = ev.ext?.claude.cwd;
         const card: Card = {
           kind: 'permission', requestId: ev.requestId, ...(toolUseId ? { toolUseId } : {}), toolName: ev.toolCall.toolName ?? '', input: ev.toolCall.rawInput,
           ...(typeof ev.reason === 'string' ? { description: ev.reason } : {}),
           sessionRules: ev.ext?.claude.sessionRules ?? [],
           sessionAllow: ev.options.some((o) => o.optionId === 'allow_session'),
           remembers: ev.ext?.claude.remembers === true,
+          ...(cwd !== undefined ? { cwd, ...(insidePath(realOf(c.cwd), realOf(cwd)) ? {} : { outside: true }) } : {}),
           ...(diff ? { diff } : {}),
         };
         addCard(c, card);
@@ -473,7 +479,7 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
         chatId, projectId: project.id, sessionId: resume ?? null, state: 'starting', mode: null, model: model ?? null, effort: effort ?? null, version: null, lastSeq: 0,
         title: resume ? null : oneLine(text, 80), startedAt, lastAt: startedAt, turnAt: startedAt,
       },
-      projectId: project.id, child, events: [], listeners: new Set(), cards: new Map(), workers: new Map(),
+      projectId: project.id, cwd: project.path, child, events: [], listeners: new Set(), cards: new Map(), workers: new Map(),
       driver: createClaudeDriver({ hookNonce: hook?.nonce ?? null }), ...(hook ? { hookFile: hook.path } : {}), closing: null, exited: new Promise<void>((r) => { resolveExited = r; }), stderr: '',
     };
     chats.set(chatId, c);

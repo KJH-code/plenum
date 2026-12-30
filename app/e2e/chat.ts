@@ -345,14 +345,19 @@ try {
   const forget = composer().locator('..').getByRole('button', { name: '이미 닫았다' });
   await forget.waitFor(T);
   assert.equal(await page.getByLabel('메시지', { exact: true }).inputValue(), '터미널 뒤', '409 뒤 입력창 글이 지워졌다');
+  // 막힌 뒤 고쳐 쓴 글이 간다(막힐 때의 글이 아니라)
+  await page.getByLabel('메시지', { exact: true }).fill('고친 글');
   await forget.click();
   await page.getByTestId('assistant-text').filter({ hasText: '다시 시작했다' }).waitFor(T);
+  await page.locator('.bubble', { hasText: /^고친 글$/ }).waitFor(T);
+  assert.equal(await page.locator('.bubble', { hasText: '터미널 뒤' }).count(), 0, '고치기 전 글이 갔다');
+  assert.equal(await page.getByLabel('메시지', { exact: true }).inputValue(), '');
   assert.equal(await forget.count(), 0);
   const act = await (await fetch(`${base}/api/projects/${proj.id}/activity`)).json();
   assert.equal(act.sessions.some((x: any) => x.sessionId === D && x.source === 'terminal'), false, '이미 닫았다 뒤에도 터미널 세션이 남았다');
   const args = fake.argsCalls();
   assert.deepEqual(args[args.length - 1].args.slice(-2), ['--resume', D]);
-  pass('(d) 끝난 채팅에서 터미널(훅)로 열린 세션 이어 보내기 → 409 → "이미 닫았다" → forget-terminal 뒤 --resume 으로 다시 시작');
+  pass('(d) 끝난 채팅에서 터미널(훅)로 열린 세션 이어 보내기 → 409 → 글을 고치고 "이미 닫았다" → 고친 글이 --resume 으로 간다');
 
   // ── (e) 살아 있는 채팅(다른 탭에서 시작) 세션의 지난 기록 화면에서 글을 보냄 → 서버가 글을 그 채팅에 전달 → 그 채팅 화면 ──
   const eScript = path.join(root, 'two-turn.jsonl');
@@ -949,6 +954,17 @@ try {
   const zRow = g3.getByTestId('session-row').filter({ hasText: '오래 도는 채팅' }), sideDown = page.getByTestId('side-down');
   await zRow.filter({ hasText: '작업 중' }).waitFor(T);
   await g3.getByTestId('activity-row').waitFor(T);
+  // 한 번 끊긴 것으로는 꺼졌다고 하지 않는다: 첫 요청만 끊고, 다음 요청에 답하기 전에 본다
+  let cuts = 0;
+  const blip = await new Promise<number>((ok, no) => {
+    page.route('**/api/activity', async (r) => {
+      if (++cuts === 1) return r.abort();
+      if (cuts === 2) ok(await sideDown.count());
+      await r.fallback();
+    }).catch(no);
+  });
+  assert.equal(blip, 0, '한 번 끊겼는데 서버가 꺼졌다고 한다');
+  await page.unroute('**/api/activity');
   await closeServer(server);
   await sideDown.filter({ hasText: SERVER_DOWN }).waitFor(T);
   assert.equal(await page.locator('.s-run, .s-ask').count(), 0, '서버가 꺼졌는데 작업 중·확인 필요가 남았다');

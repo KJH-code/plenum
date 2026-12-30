@@ -4,6 +4,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, expect, test } from 'vitest';
 import { inProcess, tmpDir } from './helpers.ts';
+import { insidePath } from '../server/pathkey.ts';
+
+test('폴더 안인지: 같은 폴더·하위는 안, 이름만 비슷하거나 위·옆은 밖', () => {
+  const nix = (a: string, b: string) => insidePath(a, b, 'linux'), win = (a: string, b: string) => insidePath(a, b, 'win32');
+  expect([nix('/p', '/p'), nix('/p', '/p/'), nix('/p/', '/p/a/b'), nix('/', '/a')]).toEqual([true, true, true, true]);
+  expect([nix('/p', '/p2'), nix('/p/a', '/p'), nix('/p', '/p/../q'), nix('/p', '/P/a')]).toEqual([false, false, false, false]);
+  expect([win('C:\\홍길동\\p', 'c:/홍길동/P/sub'), win('C:\\', 'c:\\a')]).toEqual([true, true]);
+  expect([win('C:\\p', 'D:\\p'), win('C:\\p', 'C:\\p2'), win('C:\\p', '\\\\srv\\p')]).toEqual([false, false, false]);
+});
 
 let srv: Awaited<ReturnType<typeof inProcess>>;
 let kit: string;
