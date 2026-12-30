@@ -1,9 +1,19 @@
 import type { Project, Versions } from './api';
 import { href } from './route';
 
-// AI 표시: 색 + 모양. 지금은 전부 Claude(원)
-export function AiMark() {
-  return <svg className="ai-mark" width="12" height="12" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="var(--ai-claude)" /></svg>;
+// AI 표시: 색 + 모양. 모르는 AI(설정 파일로 더한 것)는 빈 동그라미. name 을 주면 화면 읽기가 읽는다
+const SHAPES = new Map([
+  ['claude', <circle cx="8" cy="8" r="6" fill="var(--ai-claude)" />],
+  ['codex', <rect x="2.5" y="2.5" width="11" height="11" rx="2" fill="var(--ai-codex)" />],
+  ['qwen', <path d="M8 1.5 14.5 8 8 14.5 1.5 8z" fill="var(--ai-qwen)" />],
+  ['agy', <path d="M8 2 14.5 13.5h-13z" fill="var(--ai-agy)" />],
+]);
+export function AiMark({ ai, name, size = 12 }: { ai: string; name?: string; size?: number }) {
+  return (
+    <svg className="ai-mark" data-ai={ai} width={size} height={size} viewBox="0 0 16 16" {...(name ? { role: 'img', 'aria-label': name } : { 'aria-hidden': true })}>
+      {SHAPES.get(ai) ?? <circle cx="8" cy="8" r="5" fill="none" stroke="var(--fg-muted)" strokeWidth="2" />}
+    </svg>
+  );
 }
 
 export function subtitle(p: Project): string {
@@ -37,12 +47,12 @@ export function NotGitNotice() {
   );
 }
 
-export function ParentRepoNotice({ parent }: { parent: string }) {
+export function ParentRepoNotice({ parent, claude = true }: { parent: string; claude?: boolean }) {
   return (
     <div className="notice" role="note" data-testid="parent-repo-notice">
       <div>
         <b>이 폴더엔 .git이 없는데 상위 폴더가 git 레포다</b>
-        <div>상위 레포: <span className="mono">{parent}</span>. 여기서 Claude Code를 쓰면 커밋·diff가 그 레포에 걸린다. 의도한 게 아니면 그 폴더의 <code>.git</code>을 확인한다.</div>
+        <div>상위 레포: <span className="mono">{parent}</span>. 여기서 {claude ? 'Claude Code를 쓰면' : 'AI에게 맡기면'} 커밋·diff가 그 레포에 걸린다. 의도한 게 아니면 그 폴더의 <code>.git</code>을 확인한다.</div>
       </div>
     </div>
   );
@@ -59,12 +69,12 @@ export function FolderMissingNotice({ path }: { path: string }) {
   );
 }
 
-// 새 세션 화면의 안내(설정 › 프로젝트에는 배지만 있다). 없으면 아무것도 안 그린다
-export function ProjectNotices({ p }: { p: Project }) {
+// 새 세션 화면의 안내(설정 › 프로젝트에는 배지만 있다). 없으면 아무것도 안 그린다. 모드 이야기는 Claude 만의 것이다
+export function ProjectNotices({ p, claude }: { p: Project; claude: boolean }) {
   const d = p.detection;
   if (!d.exists) return <FolderMissingNotice path={p.path} />;
   if (d.git !== 'none') return null;
-  return <><NotGitNotice />{d.parentRepo && <ParentRepoNotice parent={d.parentRepo} />}</>;
+  return <>{claude && <NotGitNotice />}{d.parentRepo && <ParentRepoNotice parent={d.parentRepo} claude={claude} />}</>;
 }
 
 // 소스와 설치본 버전 (설정 화면 머리)

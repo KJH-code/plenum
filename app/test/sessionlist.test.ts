@@ -33,6 +33,10 @@ describe('날짜 글자', () => {
 });
 
 describe('줄 만들기', () => {
+  it('AI: 채팅 → 기록 → 없으면 claude', () => {
+    const rows = buildRows([sess('a', NOW, { provider: 'codex' }), sess('b', NOW)], [chat('c1', { provider: 'codex' }), chat('c2')], [], NOW);
+    expect(Object.fromEntries(rows.map((r) => [r.key, r.ai]))).toEqual({ a: 'codex', b: 'claude', c1: 'codex', c2: 'claude' });
+  });
   it('빈 입력이면 줄이 없다', () => expect(buildRows([], [], [], NOW)).toEqual([]));
 
   it('기록과 채팅에 같은 세션이 있으면 한 줄: 제목은 기록, 주소는 채팅. 대소문자가 달라도 같다', () => {

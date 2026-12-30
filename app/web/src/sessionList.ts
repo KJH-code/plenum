@@ -5,6 +5,7 @@ export const FIRST = 5; // 프로젝트마다 처음 보이는 줄 수
 
 export interface Row {
   key: string;
+  ai: string;                  // 어느 AI 의 세션인지(provider)
   sid: string | null;
   chatId: string | null;       // 살아 있는 채팅이면 그 채팅으로 간다
   title: string;
@@ -54,7 +55,7 @@ export function buildRows(sessions: SessionSummary[], chats: ChatInfo[], activit
     const status: Row['status'] = state === 'waiting' ? { kind: 'ask', text: '확인 필요' }
       : state === 'running' || state === 'starting' ? { kind: 'run', text: '작업 중' }
         : { kind: 'idle', text: dayText(last, now) };
-    return { key: c.chatId, sid: c.sessionId ?? s?.id ?? null, chatId: c.chatId, title: s?.title || c.title || '새 세션', status, active: status.kind !== 'idle', at: status.kind === 'idle' ? last : c.turnAt, workers: workersOf(a) };
+    return { key: c.chatId, ai: c.provider ?? s?.provider ?? 'claude', sid: c.sessionId ?? s?.id ?? null, chatId: c.chatId, title: s?.title || c.title || '새 세션', status, active: status.kind !== 'idle', at: status.kind === 'idle' ? last : c.turnAt, workers: workersOf(a) };
   };
   const terminalStatus = (a: ActiveSession | undefined): Row['status'] => ({ kind: a && a.state !== 'idle' ? 'run' : 'idle', text: '터미널' });
 
@@ -69,7 +70,7 @@ export function buildRows(sessions: SessionSummary[], chats: ChatInfo[], activit
     const inTerminal = !!t || s.running === 'terminal';
     const last = ms(s.lastAt) ?? ms(s.startedAt);
     rows.push({
-      key: s.id, sid: s.id, chatId: null, title: s.title || '제목 없음',
+      key: s.id, ai: s.provider ?? 'claude', sid: s.id, chatId: null, title: s.title || '제목 없음',
       status: inTerminal ? terminalStatus(t) : { kind: 'idle', text: dayText(last, now) },
       active: inTerminal, at: (inTerminal ? t?.since ?? ms(s.startedAt) : last) ?? 0, workers: workersOf(t),
     });
@@ -78,7 +79,7 @@ export function buildRows(sessions: SessionSummary[], chats: ChatInfo[], activit
   // 기록 파일이 아직 없는 터미널 세션: 워커가 돌 때만 보인다(빈 세션은 숨김)
   for (const a of activity) {
     if (a.source !== 'terminal' || shownTerminals.has(a) || !workersOf(a).length) continue;
-    rows.push({ key: a.sessionId, sid: a.sessionId, chatId: null, title: a.title || '터미널 세션', status: terminalStatus(a), active: true, at: a.since, workers: workersOf(a) });
+    rows.push({ key: a.sessionId, ai: 'claude', sid: a.sessionId, chatId: null, title: a.title || '터미널 세션', status: terminalStatus(a), active: true, at: a.since, workers: workersOf(a) });
   }
   return rows.sort((a, b) => b.at - a.at || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 }

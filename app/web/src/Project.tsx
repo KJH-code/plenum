@@ -1,17 +1,12 @@
 // 본문: 새 세션 화면과 대화. 주소가 무엇을 보일지 정하고, 이미 보이는 대화면 다시 그리지 않는다
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { api, ApiError, type ChatInfo, type ClaudeCaps, type Project, type TerminalResult } from './api';
+import { AiPicker } from './AiPick';
+import { choicesOf, CLAUDE, pickAi, saveAi, savedAi, saveChoice, savedChoice } from './ais';
 import { Chat, effortName, modelName, type Target } from './Chat';
 import { GitBadges, ProjectNotices } from './common';
 import { sidOf, type Live } from './live';
 import { href, planRoute, replaceRoute, type Plan, type ProjectRoute } from './route';
-
-const MODELS = ['', 'fable', 'opus', 'sonnet', 'haiku'];
-const EFFORTS = ['', 'low', 'medium', 'high', 'xhigh', 'max'];
-const store = {
-  get(k: string, allowed: string[]): string { try { const v = localStorage.getItem(k) ?? ''; return allowed.includes(v) ? v : ''; } catch { return ''; } },
-  set(k: string, v: string) { try { localStorage.setItem(k, v); } catch { /* 저장 못 해도 동작 */ } },
-};
 
 // ── 터미널로 열기 확인창 ─────────────────────────────────
 function TerminalDialog({ projectId, sid, chatLive, onClose, onDone }: { projectId: string; sid: string; chatLive: boolean; onClose(): void; onDone(): void }) {
@@ -96,12 +91,16 @@ export function ProjectPage({ route, projects, live, hasKit, menu }: { route: Pr
   const mRef = useRef<Mounted | null>(null);
   const show = (next: Mounted) => { mRef.current = next; setM(next); };
   const [caps, setCaps] = useState<ClaudeCaps | null>(null);
-  const [model, setModel] = useState(() => store.get('plenum.chat.model', MODELS));
-  const [effort, setEffort] = useState(() => store.get('plenum.chat.effort', EFFORTS));
+  const { ais } = live;
+  const [saved, setSaved] = useState(savedAi);
+  const picked = pickAi(ais.list, saved).id;
+  const [choices, setChoices] = useState<Record<string, { model: string; effort: string }>>({}); // 이번에 고른 것. 없으면 저장된 값
   const [term, setTerm] = useState<{ pid: string; sid: string; chatLive: boolean } | null>(null);
   const known = projects.some((p) => p.id === route.id);
 
-  useEffect(() => { api.caps().then(setCaps).catch(() => setCaps(null)); }, []);
+  // 다시 확인해서 claude 를 찾았으면 기능도 다시 본다
+  const claudeOk = !ais.of(CLAUDE).info?.problem;
+  useEffect(() => { api.caps().then(setCaps).catch(() => setCaps(null)); }, [claudeOk]);
 
   useLayoutEffect(() => {
     if (!known) return;
@@ -131,10 +130,10 @@ export function ProjectPage({ route, projects, live, hasKit, menu }: { route: Pr
   const newKey = m && m.target.kind === 'new' && !m.chatId ? m.key : null;
   useEffect(() => { if (newKey !== null) document.getElementById('composer')?.focus(); }, [newKey]);
 
-  const newOptions = useCallback(() => ({
-    ...(model ? { model } : {}),
-    ...(effort && caps?.effort ? { effort } : {}),   // --effort 가 없는 claude 에는 저장된 값도 보내지 않는다
-  }), [model, effort, caps]);
+  const wantOf = (ai: string) => choices[ai] ?? { model: savedChoice('model', ai), effort: savedChoice('effort', ai) };
+  const choicesFor = (ai: string) => choicesOf(ais.of(ai), wantOf(ai), !!caps?.effort);   // --effort 가 없는 claude 에는 저장된 값도 보내지 않는다
+  const choose = (ai: string, what: 'model' | 'effort', v: string) => { setChoices((c) => ({ ...c, [ai]: { ...wantOf(ai), [what]: v } })); saveChoice(what, ai, v); };
+  const newOptions = (ai: string) => { const { model, effort } = choicesFor(ai); return { ...(model ? { model } : {}), ...(effort ? { effort } : {}) }; };
 
   if (!known) {
     return (
@@ -157,27 +156,33 @@ export function ProjectPage({ route, projects, live, hasKit, menu }: { route: Pr
   // 보내는 사이에 다른 세션으로 옮겨 갔으면 주소를 건드리지 않는다
   const here = () => mRef.current?.key === m.key;
 
-  const options = (
-    <div className="c-opts" data-caps={caps ? (caps.effort ? 'effort' : 'no-effort') : 'loading'}>
-      <label htmlFor="new-model" className="sr-only">모델</label>
-      <select id="new-model" title="모델" className="c-select" value={model} onChange={(e) => { setModel(e.target.value); store.set('plenum.chat.model', e.target.value); }}>
-        {MODELS.map((x) => <option key={x} value={x}>{x ? modelName(x) : '기본 모델'}</option>)}
-      </select>
-      {caps?.effort && (
-        <>
-          <label htmlFor="new-effort" className="sr-only">노력도</label>
-          <select id="new-effort" title="노력도" className="c-select" value={effort} onChange={(e) => { setEffort(e.target.value); store.set('plenum.chat.effort', e.target.value); }}>
-            {EFFORTS.map((x) => <option key={x} value={x}>{x ? effortName(x) : '기본 노력도'}</option>)}
-          </select>
-        </>
-      )}
-    </div>
-  );
+  const options = (ai: string) => {
+    const c = choicesFor(ai), claude = ai === CLAUDE;
+    return (
+      <div className="c-opts" data-caps={claude && !caps ? 'loading' : c.efforts.length ? 'effort' : 'no-effort'}>
+        {!claude && <span className="c-model">{ais.of(ai).name}</span>}
+        <label htmlFor="new-model" className="sr-only">모델</label>
+        <select id="new-model" title="모델" className="c-select" value={c.model} onChange={(e) => choose(ai, 'model', e.target.value)}>
+          <option value="">기본 모델</option>
+          {c.models.map((x) => <option key={x.id} value={x.id}>{x.label ?? modelName(x.id)}</option>)}
+        </select>
+        {c.efforts.length > 0 && (
+          <>
+            <label htmlFor="new-effort" className="sr-only">노력도</label>
+            <select id="new-effort" title="노력도" className="c-select" value={c.effort} onChange={(e) => choose(ai, 'effort', e.target.value)}>
+              <option value="">기본 노력도</option>
+              {c.efforts.map((x) => <option key={x} value={x}>{effortName(x)}</option>)}
+            </select>
+          </>
+        )}
+      </div>
+    );
+  };
 
   return (
     <>
-      <Chat key={m.key} projectId={p.id} projectPath={p.path} projectName={p.name} hasKit={hasKit} target={m.target} sessions={group?.sessions ?? []} chats={chats} limits={live.limits}
-        newOptions={newOptions} onLimits={live.setLimits} onChanged={live.refresh} onTerminal={(sid) => { void openTerminal(sid); }}
+      <Chat key={m.key} projectId={p.id} projectPath={p.path} projectName={p.name} hasKit={hasKit} target={m.target} sessions={group?.sessions ?? []} chats={chats} limits={live.limits} aiLimits={live.aiLimits} ais={ais} picked={picked}
+        newOptions={newOptions} onLimits={live.setLimits} onAiLimits={live.setAiLimits} onChanged={live.refresh} onTerminal={(sid) => { void openTerminal(sid); }}
         onStarted={(c) => {
           if (!here()) return;
           show({ ...mRef.current!, pid: c.projectId, chatId: c.chatId });
@@ -191,22 +196,18 @@ export function ProjectPage({ route, projects, live, hasKit, menu }: { route: Pr
         menu={menu} options={options}
         newHead={(
           <div className="new-head">
-            <h1>무엇을 할까?</h1>
+            <h1 id="ai-title">누구한테 맡길까?</h1>
             {p.detection.exists && p.detection.git !== 'none' && <GitBadges p={p} />}{/* 그 밖의 배지는 아래 안내가 같은 말을 한다 */}
             <label htmlFor="new-project" className="sr-only">프로젝트</label>
             <select id="new-project" className="input pick" value={p.id} onChange={(e) => replaceRoute(href.newSession(e.target.value))}>
               {projects.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
             </select>
+            <AiPicker ais={ais} picked={picked} limits={live.limits} aiLimits={live.aiLimits} onPick={(id) => { setSaved(id); saveAi(id); }} />
           </div>
         )}
         newFoot={(
           <>
-            {caps && !caps.found && (
-              <div className="notice" role="alert" data-testid="no-claude">
-                <div><b>이 컴퓨터에서 claude를 못 찾았다</b><div>Claude Code를 설치하고 새로고침하면 쓸 수 있다. <a href="https://code.claude.com/docs" target="_blank" rel="noreferrer">설치 안내</a></div></div>
-              </div>
-            )}
-            <ProjectNotices p={p} />
+            <ProjectNotices p={p} claude={picked === CLAUDE} />
           </>
         )} />
       {term && <TerminalDialog projectId={term.pid} sid={term.sid} chatLive={term.chatLive} onClose={() => setTerm(null)} onDone={live.refresh} />}

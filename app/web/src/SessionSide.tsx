@@ -59,13 +59,13 @@ function Group({ p, live, activity, picked, now, host }: { p: Project; live: Liv
         </span>
       </div>
       {g?.error && <p className="error side-note" role="alert">{g.error}</p>}
-      {live.ready && !rows.length && !g?.error && <p className="hint side-note">아직 세션이 없다</p>}
+      {live.ready && !rows.length && !g?.error && <p className="hint side-note">{live.loading ? '불러오는 중…' : '아직 세션이 없다'}</p>}
       <ul className="slist">
         {live.ready && shown.map((r) => (
           <li key={r.key}>
             <a className="srow" data-testid="session-row" data-sid={r.sid ?? ''} data-status={r.status.kind} title={r.title}
               href={r.chatId ? href.chat(p.id, r.chatId) : href.session(p.id, r.sid!)} aria-current={isPicked(r, picked) ? 'page' : undefined}>
-              <AiMark />
+              <AiMark ai={r.ai} name={live.ais.of(r.ai).name} />
               <span className="ell grow1">{r.title}</span>
               <span className={`sstate s-${r.status.kind}`}>{r.status.text}</span>
             </a>
@@ -99,7 +99,7 @@ export function SessionSide({ live, picked, pickedProject, newHref, onNew, inSet
         {live.projects?.map((p) => <Group key={p.id} p={p} live={live} activity={live.activityOf(p.id)} picked={p.id === pickedProject ? picked : null} now={Date.now()} host={host} />)}
       </div>
       <div className="side-foot">
-        <LimitsBar limits={live.limits} />
+        <LimitsBar limits={live.limits} others={live.aiLimits} ais={live.ais} />
         <div className="side-set">
           <a className="side-link" href={href.settings('general')} aria-current={inSettings ? 'page' : undefined}>설정</a>
           {versions?.status === 'version-differs' && <a className="badge warn" href={href.settings('kit')}>버전 다름</a>}
