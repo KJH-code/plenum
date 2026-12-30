@@ -29,6 +29,29 @@ export interface Limits {
   rejected: { window: string; resetsAt: number | null } | null; // status === 'rejected' 인 창
 }
 
+// ── 프로바이더(AI) ─────────────────────────────────────
+// GET /api/providers → { providers: ProviderInfo[] } (X-Plenum 헤더 필요, ?fresh=1 이면 캐시를 버리고 새로 본다)
+export type ProviderLogin = 'ok' | 'needed' | 'unknown' | 'not-required';
+// 지금 못 쓰는 이유. 안 깔림 · 버전 낮음 · 로그인 필요 · 확인 실패(실행이 안 됨·응답 없음)
+export type ProviderProblem = 'not-installed' | 'old-version' | 'login' | 'failed';
+export interface ProviderModel { id: string; label: string; efforts: string[]; isDefault: boolean }
+export interface ProviderInfo {
+  id: string;                // 설정 파일의 id. 'claude' 는 늘 있다
+  name: string;
+  installed: boolean;
+  version: string | null;    // 설치된 CLI 버전(어댑터 버전 아님). 못 읽으면 null
+  minVersion: string | null;
+  login: ProviderLogin;
+  problem: ProviderProblem | null;
+  hint: string | null;       // problem 이 있을 때 무엇을 하면 되는지 한 문장
+  models: ProviderModel[];   // 비면 화면은 "기본 모델"만 보인다. 지어내지 않는다
+  effortSelect: boolean;     // 노력도 칸을 보일지
+  warnings: string[];        // 설정 파일의 버린 키 등
+}
+// GET /api/limits → { limits: Limits | null(Claude), providers: { [id]: ProviderLimits } }
+export interface ProviderMeter { id: string; label: string; usedPct: number | null; resetsAt: number | null; status: 'ok' | 'warning' | 'rejected' | null } // resetsAt = 유닉스 초
+export interface ProviderLimits { meters: ProviderMeter[]; receivedAt: number }
+
 // ── 채팅 카드 ─────────────────────────────────────────
 export interface QuestionOption { label: string; description?: string; recommended: boolean } // recommended: label에 "(추천)"/"(Recommended)"
 export interface Question { question: string; header?: string; multiSelect: boolean; options: QuestionOption[] }
@@ -74,6 +97,7 @@ export type ChatEvent = { seq: number; at: number } & (
   | { type: 'worker'; worker: WorkerRun }                                       // 시작·갱신·끝 모두 같은 id 로 다시 보냄
   | { type: 'mode'; mode: ModeName }
   | { type: 'limits'; limits: Limits }
+  | { type: 'provider-limits'; provider: string; limits: ProviderLimits }       // Claude 가 아닌 AI 의 한도
   | { type: 'state'; state: ChatState }
   | { type: 'result'; subtype: string; isError: boolean; text: string | null; denials: number }
   | { type: 'notice'; level: 'info' | 'warn' | 'error'; code: 'version-old' | 'concurrent' | 'unknown-request' | 'exit' | 'limit-rejected' | 'other'; message: string }
@@ -117,6 +141,7 @@ export interface SessionSummary {
   messages: number;
   mode: ModeName | null;     // sessions.json
   running: 'chat' | 'terminal' | null;
+  provider?: string;         // 없으면 'claude'
 }
 // GET /api/projects/:id/sessions/:sid/transcript — 이어하기 때 다시 그릴 기록(읽기 전용)
 // 지난 도구 호출의 끝: 됨 · 오류 결과 · 사용자가 거부 · 결과가 기록에 없음
@@ -149,6 +174,7 @@ export function toolLabel(name: string, input: unknown): string {
 export interface ChatInfo {
   chatId: string;
   projectId: string;
+  provider?: string;         // 없으면 'claude'
   sessionId: string | null;
   state: ChatState;
   mode: ModeName | null;

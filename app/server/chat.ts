@@ -331,15 +331,15 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
         return;
       }
       case 'requestPermission': {
-        const toolUseId = ev.ext?.claude.toolUseId;
+        const toolUseId = ev.ext?.claude?.toolUseId;
         const diff = ev.diff?.[0];
-        const cwd = ev.ext?.claude.cwd;
+        const cwd = ev.ext?.claude?.cwd ?? ev.ext?.acp?.cwd;
         const card: Card = {
           kind: 'permission', requestId: ev.requestId, ...(toolUseId ? { toolUseId } : {}), toolName: ev.toolCall.toolName ?? '', input: ev.toolCall.rawInput,
           ...(typeof ev.reason === 'string' ? { description: ev.reason } : {}),
-          sessionRules: ev.ext?.claude.sessionRules ?? [],
+          sessionRules: ev.ext?.claude?.sessionRules ?? [],
           sessionAllow: ev.options.some((o) => o.optionId === 'allow_session'),
-          remembers: ev.ext?.claude.remembers === true,
+          remembers: ev.ext?.claude?.remembers === true || ev.ext?.acp?.remembers === true,
           ...(cwd !== undefined ? { cwd, ...(insidePath(realOf(c.cwd), realOf(cwd)) ? {} : { outside: true }) } : {}),
           ...(diff ? { diff } : {}),
         };

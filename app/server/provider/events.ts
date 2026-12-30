@@ -67,11 +67,13 @@ export type PermissionRequestEvent = Base & {
   diff?: { path: string; old: string; new: string }[];
   reason?: string;                            // 하네스가 붙인 설명(샌드박스 밖 쓰기 등)
   // P1: 동작 보존 — 지금 permission 카드의 sessionRules·toolUseId(tool_use_id 원값, 없으면 undefined)
-  ext?: { claude: { sessionRules: { toolName: string; ruleContent?: string }[]; toolUseId?: string;
+  ext?: { claude?: { sessionRules: { toolName: string; ruleContent?: string }[]; toolUseId?: string;
     /** "이 세션 동안 허용"을 누르면 드라이버가 이 요청 키를 기억해 같은 요청을 대신 허용함(Claude: Bash·PowerShell) */
     remembers?: boolean;
     /** 명령이 실제로 도는 폴더(PreToolUse 훅이 알려 준 값). 모르면 없음 */
-    cwd?: string } };
+    cwd?: string };
+    /** ACP: cwd = 명령이 도는 폴더(모르면 없음), remembers = "이 세션 동안 허용"을 Plenum 이 기억함(종류·명령 원문·폴더가 모두 같은 것만) */
+    acp?: { cwd?: string; remembers?: boolean } };
 };
 // ── 드라이버가 대신 허용한 승인 요청 (카드 없음). Claude: "이 세션 동안 허용"을 누른 것과 (도구 Bash·PowerShell, description 뺀 입력, 실제 폴더, blocked_path)가 같은 요청.
 // 실제 폴더 = Plenum 이 붙인 PreToolUse 훅이 그 tool_use_id 에 알려 준 셸 cwd(hook_response, nonce 대조). 모르면 자동 허용 없음.
@@ -187,4 +189,7 @@ export interface Driver {
   interrupt(): unknown | null;
   initialize(): unknown;                      // P1: 동작 보존 — 시작 때 쓰는 첫 요청 원문
   prompt(text: string): unknown;              // P1: 동작 보존 — 사용자 글 원문
+  /** 드라이버가 스스로 이어서 보낼 원문들(JSON-RPC 핸드셰이크·밀린 글). 매니저가 initialize·prompt·decode 뒤에 불러 차례로 쓴다. 부르면 비워진다.
+   *  이 메서드가 있는 드라이버의 initialize()·prompt() 는 지금 바로 보낼 것이 없으면 null 을 돌려준다(매니저는 null 을 쓰지 않는다) */
+  drain?(): unknown[];
 }

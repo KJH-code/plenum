@@ -61,7 +61,7 @@ function allowedOnce(d: D, toolName = 'PowerShell', command = PS_A, extra: Recor
   expect(ev.type).toBe('requestPermission');
   return d.answerPermission('r-1', { outcome: 'selected', optionId: 'allow_session' }) as any;
 }
-const remembers = (ev: ProviderEvent) => (ev.type === 'requestPermission' ? ev.ext?.claude.remembers : undefined);
+const remembers = (ev: ProviderEvent) => (ev.type === 'requestPermission' ? ev.ext?.claude!.remembers : undefined);
 
 describe('드라이버: 세션 허용 기억 (훅 cwd)', () => {
   it('(a) 우리 nonce 로 cwd 가 온 뒤 세션 허용 → 같은 cwd·같은 입력 → permissionAutoAllowed + allow 답 원문, pending 없음', () => {
