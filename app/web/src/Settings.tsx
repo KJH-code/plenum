@@ -1,17 +1,19 @@
-import { useEffect, useState, type Dispatch, type SetStateAction } from 'react';
-import { api, type Settings, type Versions } from './api';
+import { useEffect, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
+import { api, type Project, type Settings, type Versions } from './api';
+import { GitBadges, subtitle, VersionBar } from './common';
 import { href } from './route';
-import { Back } from './icons';
 import { InstallPanel } from './InstallPanel';
+import { ProjectMenu, type ProjectHost } from './ProjectMenu';
 import { Workers, type Drafts } from './WorkerEdit';
 
 const CATS: [id: string, label: string][] = [
-  ['general', '일반'], ['kit', 'kit'], ['workers', '워커'],
+  ['general', '일반'], ['projects', '프로젝트'], ['kit', 'kit'], ['workers', '워커'],
 ];
 
-export function SettingsPage({ cat: wanted, onChanged, versions, refreshVersions, drafts, setDrafts }: {
+export function SettingsPage({ cat: wanted, onChanged, versions, refreshVersions, drafts, setDrafts, projects, host, onAdd, menu }: {
   cat: string; onChanged: () => void; versions: Versions | null; refreshVersions: () => void;
   drafts: Drafts; setDrafts: Dispatch<SetStateAction<Drafts>>;
+  projects: Project[] | null; host: ProjectHost; onAdd: () => void; menu: ReactNode;
 }) {
   const cat = CATS.some(([id]) => id === wanted) ? wanted : 'general'; // 모르는 분류 주소면 일반
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -24,13 +26,17 @@ export function SettingsPage({ cat: wanted, onChanged, versions, refreshVersions
   };
   return (
     <div className="settings">
-      <nav aria-label="설정 분류">
-        <a href={href.home} className="back"><Back />홈</a>
-        {CATS.map(([id, label]) => <a key={id} href={href.settings(id)} aria-current={cat === id ? 'page' : undefined}>{label}</a>)}
-      </nav>
+      <header className="set-head">
+        {menu}
+        <nav aria-label="설정 분류">
+          {CATS.map(([id, label]) => <a key={id} href={href.settings(id)} aria-current={cat === id ? 'page' : undefined}>{label}</a>)}
+        </nav>
+        <VersionBar v={versions} />
+      </header>
       <main>
         {error && <p className="error">{error}</p>}
         {cat === 'general' && settings && <General s={settings} save={save} />}
+        {cat === 'projects' && <Projects projects={projects} host={host} onAdd={onAdd} />}
         {cat === 'kit' && settings && <KitSettings s={settings} save={save} v={versions} refreshVersions={refreshVersions} />}
         {cat === 'workers' && settings && <Workers kitPath={settings.kitRepoPath} versions={versions} refreshVersions={refreshVersions} drafts={drafts} setDrafts={setDrafts} />}
       </main>
@@ -65,6 +71,34 @@ function General({ s, save }: { s: Settings; save: (p: Partial<Settings>) => Pro
       <PathField label="GitHub clone 폴더" value={s.cloneDir} onSave={(v) => save({ cloneDir: v })} hint="GitHub 주소로 추가하면 이 폴더 아래 <레포 이름>으로 clone한다" />
       <PathField label="외부 에디터 명령" value={s.editorCommand} onSave={(v) => save({ editorCommand: v })} hint="폴더 경로를 인자로 받는 명령. VS Code는 code" mono={false} />
       <p className="hint">설정 파일: <span className="mono">{s.configDir}</span></p>
+    </>
+  );
+}
+
+function Projects({ projects, host, onAdd }: { projects: Project[] | null; host: ProjectHost; onAdd: () => void }) {
+  return (
+    <>
+      <div className="title-row plist-head">
+        <h1>프로젝트</h1>
+        <button type="button" className="btn" onClick={onAdd}>프로젝트 추가</button>
+      </div>
+      {!projects && <p className="hint">불러오는 중…</p>}
+      {projects?.length === 0 && <p className="muted">아직 프로젝트가 없다.</p>}
+      {!!projects?.length && (
+        <ul className="plist">
+          {projects.map((p) => (
+            <li key={p.id} data-testid="tile">
+              <div className="pinfo">
+                <div className="pname"><b>{p.name}</b><GitBadges p={p} /></div>
+                <div className="hint">{subtitle(p)}</div>
+                <div className="hint mono" data-testid="project-path">{p.path}</div>
+              </div>
+              <a className="btn ghost" href={href.newSession(p.id)}>새 세션</a>
+              <ProjectMenu p={p} host={host} />
+            </li>
+          ))}
+        </ul>
+      )}
     </>
   );
 }

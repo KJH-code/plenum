@@ -1,53 +1,38 @@
-import { useCallback, useEffect, useState } from 'react';
-import { api, type Versions } from './api';
-import { href, useRoute } from './route';
-import { Gear, Plus } from './icons';
-import { Home } from './Home';
-import { SettingsPage } from './Settings';
-import { ProjectPage } from './Project';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { api, type Project, type Versions } from './api';
 import { AddProject } from './AddProject';
+import { Close } from './icons';
+import { sidOf, useLive } from './live';
+import { ProjectPage } from './Project';
+import { DocDialog, type ProjectHost } from './ProjectMenu';
+import { href, replaceRoute, useRoute } from './route';
+import type { Picked } from './sessionList';
+import { SessionSide } from './SessionSide';
+import { SettingsPage } from './Settings';
 import type { Drafts } from './WorkerEdit';
 
-export function VersionBar({ v }: { v: Versions | null }) {
-  if (!v) return <span className="version">버전 확인 중…</span>;
-  if (!v.source) {
-    return (
-      <span className="version" data-testid="version">
-        kit <a href={href.settings('kit')}>[{v.sourceProblem || 'kit 레포 경로 지정 안 됨'}]</a>
-      </span>
-    );
-  }
-  const short = (h: string | null) => (h ? h.slice(0, 12) : '[해시 없음]');
-  const badge = {
-    same: <span className="badge ok">같음</span>,
-    'version-differs': <a className="badge warn" href={href.settings('kit')}>버전 다름</a>,
-    'content-differs': <a className="badge warn" href={href.settings('kit')}>내용 다름</a>,
-    'eol-differs': <a className="badge warn" href={href.settings('kit')}>줄바꿈만 다름</a>,
-    unknown: <a className="badge" href={href.settings('kit')}>비교 못 함</a>,
-  }[v.status];
-  return (
-    <span className="version" data-testid="version" title={`소스 ${short(v.source.hash)} · 설치본 ${v.installed ? short(v.installed.hash) : '-'}`}>
-      <span>{v.plugin}</span>
-      <span>소스 <b>{v.source.version}</b></span>
-      <span>/</span>
-      <span>설치본 <b>{v.installed ? v.installed.version : `[${v.installedProblem || '모름'}]`}</b></span>
-      {badge}
-    </span>
-  );
-}
+const LAST = 'plenum.project.last';
+const lastProject = () => { try { return localStorage.getItem(LAST); } catch { return null; } };
+const NARROW = '(max-width: 899px)';
 
 export function App() {
   const route = useRoute();
+  const live = useLive();
+  const { projects, refreshProjects, dropProject } = live;
   const [versions, setVersions] = useState<Versions | null>(null);
   const [adding, setAdding] = useState(false);
-  const [reload, setReload] = useState(0);
+  const [doc, setDoc] = useState<{ name: string; text: string } | null>(null);
+  const [toast, setToast] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
 
   const refreshVersions = useCallback(() => {
     api.versions().then(setVersions).catch(() => setVersions(null));
   }, []);
-  useEffect(refreshVersions, [refreshVersions, reload]);
-
-  const onChanged = () => setReload((n) => n + 1);
+  useEffect(refreshVersions, [refreshVersions]);
+  useEffect(() => {
+    if (toast?.kind !== 'ok') return;   // 실패는 닫을 때까지 남긴다
+    const t = setTimeout(() => setToast(null), 3000);
+    return () => clearTimeout(t);
+  }, [toast]);
 
   // 워커 초안: 브라우저 메모리에만. 하나라도 남아 있으면 새로고침·닫기 때 묻는다
   const [drafts, setDrafts] = useState<Drafts>({});
@@ -64,21 +49,95 @@ export function App() {
     return () => window.removeEventListener('beforeunload', onBefore);
   }, [unsaved]);
 
+  // #/ → 마지막에 쓴 프로젝트의 새 세션
+  const pid = route.page === 'project' ? route.id : null;
+  const current = projects?.find((p) => p.id === (pid ?? lastProject())) ?? projects?.[0] ?? null;
+  useEffect(() => { if (pid && projects?.some((p) => p.id === pid)) { try { localStorage.setItem(LAST, pid); } catch { /* 저장 못 해도 동작 */ } } }, [pid, projects]);
+  useEffect(() => { if (route.page === 'home' && current) replaceRoute(href.newSession(current.id)); }, [route, current]);
+
+  // ── 좁은 화면: 목록이 겹쳐서 열린다 ──
+  const [listOpen, setListOpen] = useState(false);
+  const side = useRef<HTMLElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  const openedBy = useRef<HTMLElement | null>(null);
+  const closeList = useCallback((focus = true) => {
+    setListOpen(false);
+    if (focus) requestAnimationFrame(() => { if (openedBy.current?.isConnected) openedBy.current.focus(); });
+  }, []);
+  useEffect(() => { setListOpen(false); }, [route]);
+  useEffect(() => {
+    if (body.current) body.current.inert = listOpen;
+    if (!listOpen) return;
+    side.current?.querySelector<HTMLElement>('a, button')?.focus();
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') closeList(); };
+    const mq = window.matchMedia(NARROW);
+    const wide = () => { if (!mq.matches) closeList(false); };
+    window.addEventListener('keydown', onKey);
+    mq.addEventListener('change', wide);
+    return () => { window.removeEventListener('keydown', onKey); mq.removeEventListener('change', wide); };
+  }, [listOpen, closeList]);
+  const menu = (
+    <button type="button" className="btn ghost list-btn" aria-expanded={listOpen} aria-controls="side" onClick={(e) => { openedBy.current = e.currentTarget; setListOpen(true); }}>목록</button>
+  );
+
+  const pidRef = useRef(pid);
+  pidRef.current = pid;
+  const host: ProjectHost = useMemo(() => ({
+    say: (kind, text) => setToast({ kind, text }),
+    showDoc: (p: Project, text) => { setListOpen(false); setDoc({ name: p.name, text }); },
+    removed: (p: Project) => { dropProject(p.id); if (pidRef.current === p.id) window.location.hash = href.home; refreshProjects(); },
+  }), [refreshProjects, dropProject]);
+  const closeDoc = useCallback(() => setDoc(null), []);
+  const closeAdd = useCallback(() => setAdding(false), []);
+
+  const picked: Picked | null = route.page !== 'project' ? null
+    : route.view === 'chat' ? { chatId: route.chatId, sid: sidOf(route.chatId) }
+      : route.view === 'session' ? { chatId: null, sid: route.sid } : null;
+
+  let main;
+  if (route.page === 'settings') {
+    main = (
+      <SettingsPage cat={route.cat} onChanged={refreshVersions} versions={versions} refreshVersions={refreshVersions} drafts={drafts} setDrafts={setDrafts}
+        projects={projects} host={host} onAdd={() => setAdding(true)} menu={menu} />
+    );
+  } else if (projects?.length === 0) {
+    main = (
+      <main className="pmain">
+        <div className="bar-top only-menu">{menu}</div>
+        <div className="blank">
+          <h1>어떤 폴더에서 일할까?</h1>
+          <p className="muted">내 컴퓨터의 폴더나 GitHub 레포를 추가하면 바로 시작할 수 있다.</p>
+          <button type="button" className="btn primary big" onClick={() => setAdding(true)}>프로젝트 추가</button>
+        </div>
+      </main>
+    );
+  } else if (projects && route.page === 'project') {
+    main = <ProjectPage route={route} projects={projects} live={live} menu={menu} />;
+  } else {
+    main = (
+      <main className="pmain">
+        <div className="bar-top only-menu">{menu}</div>
+        <div className="blank">{live.error ? <p className="error" role="alert">{live.error}</p> : <p className="hint">불러오는 중…</p>}</div>
+      </main>
+    );
+  }
+
   return (
-    <div className="app">
-      {route.page !== 'project' && (
-        <header className="topbar">
-          <a className="brand" href={href.home}>Plenum</a>
-          <button type="button" className="navbtn" onClick={() => setAdding(true)}><Plus />프로젝트 추가</button>
-          <a className="navbtn" href={href.settings('workers')}><Gear />설정</a>
-          <div className="spacer" />
-          <VersionBar v={versions} />
-        </header>
+    <div className="shell">
+      <nav id="side" ref={side} className={`side${listOpen ? ' open' : ''}`} aria-label="세션">
+        <SessionSide live={live} picked={picked} pickedProject={pid} newHref={current ? href.newSession(current.id) : href.home}
+          onNew={route.page === 'project' && route.view === 'new'} inSettings={route.page === 'settings'} versions={versions} host={host} />
+      </nav>
+      {listOpen && <div className="scrim" role="presentation" onClick={() => closeList()} />}
+      <div ref={body} className="body">{main}</div>
+      {adding && <AddProject onClose={closeAdd} onAdded={() => { setAdding(false); refreshProjects(); }} />}
+      {doc && <DocDialog name={doc.name} text={doc.text} onClose={closeDoc} />}
+      {toast && (
+        <div className={`toast ${toast.kind}`} role={toast.kind === 'error' ? 'alert' : 'status'}>
+          <span>{toast.text}</span>
+          <button type="button" className="icon-btn" aria-label="알림 닫기" onClick={() => setToast(null)}><Close /></button>
+        </div>
       )}
-      {route.page === 'home' && <Home reload={reload} onAdd={() => setAdding(true)} onChanged={onChanged} />}
-      {route.page === 'settings' && <SettingsPage cat={route.cat} onChanged={onChanged} versions={versions} refreshVersions={refreshVersions} drafts={drafts} setDrafts={setDrafts} />}
-      {route.page === 'project' && <ProjectPage id={route.id} />}
-      {adding && <AddProject onClose={() => setAdding(false)} onAdded={() => { setAdding(false); onChanged(); }} />}
     </div>
   );
 }

@@ -202,7 +202,7 @@ export function Workers({ kitPath, versions, refreshVersions, drafts, setDrafts 
       </div>
       <div className="wtable">
         <table aria-label="워커 목록">
-          <thead><tr><th>이름</th><th>하는 일</th><th>AI</th><th>노력도</th><th>쓰는 모드</th></tr></thead>
+          <thead><tr><th>이름</th><th>하는 일</th><th>모델</th><th>노력도</th><th>쓰는 모드</th></tr></thead>
           <tbody>
             {groups.map((g) => (
               <Fragment key={g.stage}>
@@ -283,7 +283,7 @@ function Editor({ w, d, kit, locked, setField }: {
     <>
       <div className="efields">
         <div className="efield">
-          <label htmlFor="edit-model">AI</label>
+          <label htmlFor="edit-model">모델</label>
           <select id="edit-model" className={`input${modelChanged ? ' changed' : ''}`} data-changed={modelChanged} value={d.model} disabled={locked}
             onChange={(e) => setField(w, 'model', e.target.value)}>
             {withCurrent(kit.options.models, w.model).map((m) => <option key={m} value={m}>{m}</option>)}

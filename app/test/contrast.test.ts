@@ -7,7 +7,10 @@ import path from 'node:path';
 import { expect, test } from 'vitest';
 import { APP } from './helpers.ts';
 
-const css = fs.readFileSync(path.join(APP, 'web', 'src', 'theme.css'), 'utf8');
+const SRC = path.join(APP, 'web', 'src');
+const files = fs.readdirSync(SRC).filter((f) => f.endsWith('.css')).sort();
+const read = (f: string) => fs.readFileSync(path.join(SRC, f), 'utf8');
+const css = read('theme.css');
 const root = /:root\s*\{([\s\S]*?)\}/.exec(css)![1];
 const tokens: Record<string, string> = {};
 for (const m of root.matchAll(/--([a-z0-9-]+):\s*(#[0-9A-Fa-f]{6})\s*;/g)) tokens[m[1]] = m[2];
@@ -57,20 +60,21 @@ test('주 버튼: 글자 4.5:1, 면은 배경 대비 3:1', () => {
   for (const b of pick('bg-')) expect(cr(tokens['accent'], tokens[b]), b).toBeGreaterThanOrEqual(3);
 });
 
-test('프로젝트 아이콘 배경 위 흰 글자 ≥ 4.5:1', () => {
-  const icons = pick('icon-');
-  expect(icons.length).toBe(5);
-  for (const i of icons) expect(cr('#FFFFFF', tokens[i]), i).toBeGreaterThanOrEqual(4.5);
-});
+// theme.css 의 :root 와 주석을 뺀 모든 css 규칙
+const plainOf = (f: string) => read(f).replace(/\/\*[\s\S]*?\*\//g, '').replace(/:root\s*\{[\s\S]*?\}/, '');
 
-test('theme.css 밖 규칙에서 색을 직접 쓰지 않는다 (흰 글자 #FFFFFF 와 backdrop 제외)', () => {
-  const body = css.slice(css.indexOf('}', css.indexOf(':root')) + 1);
-  const raw = [...body.matchAll(/#[0-9A-Fa-f]{3,6}\b/g)].map((m) => m[0].toUpperCase()).filter((c) => c !== '#FFFFFF');
-  expect(raw).toEqual([]);
+test(':root 토큰 밖에서 색을 직접 쓰지 않는다 — web/src 의 모든 css (가림막·그림자의 검정 투명 rgba 만 제외)', () => {
+  expect(files).toEqual(expect.arrayContaining(['shell.css', 'theme.css']));
+  for (const f of files) {
+    const body = plainOf(f);
+    expect(body.match(/#[0-9A-Fa-f]{3,8}\b/g) ?? [], f).toEqual([]);
+    expect((body.match(/\b(?:rgb|hsl)a?\([^)]*\)/g) ?? []).filter((c) => !/^rgba\(0,\s*0,\s*0,/.test(c)), f).toEqual([]);
+    if (f !== 'theme.css') expect(read(f), `${f}: 토큰은 theme.css 에만`).not.toMatch(/:root/);
+  }
 });
 
 // 주석을 뺀 규칙 목록 (@media 안의 규칙도 안쪽 선택자로 잡힌다)
-const plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
+const plain = files.map(plainOf).join('\n');
 const rules = [...plain.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ sel: m[1].trim(), body: m[2] }));
 const values = (prop: RegExp) => rules.flatMap((r) => r.body.split(';').map((d) => d.trim()).filter((d) => prop.test(d)).map((d) => ({ sel: r.sel, value: d.slice(d.indexOf(':') + 1).trim() })));
 

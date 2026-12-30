@@ -1,13 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, ApiError, type ActiveSession, type ChatInfo, type ClaudeCaps, type Limits, type Project, type SessionSummary, type TerminalResult } from './api';
+// 본문: 새 세션 화면과 대화. 주소가 무엇을 보일지 정하고, 이미 보이는 대화면 다시 그리지 않는다
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { api, ApiError, type ClaudeCaps, type Project, type TerminalResult } from './api';
 import { Chat, type Target } from './Chat';
-import { GitBadges, iconColor, initial } from './common';
-import { Back } from './icons';
-import { LimitsBar } from './Limits';
-import { EFFORTS, MODELS, SessionSide } from './SessionSide';
-import { href } from './route';
+import { GitBadges, ProjectNotices } from './common';
+import { sidOf, type Live } from './live';
+import { href, planRoute, replaceRoute, type ProjectRoute } from './route';
 
-const ACTIVITY_MS = 2000;
+const MODELS = ['', 'fable', 'opus', 'sonnet', 'haiku'];
+const EFFORTS = ['', 'low', 'medium', 'high', 'xhigh', 'max'];
+const DEFAULT_LABEL = '기본값';
 const store = {
   get(k: string, allowed: string[]): string { try { const v = localStorage.getItem(k) ?? ''; return allowed.includes(v) ? v : ''; } catch { return ''; } },
   set(k: string, v: string) { try { localStorage.setItem(k, v); } catch { /* 저장 못 해도 동작 */ } },
@@ -78,120 +79,135 @@ function TerminalDialog({ projectId, sid, chatLive, onClose, onDone }: { project
   );
 }
 
-export function ProjectPage({ id }: { id: string }) {
-  const [p, setP] = useState<Project | null | undefined>(undefined);
-  const [view, setView] = useState<'sessions' | 'files'>('sessions');
-  const [sessions, setSessions] = useState<SessionSummary[] | null>(null);
-  const [sessionsErr, setSessionsErr] = useState<string | null>(null);
-  const [chats, setChats] = useState<ChatInfo[]>([]);
-  const [activity, setActivity] = useState<ActiveSession[]>([]);
-  const [limits, setLimits] = useState<Limits | null>(null);
+// 지금 보이는 대화. 새 채팅이 시작되면 chatId 만 채운다(key 가 그대로라 화면이 이어진다)
+interface Mounted { key: number; pid: string; target: Target; chatId: string | null }
+let keys = 0;
+const mounted = (pid: string, target: Target): Mounted => ({ key: ++keys, pid, target, chatId: target.kind === 'chat' ? target.chatId : null });
+
+function alreadyShown(m: Mounted, r: ProjectRoute): boolean {
+  if (r.view === 'new') return m.target.kind === 'new' && !m.chatId;   // 프로젝트만 바꾸면 쓰던 글을 그대로 둔다
+  if (m.pid !== r.id) return false;
+  if (r.view === 'chat') return m.chatId === r.chatId;
+  return r.view === 'session' && !m.chatId && m.target.kind === 'past' && m.target.sid === r.sid;
+}
+
+export function ProjectPage({ route, projects, live, menu }: { route: ProjectRoute; projects: Project[]; live: Live; menu: ReactNode }) {
+  const [m, setM] = useState<Mounted | null>(null);
+  const mRef = useRef<Mounted | null>(null);
+  const show = (next: Mounted) => { mRef.current = next; setM(next); };
   const [caps, setCaps] = useState<ClaudeCaps | null>(null);
   const [model, setModel] = useState(() => store.get('plenum.chat.model', MODELS));
   const [effort, setEffort] = useState(() => store.get('plenum.chat.effort', EFFORTS));
-  const [target, setTarget] = useState<Target | null>(null);
-  const [targetKey, setTargetKey] = useState(0);
-  const [picked, setPicked] = useState<string | null>(null);
-  const [term, setTerm] = useState<{ sid: string; chatLive: boolean } | null>(null);
+  const [term, setTerm] = useState<{ pid: string; sid: string; chatLive: boolean } | null>(null);
+  const known = projects.some((p) => p.id === route.id);
 
-  useEffect(() => { api.projects().then((ps) => setP(ps.find((x) => x.id === id) ?? null)).catch(() => setP(null)); }, [id]);
+  useEffect(() => { api.caps().then(setCaps).catch(() => setCaps(null)); }, []);
 
-  const refresh = useCallback(() => {
-    api.sessions(id).then((s) => { setSessions(s); setSessionsErr(null); }).catch((e) => setSessionsErr(e.message));
-    api.chats(id).then(setChats).catch(() => {});
-  }, [id]);
+  useLayoutEffect(() => {
+    if (!live.ready || !known) return;
+    const cur = mRef.current;
+    if (cur && alreadyShown(cur, route)) {
+      if (cur.pid !== route.id) show({ ...cur, pid: route.id });
+      return;
+    }
+    let stale = false;
+    const open = () => show(mounted(route.id, route.view === 'chat' ? { kind: 'chat', chatId: route.chatId } : route.view === 'session' ? { kind: 'past', sid: route.sid } : { kind: 'new', n: 0 }));
+    const plan = planRoute(route, live.sessionsOf(route.id)?.chats ?? [], sidOf);
+    if (plan.do === 'show') open();
+    else if (plan.do === 'go') replaceRoute(plan.hash);
+    else {
+      // 목록은 10초마다라 방금 생긴 채팅이 없을 수 있다. 서버에 물어보고 정한다
+      api.chats(route.id).then((chats) => {
+        if (stale) return;
+        const p2 = planRoute(route, chats, sidOf, true);
+        if (p2.do === 'go') replaceRoute(p2.hash); else open();
+      }).catch(() => { if (!stale) open(); });
+    }
+    return () => { stale = true; };
+  }, [route, live.ready, known]);
 
-  // 진입: 세션·채팅·한도·claude 기능. 돌고 있는 채팅이 있으면 그 채팅에 다시 붙는다(새로고침)
-  useEffect(() => {
-    refresh();
-    api.limits().then((r) => setLimits(r.limits)).catch(() => {});
-    api.caps().then(setCaps).catch(() => setCaps(null));
-    api.chats(id).then((cs) => {
-      setChats(cs);
-      const last = cs[cs.length - 1];
-      setTarget((t) => t ?? (last ? { kind: 'chat', chatId: last.chatId } : { kind: 'new', n: 0 }));
-    }).catch(() => setTarget((t) => t ?? { kind: 'new', n: 0 }));
-  }, [id, refresh]);
+  const newKey = m && m.target.kind === 'new' && !m.chatId ? m.key : null;
+  useEffect(() => { if (newKey !== null) document.getElementById('composer')?.focus(); }, [newKey]);
 
-  // 작동 중: 2초마다, 탭이 숨겨지면 멈춘다
-  useEffect(() => {
-    let timer: ReturnType<typeof setInterval> | undefined;
-    // 경과 시계는 SessionSide 가 1초마다 따로 돈다(여기 tick 은 데이터만)
-    const tick = () => { api.activity(id).then((a) => setActivity(a.sessions)).catch(() => {}); };
-    const startPoll = () => { if (!timer) { tick(); timer = setInterval(tick, ACTIVITY_MS); } };
-    const stopPoll = () => { if (timer) { clearInterval(timer); timer = undefined; } };
-    const onVis = () => (document.hidden ? stopPoll() : startPoll());
-    if (!document.hidden) startPoll();
-    document.addEventListener('visibilitychange', onVis);
-    return () => { stopPoll(); document.removeEventListener('visibilitychange', onVis); };
-  }, [id]);
-
-  const go = (t: Target) => { setTarget(t); setTargetKey((k) => k + 1); };
   const newOptions = useCallback(() => ({
     ...(model ? { model } : {}),
     ...(effort && caps?.effort ? { effort } : {}),   // --effort 가 없는 claude 에는 저장된 값도 보내지 않는다
   }), [model, effort, caps]);
 
-  const openTerminal = useCallback(async (sid: string) => {
+  if (!known) {
+    return (
+      <main className="pmain">
+        <div className="bar-top only-menu">{menu}</div>
+        <div className="blank"><h1>목록에 없는 프로젝트다</h1><p className="muted">목록에서 뺐거나 주소가 틀렸다.</p><a className="btn" href={href.home}>새 세션으로</a></div>
+      </main>
+    );
+  }
+  const p = m && projects.find((x) => x.id === m.pid);
+  if (!m || !p) return <main className="pmain"><div className="bar-top only-menu">{menu}</div><p className="hint side-note">불러오는 중…</p></main>;
+
+  const group = live.sessionsOf(p.id);
+  const chats = group?.chats ?? [];
+  const openTerminal = async (sid: string) => {
     let cs = chats;
-    try { cs = await api.chats(id); setChats(cs); } catch { /* 목록을 못 읽으면 가진 것으로 */ }
-    setTerm({ sid, chatLive: cs.some((c) => c.sessionId === sid && c.state !== 'ended') });
-  }, [chats, id]);
-
-  if (p === undefined) return <p className="hint" style={{ padding: 20 }}>불러오는 중…</p>;
-  if (p === null) return <p style={{ padding: 20 }}>목록에 없는 프로젝트다. <a href={href.home}>홈으로</a></p>;
-
-  const currentChat = target?.kind === 'chat' ? chats.find((c) => c.chatId === target.chatId) : undefined;
-  const selected = picked ?? (target?.kind === 'past' ? target.sid : currentChat?.sessionId ?? null);
-  const pickedSession = sessions?.find((s) => s.id === picked) ?? null;
-  const onPick = (s: SessionSummary) => {
-    const c = chats.find((x) => x.sessionId === s.id && x.state !== 'ended');
-    if (c) { setPicked(null); if (!(target?.kind === 'chat' && target.chatId === c.chatId)) go({ kind: 'chat', chatId: c.chatId }); return; }
-    setPicked(s.id);
+    try { cs = await api.chats(p.id); } catch { /* 목록을 못 읽으면 가진 것으로 */ }
+    setTerm({ pid: p.id, sid, chatLive: cs.some((c) => c.sessionId === sid && c.state !== 'ended') });
   };
+  // 보내는 사이에 다른 세션으로 옮겨 갔으면 주소를 건드리지 않는다
+  const here = () => mRef.current?.key === m.key;
+
+  const options = (
+    <div className="new-opts" data-caps={caps ? (caps.effort ? 'effort' : 'no-effort') : 'loading'}>
+      <label htmlFor="new-model">모델</label>
+      <select id="new-model" className="input" value={model} onChange={(e) => { setModel(e.target.value); store.set('plenum.chat.model', e.target.value); }}>
+        {MODELS.map((x) => <option key={x} value={x}>{x || DEFAULT_LABEL}</option>)}
+      </select>
+      {caps?.effort && (
+        <>
+          <label htmlFor="new-effort">노력도</label>
+          <select id="new-effort" className="input" value={effort} onChange={(e) => { setEffort(e.target.value); store.set('plenum.chat.effort', e.target.value); }}>
+            {EFFORTS.map((x) => <option key={x} value={x}>{x || DEFAULT_LABEL}</option>)}
+          </select>
+        </>
+      )}
+    </div>
+  );
 
   return (
     <>
-      <header className="topbar" style={{ gap: 10, minHeight: 48 }}>
-        <a href={href.home} className="navbtn" aria-label="홈으로"><Back /></a>
-        <div style={{ width: 26, height: 26, borderRadius: 6, background: iconColor(p.name), display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, color: '#FFFFFF' }}>{initial(p.name)}</div>
-        <span style={{ fontWeight: 600 }}>{p.name}</span>
-        <span className="hint" style={{ color: 'var(--fg-muted)' }}>{p.detection.branch ?? '[브랜치]'}</span>
-        <GitBadges p={p} />
-        <div className="spacer" />
-        <LimitsBar limits={limits} />
-      </header>
-      <div className="project">
-        <nav className="ribbon" aria-label="보기 전환">
-          <button type="button" aria-pressed={view === 'sessions'} aria-label="세션" onClick={() => setView('sessions')}>세</button>
-          <button type="button" aria-pressed={view === 'files'} aria-label="파일" onClick={() => setView('files')}>파</button>
-        </nav>
-        {view === 'sessions' ? (
-          <SessionSide
-            sessions={sessions} sessionsErr={sessionsErr} selected={selected}
-            pastPicked={!!pickedSession && !pickedSession.running}
-            activity={activity} caps={caps} model={model} effort={effort}
-            onModel={(m) => { setModel(m); store.set('plenum.chat.model', m); }}
-            onEffort={(e) => { setEffort(e); store.set('plenum.chat.effort', e); }}
-            onNew={() => { setPicked(null); go({ kind: 'new', n: Date.now() }); }}
-            onPick={onPick}
-            onResume={(sid) => { setPicked(null); go({ kind: 'past', sid }); }}
-            onTerminal={(sid) => { void openTerminal(sid); }}
-          />
-        ) : (
-          <aside className="pside" aria-label="파일">
-            <h2>파일</h2>
-            <p className="placeholder" style={{ margin: '6px' }}>[레포 파일 트리]</p>
-            <p className="hint mono" style={{ margin: '6px', overflowWrap: 'anywhere' }}>{p.path}</p>
-          </aside>
+      <Chat key={m.key} projectId={p.id} projectPath={p.path} target={m.target} sessions={group?.sessions ?? []} chats={chats} limits={live.limits}
+        newOptions={newOptions} onLimits={live.setLimits} onChanged={live.refresh} onTerminal={(sid) => { void openTerminal(sid); }}
+        onStarted={(c) => {
+          if (!here()) return;
+          show({ ...mRef.current!, pid: c.projectId, chatId: c.chatId });
+          replaceRoute(href.chat(c.projectId, c.chatId));
+        }}
+        onOpenChat={(chatId, draft) => {
+          if (!here()) return;
+          show(mounted(p.id, { kind: 'chat', chatId, ...(draft ? { draft } : {}) }));
+          replaceRoute(href.chat(p.id, chatId));
+        }}
+        menu={menu} options={options}
+        newHead={(
+          <div className="new-head">
+            <h1>무엇을 할까?</h1>
+            {p.detection.exists && p.detection.git !== 'none' && <GitBadges p={p} />}{/* 그 밖의 배지는 아래 안내가 같은 말을 한다 */}
+            <label htmlFor="new-project" className="sr-only">프로젝트</label>
+            <select id="new-project" className="input pick" value={p.id} onChange={(e) => replaceRoute(href.newSession(e.target.value))}>
+              {projects.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+            </select>
+          </div>
         )}
-        {target ? (
-          <Chat key={targetKey} projectId={p.id} projectPath={p.path} target={target} sessions={sessions ?? []} chats={chats} limits={limits}
-            newOptions={newOptions} onLimits={setLimits} onChanged={refresh} onTerminal={(sid) => { void openTerminal(sid); }}
-            onOpenChat={(chatId, draft) => { setPicked(null); go({ kind: 'chat', chatId, ...(draft ? { draft } : {}) }); }} />
-        ) : <main className="pmain"><p className="hint" style={{ padding: 20 }}>불러오는 중…</p></main>}
-      </div>
-      {term && <TerminalDialog projectId={p.id} sid={term.sid} chatLive={term.chatLive} onClose={() => setTerm(null)} onDone={refresh} />}
+        newFoot={(
+          <>
+            {caps && !caps.found && (
+              <div className="notice" role="alert" data-testid="no-claude">
+                <div><b>이 컴퓨터에서 claude를 못 찾았다</b><div>Claude Code를 설치하고 새로고침하면 쓸 수 있다. <a href="https://code.claude.com/docs" target="_blank" rel="noreferrer">설치 안내</a></div></div>
+              </div>
+            )}
+            <ProjectNotices p={p} />
+          </>
+        )} />
+      {term && <TerminalDialog projectId={term.pid} sid={term.sid} chatLive={term.chatLive} onClose={() => setTerm(null)} onDone={live.refresh} />}
     </>
   );
 }

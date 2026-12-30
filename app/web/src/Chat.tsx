@@ -139,7 +139,7 @@ function Workers({ ids, workers, now }: { ids: string[]; workers: Record<string,
         return (
           <div key={id} role="row" className="wrow-chat" data-state={w.state} data-testid="worker-run">
             <span role="cell" className={`dot ${w.state}`} aria-hidden="true" />
-            <span role="cell" className="mono wname">{shortWorker(w.worker) || '[워커]'}</span>
+            <span role="cell" className="mono wname">{shortWorker(w.worker) || '이름 모름'}</span>
             {w.model && <span role="cell"><ModelChip model={w.model} /></span>}
             <span role="cell" className="wdesc">{w.description ?? ''}{w.background ? ' (백그라운드)' : ''}</span>
             <span role="cell" className="wstate">{workerState(w, now)}</span>
@@ -192,6 +192,12 @@ export function resumeTarget(resumeSid: string | null, chatSessionId: string | n
   return resumeSid ?? chatSessionId;
 }
 
+// 이어하기로 시작한 채팅에 다시 붙을 때 앞에 그릴 지난 기록: 채팅이 시작되기 전까지만(그 뒤는 채팅 이벤트가 그린다)
+export function beforeChat(items: TranscriptItem[], startedAt: number): TranscriptItem[] {
+  const i = items.findIndex((x) => x.type === 'user' && x.at !== null && Date.parse(x.at) >= startedAt);
+  return i < 0 ? items : items.slice(0, i);
+}
+
 export function conflictAction(e: unknown, sid: string | null): ConflictAction | null {
   if (!(e instanceof ApiError) || e.status !== 409) return null;
   const reason = e.reason as ChatConflict | null;
@@ -215,6 +221,11 @@ export interface ChatProps {
   onChanged(): void;                                   // 세션 목록·실행 중 채팅을 다시 읽을 때
   onTerminal(sessionId: string): void;
   onOpenChat(chatId: string, draft?: string): void;   // 다른(살아 있는) 채팅 화면으로 바꾼다
+  onStarted(chat: ChatInfo): void;                    // 이 화면에서 채팅이 시작됐다(주소만 바꾼다, 다시 그리지 않는다)
+  menu: ReactNode;                                    // 좁은 화면의 "목록" 버튼
+  options: ReactNode;                                 // 모델·노력도 (다음에 보낼 글이 claude 를 새로 띄울 때만 보인다)
+  newHead: ReactNode;                                 // 새 세션 화면: 제목·프로젝트 고르기
+  newFoot: ReactNode;                                 // 새 세션 화면: 안내
 }
 
 export function Chat(props: ChatProps) {
@@ -246,6 +257,14 @@ export function Chat(props: ChatProps) {
     api.transcript(projectId, resumeSid).then(setPast).catch((e) => setPastErr(e.message));
   }, [projectId, resumeSid]);
 
+  // 이어하기로 시작한 채팅에 다시 붙었으면(목록에서 돌아옴·새로고침) 그 앞 기록도 보인다. title 이 null 이면 이어하기로 시작한 채팅이다
+  const attached = target.kind === 'chat' ? props.chats.find((c) => c.chatId === target.chatId && c.title === null && c.sessionId) : undefined;
+  const attachedSid = attached?.sessionId ?? null, attachedAt = attached?.startedAt ?? 0;
+  useEffect(() => {
+    if (!attachedSid) return;
+    api.transcript(projectId, attachedSid).then((t) => setPast(beforeChat(t, attachedAt))).catch((e) => setPastErr(e.message));
+  }, [projectId, attachedSid, attachedAt]);
+
   // 이벤트 스트림: 끊기면 1초 뒤 마지막 seq 로 다시 붙는다. 다시 붙기도 실패하면 서버가 꺼졌는지 본다
   useEffect(() => {
     if (!chatId) return;
@@ -264,7 +283,7 @@ export function Chat(props: ChatProps) {
           clearTimeout(timer);
           const v = viewRef.current;
           v.state = 'ended';
-          v.items.push({ k: 'notice', key: `gone${Date.now()}`, level: 'warn', message: '서버에 이 채팅이 없다 (서버를 다시 켜면 채팅은 끝난다) — 이어하기로 다시 연다' });
+          v.items.push({ k: 'notice', key: `gone${Date.now()}`, level: 'warn', message: '서버에 이 채팅이 없다 (서버를 다시 켜면 채팅은 끝난다) — 글을 보내면 이어진다' });
           rerender();
           cbRef.current.onChanged();
         }
@@ -335,6 +354,7 @@ export function Chat(props: ChatProps) {
     setMeta({ model: r.chat.model, effort: r.chat.effort });
     setChatId(r.chat.chatId);
     setWarn(r.warnings);
+    cbRef.current.onStarted(r.chat);
     cbRef.current.onChanged();
   }
 
@@ -399,34 +419,35 @@ export function Chat(props: ChatProps) {
   }
 
   const empty = !chatId && target.kind === 'new';
+  const limitCard = rej && (
+    <div role="alert" className="card bad" data-testid="limit-rejected">
+      {windowName(rej.window)} 한도를 다 썼다. {rej.resetsAt ? `${clock(rej.resetsAt)}에 다시 열린다.` : '다시 열리는 시각은 모른다.'} 채팅·터미널 둘 다 같은 한도라 기다려야 한다.
+    </div>
+  );
   return (
-    <main className="pmain">
-      <div className="bar-top">
-        <span className="chat-title" data-testid="chat-title">{title}</span>
-        <span className="badge" data-testid="mode-badge">모드: {mode ?? '—'}</span>
-        {(chatId || resumeSid) && <span className="hint muted" data-testid="chat-model">메인 {mainModel ?? '기본값'}{mainEffort ? ` · ${mainEffort}` : ''}</span>}
-        {status && <span className={`badge ${status.cls}`} data-testid="chat-status" data-state={v.state ?? ''}>{status.text}</span>}
-        <div className="spacer" />
-        {openTerm && <button type="button" className="btn small" onClick={openTerm}>터미널로 열기</button>}
+    <main className={`pmain${empty ? ' is-new' : ''}`}>
+      <div className={`bar-top${empty ? ' only-menu' : ''}`}>
+        {props.menu}
+        {!empty && <h1 className="chat-title" data-testid="chat-title" title={title}>{title}</h1>}
+        {mode && <span className="badge" data-testid="mode-badge">모드: {mode}</span>}
+        {!empty && mainModel && <span className="hint muted" data-testid="chat-model">{mainModel}{mainEffort ? ` · ${mainEffort}` : ''}</span>}
+        {!empty && status && <span className={`badge ${status.cls}`} data-testid="chat-status" data-state={v.state ?? ''}>{status.text}</span>}
+        {openTerm && <button type="button" className="btn ghost" onClick={openTerm}>터미널로 열기</button>}
       </div>
-      <div className="chat" aria-live="polite">
+      {empty ? props.newHead : <div className="chat" aria-live="polite">
         <div className="chat-inner">
           {down && <p className="chat-notice error" role="alert" data-testid="server-down">{SERVER_DOWN}</p>}
-          {empty && <p className="hint chat-empty">첫 메시지를 보내면 새 세션이 시작된다.</p>}
           {resumeSid && !past && !pastErr && <p className="hint">지난 기록을 읽는 중…</p>}
           {pastErr && <p className="error" role="alert">{pastErr}</p>}
-          {past && <PastItems items={past} />}
-          {resumeSid && !chatId && past && <p className="hint">지난 기록이다. 메시지를 보내면 이 세션을 이어서 시작한다.</p>}
+          {!!past?.length && <PastItems items={past} />}
           {rows}
-          {rej && (
-            <div role="alert" className="card bad" data-testid="limit-rejected">
-              {windowName(rej.window)} 한도를 다 썼다. {rej.resetsAt ? `${clock(rej.resetsAt)}에 다시 열린다.` : '다시 열리는 시각은 모른다.'} 채팅·터미널 둘 다 같은 한도라 기다려야 한다.
-            </div>
-          )}
+          {limitCard}
           <div ref={endRef} />
         </div>
-      </div>
+      </div>}
       <div className="composer-wrap">
+        {empty && limitCard}
+        {(!chatId || v.state === 'ended') && props.options}
         {gate.kind === 'warn' && <p className="warn-line" role="alert" data-testid="limit-warn">{LIMIT_WARN}</p>}
         {warn.filter((w) => !(gate.kind === 'warn' && w.startsWith(LIMIT_WARN))).map((w, i) => <p key={i} className="warn-line" role="alert">{w}</p>)}
         {termBlocked && (
@@ -444,7 +465,7 @@ export function Chat(props: ChatProps) {
         {err && <p className="error" role="alert">{err}</p>}
         <div className="composer">
           <label htmlFor="composer" className="sr-only">메시지</label>
-          <textarea id="composer" rows={2} placeholder="메시지 · / 로 명령" value={text} onChange={(e) => setText(e.target.value)}
+          <textarea id="composer" rows={2} placeholder={empty ? '할 일을 적으면 바로 시작한다' : '이어서 말하기'} value={text} onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); if (!rej) void send(); } }} />
           <div className="row-wrap">
             <button type="button" className="btn small" onClick={() => { setText((t) => (t.startsWith('/jh-kit:start') ? t : `/jh-kit:start ${t}`)); document.getElementById('composer')?.focus(); }}>/jh-kit:start</button>
@@ -453,6 +474,7 @@ export function Chat(props: ChatProps) {
             <button type="button" className="btn primary small" disabled={!text.trim() || sending || !!rej} onClick={() => void send()}>보내기</button>
           </div>
         </div>
+        {empty && props.newFoot}
       </div>
     </main>
   );
