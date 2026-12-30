@@ -7,7 +7,7 @@ import path from 'node:path';
 import { expect, it } from 'vitest';
 import { createChatManager } from '../server/chat.ts';
 import { commandFor, resolveCommand } from '../server/open.ts';
-import { addPid, cleanupOrphans, isAlive, isPlenumChatCommandLine, procStartTime, readPids } from '../server/proc.ts';
+import { addPid, cleanupOrphans, commandLine, isAlive, isPlenumChatCommandLine, procStartTime, readPids } from '../server/proc.ts';
 import { chatArgs } from '../server/chat.ts';
 import { makeFakeStreamClaude } from './fakeclaudeStream.ts';
 
@@ -68,8 +68,9 @@ async function deadPid(): Promise<number> {
   await new Promise((r) => p.once('exit', r));
   return p.pid!;
 }
-// 없는 소유 서버의 pid. 막 끝난 진짜 pid(deadPid)를 쓰면 Windows 가 그 프로세스를 잠깐 더 들고 있거나 번호를 다시 써서
-// isAlive 가 true → "소유 서버가 살아 있다"로 건너뛰어 가끔 실패할 수 있다(2026-12-24 main CI). 어느 OS 에도 없는 큰 번호를 쓴다
+// 없는 소유 서버의 pid. 막 끝난 진짜 pid(deadPid)를 쓰면 OS 가 그 번호를 다른 프로세스에 다시 줄 수 있고, 그러면
+// "소유 서버가 살아 있다"로 건너뛴다. 어느 OS 에도 없는 큰 번호를 쓴다.
+// 2026-12-24 main 의 Windows CI 가 한 번 실패한 원인은 확정하지 못했다(이것, 시작 시각 읽기 실패, 명령줄 읽기 실패 중 하나. 로그로는 못 가린다)
 const NO_OWNER = 2147483644;
 const sleeper = () => spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: process.platform !== 'win32' });
 const kill = (p: ChildProcess) => { try { p.kill('SIGKILL'); } catch { /* 무시 */ } };
@@ -192,7 +193,7 @@ it('cleanupOrphans: 시작 시각을 못 읽어 남긴 항목도 프로세스가
   const dir = root();
   const cfgDir = path.join(dir, '설정');
   const dead = NO_OWNER;
-  const gonePid = NO_OWNER - 4; // 끝난 채팅: 이것도 Windows 가 잠깐 들고 있을 수 있어 없는 번호로
+  const gonePid = NO_OWNER - 4; // 끝난 채팅: 번호를 다시 쓸 수 있어 없는 번호로
   await addPid(cfgDir, gonePid, { ownerPid: dead });
   rewrite(cfgDir, (e) => ({ ...e, procStart: Date.now() }));
   const asked: number[] = [];
@@ -252,7 +253,9 @@ it('cleanupOrphans: 명령줄을 못 읽으면(null) 안 죽이고 항목도 남
     await addPid(cfgDir, orphan.pid!, { ownerPid: NO_OWNER });
     const before = readPids(cfgDir);
     expect(before[0].procStart, '고아의 시작 시각을 못 읽었다(PowerShell 실패)').not.toBeNull();
-    expect(await cleanupOrphans(cfgDir, process.platform, procStartTime, async () => null)).toBe(0);
+    const asked: number[] = [];
+    expect(await cleanupOrphans(cfgDir, process.platform, async () => before[0].procStart, async (pid) => { asked.push(pid); return null; })).toBe(0);
+    expect(asked).toEqual([orphan.pid]); // 명령줄 읽기까지 갔다(앞 조건에서 빠진 게 아님)
     expect(isAlive(orphan.pid!)).toBe(true);
     expect(readPids(cfgDir)).toEqual(before);
     // 대조군: 읽히면 죽이고 지운다
@@ -262,9 +265,102 @@ it('cleanupOrphans: 명령줄을 못 읽으면(null) 안 죽이고 항목도 남
   } finally { kill(orphan); try { process.kill(grand, 'SIGKILL'); } catch { /* 무시 */ } }
   // 명령줄을 읽는 사이 끝난 프로세스: 남길 이유가 없다
   const p = sleeper();
-  await addPid(cfgDir, p.pid!, { ownerPid: NO_OWNER });
-  expect(await cleanupOrphans(cfgDir, process.platform, procStartTime, async () => { kill(p); await gone(p.pid!); return null; })).toBe(0);
-  if (!isAlive(p.pid!)) expect(readPids(cfgDir)).toEqual([]);
+  try {
+    await addPid(cfgDir, p.pid!, { ownerPid: NO_OWNER });
+    rewrite(cfgDir, (e) => ({ ...e, procStart: 1 }));
+    let dead = false;
+    expect(await cleanupOrphans(cfgDir, process.platform, async () => 1, async () => { kill(p); dead = await gone(p.pid!); return null; })).toBe(0);
+    expect(dead).toBe(true);
+    expect(readPids(cfgDir)).toEqual([]);
+  } finally { kill(p); }
+});
+
+// Windows taskkill 이 실패하는 경우 흉내: 종료 함수만 아무것도 안 하게 바꾼다
+it('cleanupOrphans: 종료를 시켰는데 안 죽으면 항목을 남기고 0 을 돌려준다, 다음에 죽으면 지운다', async () => {
+  const dir = root();
+  const cfgDir = path.join(dir, '설정');
+  const { child: orphan, grand } = await orphanClaude(dir);
+  try {
+    await addPid(cfgDir, orphan.pid!, { ownerPid: NO_OWNER });
+    const before = readPids(cfgDir);
+    expect(before[0].procStart, '고아의 시작 시각을 못 읽었다(PowerShell 실패)').not.toBeNull();
+    const tried: number[] = [];
+    expect(await cleanupOrphans(cfgDir, process.platform, procStartTime, commandLine, async (pid) => { tried.push(pid); })).toBe(0);
+    expect(tried).toEqual([orphan.pid]);
+    expect(isAlive(orphan.pid!)).toBe(true);
+    expect(readPids(cfgDir)).toEqual(before);
+    expect(await cleanupOrphans(cfgDir)).toBe(1);
+    expect(await gone(orphan.pid!)).toBe(true);
+    expect(await gone(grand)).toBe(true);
+    expect(readPids(cfgDir)).toEqual([]);
+  } finally { kill(orphan); try { process.kill(grand, 'SIGKILL'); } catch { /* 무시 */ } }
+});
+
+it('commandLine: 살아 있는 프로세스는 인자까지, 없는 pid 는 null(빈 글자가 아니다)', async () => {
+  const p = sleeper();
+  try {
+    expect(await commandLine(p.pid!)).toContain('setInterval');
+    expect(await commandLine(NO_OWNER)).toBeNull();
+  } finally { kill(p); }
+});
+
+// PowerShell 이 한 번 실패하는 경우: PATH 앞에 가짜 powershell.exe(sh 스크립트)를 둔다. Windows 는 sh 스크립트를 .exe 로 못 띄우니 다른 OS 에서만
+it.skipIf(process.platform === 'win32')('Windows 읽기: PowerShell 이 한 번 실패해도 살아 있는 pid 는 다시 읽는다, 두 번 실패하면 null, 없는 pid 는 다시 읽지 않는다', async () => {
+  const dir = root();
+  const count = path.join(dir, '횟수');
+  const calls = () => (fs.existsSync(count) ? fs.readFileSync(count, 'utf8').length : 0);
+  const fake = (failures: number, out: string) => {
+    fs.rmSync(count, { force: true });
+    fs.writeFileSync(path.join(dir, 'powershell.exe'), `#!/bin/sh\nprintf x >> '${count}'\n[ "$(wc -c < '${count}')" -gt ${failures} ] || exit 1\necho '${out}'\n`, { mode: 0o755 });
+  };
+  const saved = process.env.PATH;
+  const p = sleeper();
+  process.env.PATH = `${dir}${path.delimiter}${saved}`;
+  try {
+    const at = Date.UTC(2026, 11, 30);
+    const filetime = String((BigInt(at) + 11644473600000n) * 10000n);
+    fake(1, filetime);
+    expect(await procStartTime(p.pid!, 'win32')).toBe(at);
+    expect(calls()).toBe(2);
+    fake(2, filetime);
+    expect(await procStartTime(p.pid!, 'win32')).toBeNull();
+    expect(calls()).toBe(2);
+    fake(1, 'claude.exe -p');
+    expect(await commandLine(p.pid!, 'win32')).toBe('claude.exe -p');
+    fake(2, 'claude.exe -p');
+    expect(await commandLine(p.pid!, 'win32')).toBeNull();
+    fake(1, filetime);
+    expect(await procStartTime(NO_OWNER, 'win32')).toBeNull();
+    expect(calls()).toBe(1);
+  } finally { process.env.PATH = saved; kill(p); }
+});
+
+it('shutdownAll: 상한을 넘겨 죽였는데 살아 있으면 PID 파일에 남긴다, killAllNow 도 기록을 지우지 않는다', async () => {
+  const dir = root();
+  const cfgDir = path.join(dir, '설정');
+  const proj = path.join(dir, '프로젝트');
+  fs.mkdirSync(proj);
+  const fake = makeFakeStreamClaude(path.join(dir, '가짜'));
+  const m = createChatManager({ cfgDir, env: fake.env({ hang: true }), closeWaitMs: 60000 });
+  await m.start({ id: 'p', path: proj }, { text: '하나' });
+  expect(await until(() => fake.hangPids().length === 1)).toBe(true);
+  const [pid] = readPids(cfgDir).map((e) => e.pid);
+  // 신호·taskkill 이 안 듣는 흉내: 살아 있는지 보는 것(신호 0)만 진짜로 두고 종료는 막는다
+  const real = process.kill;
+  const savedPath = process.env.PATH;
+  process.kill = ((p: number, sig?: any) => (sig === 0 ? real.call(process, p, 0) : true)) as typeof process.kill;
+  process.env.PATH = dir; // taskkill 이 없는 폴더
+  try {
+    m.killAllNow();
+    expect(readPids(cfgDir).map((e) => e.pid)).toEqual([pid]);
+    await m.shutdownAll(100);
+    expect(isAlive(pid)).toBe(true);
+    expect(readPids(cfgDir).map((e) => e.pid)).toEqual([pid]);
+  } finally { process.kill = real; process.env.PATH = savedPath; }
+  // 대조군: 종료가 들으면 프로세스도 기록도 없어진다
+  await m.shutdownAll(100);
+  for (const x of fake.hangPids().flat()) expect(await gone(x), `pid ${x}`).toBe(true);
+  expect(await until(() => readPids(cfgDir).length === 0)).toBe(true);
 });
 
 // 정리하는 동안 다른 서버가 파일을 바꾼 흉내: 시작 시각 읽기 안에서 파일을 고친다
