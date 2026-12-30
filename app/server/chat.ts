@@ -16,6 +16,7 @@ import { createClaudeDriver, HOOK_MARK, limitsFromUsage, type ClaudeDriver } fro
 import type { ProviderEvent } from './provider/events.ts';
 import { claudeCaps, type ClaudeCaps } from './claudecaps.ts';
 import { UserError } from './errors.ts';
+import { oneLine } from './history.ts';
 import { commandFor, resolveCommand } from './open.ts';
 import { addPid, killTree, killTreeNow, ownerStartTime, removePid } from './proc.ts';
 import { readLimits, saveLimits, updateSession } from './store.ts';
@@ -207,6 +208,7 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
   function emit(c: Chat, body: EventBody) {
     const ev = { ...body, seq: c.info.lastSeq + 1, at: Date.now() } as ChatEvent;
     c.info.lastSeq = ev.seq;
+    c.info.lastAt = ev.at;
     // 끝난 글이 오면 같은 메시지의 조각을 버퍼에서 지운다(재생을 가볍게)
     if (ev.type === 'assistant-text') c.events = c.events.filter((e) => !(e.type === 'text-delta' && e.messageId === ev.messageId));
     c.events.push(ev);
@@ -464,8 +466,12 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
       });
     } catch (e) { dropHook(); throw e; }
     let resolveExited!: () => void;
+    const startedAt = Date.now();
     const c: Chat = {
-      info: { chatId, projectId: project.id, sessionId: resume ?? null, state: 'starting', mode: null, model: model ?? null, effort: effort ?? null, version: null, lastSeq: 0 },
+      info: {
+        chatId, projectId: project.id, sessionId: resume ?? null, state: 'starting', mode: null, model: model ?? null, effort: effort ?? null, version: null, lastSeq: 0,
+        title: resume ? null : oneLine(text, 80), startedAt, lastAt: startedAt,
+      },
       projectId: project.id, child, events: [], listeners: new Set(), cards: new Map(), workers: new Map(),
       driver: createClaudeDriver({ hookNonce: hook?.nonce ?? null }), ...(hook ? { hookFile: hook.path } : {}), closing: null, exited: new Promise<void>((r) => { resolveExited = r; }), stderr: '',
     };

@@ -6,7 +6,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { modeFromSkill, toolLabel, type ModeName, type SessionSummary, type TranscriptItem } from './chatTypes.ts';
 import { UserError } from './errors.ts';
-import { samePath } from './pathkey.ts';
+import { pathKey, samePath } from './pathkey.ts';
 import { readSessions } from './store.ts';
 
 export interface HistoryOptions {
@@ -145,39 +145,75 @@ export function promptLabel(s: string): string {
   return [name[1].trim(), args ? args[1].trim() : ''].filter(Boolean).join(' ');
 }
 
-function oneLine(s: string, n: number): string {
+// 줄바꿈을 한 칸으로 붙이고 앞 n 글자(코드 포인트). 채팅 제목(chat.ts)도 같이 쓴다
+export function oneLine(s: string, n: number): string {
   return Array.from(s.replace(/\s*[\r\n]+\s*/g, ' ').trim()).slice(0, n).join('');
 }
 
-export async function listSessions(projectPath: string, opts: HistoryOptions): Promise<SessionSummary[]> {
+function summarize(sid: string, p: Parsed, firstQuestion: string, savedMode: ModeName | null | undefined, opts: HistoryOptions): SessionSummary {
+  const ai = p.customTitle ?? p.aiTitle ?? p.summary;
+  return {
+    id: sid,
+    title: ai !== null ? ai.trim() : oneLine(promptLabel(firstQuestion), 80),
+    titleSource: ai !== null ? 'ai' : 'first',
+    startedAt: p.firstAt,
+    lastAt: p.lastAt,
+    messages: p.humans + p.assistantIds,
+    mode: savedMode ?? p.skillMode ?? null,
+    running: opts.runningOf?.(sid) ?? null,
+  };
+}
+
+// lastAt 내림차순(없으면 맨 뒤), 같으면 id 오름차순
+function byLastAt(a: SessionSummary, b: SessionSummary): number {
+  const ta = a.lastAt ? Date.parse(a.lastAt) : -Infinity;
+  const tb = b.lastAt ? Date.parse(b.lastAt) : -Infinity;
+  if (ta !== tb) return tb - ta;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+// 파일을 동시에 PARSE_LIMIT 개까지 읽는다. 결과는 넣은 순서 그대로(읽기가 끝난 순서와 상관없다)
+export const PARSE_LIMIT = 8;
+async function parseAll(files: string[]): Promise<(Parsed | null)[]> {
+  const out: (Parsed | null)[] = new Array(files.length).fill(null);
+  let next = 0;
+  const run = async () => { while (next < files.length) { const i = next++; out[i] = await parseFile(files[i]); } };
+  await Promise.all(Array.from({ length: Math.min(PARSE_LIMIT, files.length) }, run));
+  return out;
+}
+
+// 여러 프로젝트의 세션 목록. 세션 파일은 프로젝트 수와 상관없이 한 번만 훑는다.
+// 결과는 projectPaths 와 같은 순서·길이. 한 프로젝트가 실패하면 그 자리에만 error 가 찬다
+export type SessionsResult = { sessions: SessionSummary[]; error?: undefined } | { sessions: []; error: unknown };
+export async function listSessionsOf(projectPaths: string[], opts: HistoryOptions): Promise<SessionsResult[]> {
+  if (!projectPaths.length) return [];
   const platform = opts.platform ?? process.platform;
   const meta = readSessions(opts.cfgDir);
-  const out: SessionSummary[] = [];
-  for (const { sid, file } of sessionFiles(opts.claudeHome)) {
-    const p = await parseFile(file);
-    if (!p || p.cwd === null || !samePath(p.cwd, projectPath, platform)) continue;
-    if (p.firstQuestion === null) continue; // 진짜 사람 메시지가 없음(/usage 만 친 세션 등)
-    const ai = p.customTitle ?? p.aiTitle ?? p.summary;
-    const m = meta[sid]?.mode;
-    out.push({
-      id: sid,
-      title: ai !== null ? ai.trim() : oneLine(promptLabel(p.firstQuestion), 80),
-      titleSource: ai !== null ? 'ai' : 'first',
-      startedAt: p.firstAt,
-      lastAt: p.lastAt,
-      messages: p.humans + p.assistantIds,
-      mode: m ?? p.skillMode ?? null,
-      running: opts.runningOf?.(sid) ?? null,
-    });
-  }
-  // lastAt 내림차순(없으면 맨 뒤), 같으면 id 오름차순
-  out.sort((a, b) => {
-    const ta = a.lastAt ? Date.parse(a.lastAt) : -Infinity;
-    const tb = b.lastAt ? Date.parse(b.lastAt) : -Infinity;
-    if (ta !== tb) return tb - ta;
-    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  const files = sessionFiles(opts.claudeHome);
+  const parsed = await parseAll(files.map((f) => f.file));
+  // cwd 키(samePath 와 같은 규칙) → 그 폴더의 세션들
+  const byCwd = new Map<string, { sid: string; p: Parsed; firstQuestion: string }[]>();
+  files.forEach(({ sid }, i) => {
+    const p = parsed[i];
+    if (!p || p.cwd === null) return;
+    if (p.firstQuestion === null) return; // 진짜 사람 메시지가 없음(/usage 만 친 세션 등)
+    const key = pathKey(p.cwd, platform);
+    const item = { sid, p, firstQuestion: p.firstQuestion };
+    const group = byCwd.get(key);
+    if (group) group.push(item); else byCwd.set(key, [item]);
   });
-  return out;
+  return projectPaths.map((projectPath): SessionsResult => {
+    try {
+      const group = byCwd.get(pathKey(projectPath, platform)) ?? [];
+      return { sessions: group.map((x) => summarize(x.sid, x.p, x.firstQuestion, meta[x.sid]?.mode, opts)).sort(byLastAt) };
+    } catch (error) { return { sessions: [], error: error ?? new Error('알 수 없는 오류') }; }
+  });
+}
+
+export async function listSessions(projectPath: string, opts: HistoryOptions): Promise<SessionSummary[]> {
+  const [r] = await listSessionsOf([projectPath], opts);
+  if (r.error !== undefined) throw r.error;
+  return r.sessions;
 }
 
 // cwd 가 같은 <sid>.jsonl. 없으면 null

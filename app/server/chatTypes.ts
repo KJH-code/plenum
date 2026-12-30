@@ -100,7 +100,7 @@ export interface ActiveSession {
   workers: WorkerRun[];      // 턴 끝(Stop)에 끝난 전경 워커는 지운다. 백그라운드는 자기 결과까지 남김
   since: number;
 }
-// GET /api/projects/:id/activity
+// GET /api/projects/:id/activity, 전체는 GET /api/activity → { projects: ProjectActivity[] }
 export interface ProjectActivity { projectId: string; sessions: ActiveSession[] }
 
 // ── 지난 세션 ─────────────────────────────────────────
@@ -150,6 +150,17 @@ export interface ChatInfo {
   effort: string | null;
   version: string | null;
   lastSeq: number;
+  title: string | null;      // 첫 사용자 글 한 줄(앞 80자). 이어하기로 시작했으면 null — 제목은 지난 세션 목록에서 온다
+  startedAt: number;         // ms
+  lastAt: number;            // 마지막 이벤트 시각 ms
+}
+
+// GET /api/sessions → { projects: ProjectSessions[] } (설정의 프로젝트 순서)
+export interface ProjectSessions {
+  projectId: string;
+  sessions: SessionSummary[];
+  chats: ChatInfo[];         // 살아 있는 채팅(GET /api/projects/:id/chats 와 같음)
+  error?: string;            // 이 프로젝트만 읽지 못했을 때의 문구
 }
 
 // 모듈 사이 연결(app.ts 가 만든다). 단위 테스트는 가짜를 넣는다.
