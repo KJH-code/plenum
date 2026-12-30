@@ -112,7 +112,7 @@ export function App() {
       </main>
     );
   } else if (projects && route.page === 'project') {
-    main = <ProjectPage route={route} projects={projects} live={live} menu={menu} />;
+    main = <ProjectPage route={route} projects={projects} live={live} hasKit={!!versions?.source} menu={menu} />;
   } else {
     main = (
       <main className="pmain">

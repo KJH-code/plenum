@@ -95,3 +95,19 @@ export function copyHistory(claudeHome: string, projectPath: string, folder: str
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   fs.writeFileSync(dest, out.join('\n') + '\n');
 }
+
+// ── 합성 대본 조각 (긴 대화·도구 기록·카드·README 그림) ──
+type Step = { dir: 'in' | 'out'; msg: unknown; delayMs?: number } | { dir: 'exit'; code: number };
+export const say = (id: string, text: string, delayMs?: number): Step => ({ dir: 'out', msg: TEXT(id, text), ...(delayMs ? { delayMs } : {}) });
+export const use = (id: string, name: string, input: unknown): Step => ({ dir: 'out', msg: { type: 'assistant', message: { id: `msg_${id}`, role: 'assistant', content: [{ type: 'tool_use', id, name, input }] }, parent_tool_use_id: null } });
+export const used = (id: string, text: string, delayMs?: number, isError = false): Step => ({ dir: 'out', ...(delayMs ? { delayMs } : {}), msg: { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, is_error: isError, content: [{ type: 'text', text }] }] }, parent_tool_use_id: null } });
+// 승인 카드를 내고 답을 기다린다. rule 이 있으면 "이 세션 동안 허용"도 나온다
+export const ask = (id: string, name: string, input: unknown, rule?: string, delayMs?: number): Step[] => [
+  { dir: 'out', ...(delayMs ? { delayMs } : {}), msg: { type: 'control_request', request_id: `ask-${id}`, request: { subtype: 'can_use_tool', tool_name: name, tool_use_id: id, input, permission_suggestions: rule ? [{ type: 'addRules', rules: [{ toolName: name, ruleContent: rule }], behavior: 'allow', destination: 'session' }] : [] } } },
+  { dir: 'in', msg: { type: 'control_response', response: { request_id: `ask-${id}` } } },
+];
+export const next: Step = { dir: 'in', msg: { type: 'user' } };   // 다음 글을 기다린다
+export const turnEnd = (text = '끝'): Step => ({ dir: 'out', msg: RESULT(text) });
+export function stepsScript(file: string, sid: string, steps: Step[]) {
+  writeScript(file, [...HELLO, { dir: 'out', msg: INIT(sid) }, ...steps, { dir: 'exit', code: 0 }] as Parameters<typeof writeScript>[1]);
+}

@@ -1,6 +1,6 @@
 // 채팅 글의 마크다운 → 노드 트리 (순수 함수). HTML 은 해석하지 않는다 — 모든 글자는 text 노드로 남고 React 가 이스케이프한다.
 // 지원: 단락·줄바꿈, ``` 코드 블록, `인라인 코드`, **굵게**, *기울임*, -/*/1. 목록(한 단계 중첩), [글](http·https 링크),
-// # 제목, 파이프 표, > 인용. 모르는 건 글자 그대로.
+// # 제목, 파이프 표, > 인용, --- 구분선. 모르는 건 글자 그대로.
 export type Inline =
   | { t: 'text'; v: string }
   | { t: 'code'; v: string }
@@ -15,7 +15,8 @@ export type Block =
   | { t: 'h'; level: number; c: Inline[] }
   | { t: 'list'; ordered: boolean; items: ListItem[] }
   | { t: 'table'; head: Inline[][]; rows: Inline[][][] }
-  | { t: 'quote'; c: Block[] };
+  | { t: 'quote'; c: Block[] }
+  | { t: 'hr' };
 
 const SAFE_URL = /^https?:\/\/[^\s]+$/i;
 
@@ -70,6 +71,7 @@ const FENCE = /^\s*```\s*([^`\s]*)\s*$/;
 const HEADING = /^(#{1,6})\s+(.*?)\s*#*\s*$/;
 const LIST = /^(\s*)([-*]|\d+[.)])\s+(.*)$/;
 const TABLE_SEP = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/;
+const HR = /^\s*([-*_])(?:\s*\1){2,}\s*$/;
 const QUOTE = /^\s*>\s?(.*)$/;
 
 function cells(line: string): string[] {
@@ -79,7 +81,7 @@ function cells(line: string): string[] {
   return t.split('|').map((c) => c.trim());
 }
 const isTableStart = (lines: string[], i: number) => lines[i].includes('|') && i + 1 < lines.length && TABLE_SEP.test(lines[i + 1]) && lines[i + 1].includes('-');
-const startsBlock = (lines: string[], i: number) => FENCE.test(lines[i]) || HEADING.test(lines[i]) || LIST.test(lines[i]) || QUOTE.test(lines[i]) || isTableStart(lines, i);
+const startsBlock = (lines: string[], i: number) => FENCE.test(lines[i]) || HEADING.test(lines[i]) || HR.test(lines[i]) || LIST.test(lines[i]) || QUOTE.test(lines[i]) || isTableStart(lines, i);
 
 export function parseMarkdown(src: string): Block[] {
   return parseLines(String(src ?? '').replace(/\r\n?/g, '\n').split('\n'));
@@ -104,6 +106,8 @@ function parseLines(lines: string[]): Block[] {
 
     const h = HEADING.exec(line);
     if (h) { out.push({ t: 'h', level: h[1].length, c: parseInline(h[2]) }); i++; continue; }
+
+    if (HR.test(line)) { out.push({ t: 'hr' }); i++; continue; }
 
     if (QUOTE.test(line)) {
       const body: string[] = [];

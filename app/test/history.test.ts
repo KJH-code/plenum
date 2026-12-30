@@ -6,7 +6,8 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { TranscriptItem } from '../server/chatTypes.ts';
 import { listSessions, readTranscript, type HistoryOptions } from '../server/history.ts';
-import { summary, toolLabel } from '../web/src/Chat.tsx';
+import { toolLabel } from '../server/chatTypes.ts';
+import { pastRuns, toolText } from '../web/src/toolsum.ts';
 import { APP, copyDir, inProcess } from './helpers.ts';
 
 const FIX = path.join(APP, 'test', 'fixtures', 'history');
@@ -240,7 +241,7 @@ describe('readTranscript', () => {
     expect(t[3]).toEqual({ type: 'tools', names: ['Bash', 'Read', 'Edit'], count: 3, labels: ['Bash head -n 3 README.md && git sta…', 'Read README.md', 'Edit README.md'] });
   });
 
-  it('도구 줄 labels: Bash 줄에 명령이 들어가고, 채팅 화면 요약(toolLabel·summary)과 같은 글', async () => {
+  it('도구 줄 labels: Bash 줄에 명령이 들어가고, 채팅 화면(toolLabel)과 같은 글', async () => {
     const t = await readTranscript(G, S01, opts());
     const tools = t.filter((x) => x.type === 'tools') as Extract<TranscriptItem, { type: 'tools' }>[];
     expect(tools[1].labels).toEqual(['Bash ls -la a.txt c.txt']);
@@ -249,7 +250,7 @@ describe('readTranscript', () => {
       .filter((l) => l.type === 'assistant' && !l.isSidechain && Array.isArray(l.message?.content))
       .flatMap((l) => l.message.content.filter((b: any) => b.type === 'tool_use' && b.name !== 'AskUserQuestion'));
     expect(tools.flatMap((x) => x.labels!)).toEqual(raw.map((b: any) => toolLabel(b.name, b.input)));
-    expect(summary(tools[1].labels!)).toBe('도구 1번 · Bash ls -la a.txt c.txt');
+    expect(toolText(pastRuns(tools[1].labels!))).toBe('명령 1개 실행');
   });
 
   it('잘못된 sid 400, 다른 프로젝트 세션은 404', async () => {
