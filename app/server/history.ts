@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
-import { modeFromSkill, toolLabel, type ModeName, type SessionSummary, type TranscriptItem } from './chatTypes.ts';
+import { modeFromSkill, toolLabel, type ModeName, type PastToolState, type SessionSummary, type TranscriptItem } from './chatTypes.ts';
 import { UserError } from './errors.ts';
 import { pathKey, samePath } from './pathkey.ts';
 import { readSessions } from './store.ts';
@@ -264,8 +264,8 @@ export async function readTranscript(projectPath: string, sid: string, opts: His
   const file = await findSessionFile(projectPath, sid, opts);
   if (!file) throw new UserError(404, '이 프로젝트에 없는 세션');
   const items: TranscriptItem[] = [];
-  const uses = new Map<string, { name: string; input: any }>();
-  let tools: { type: 'tools'; names: string[]; count: number; labels: string[] } | null = null;
+  const uses = new Map<string, { name: string; input: any; end?(s: PastToolState): void }>();
+  let tools: { type: 'tools'; names: string[]; count: number; labels: string[]; states: PastToolState[] } | null = null;
   const push = (it: TranscriptItem) => { items.push(it); tools = null; };
   await forEachLine(file, (j) => {
     const at = typeof j.timestamp === 'string' ? j.timestamp : null;
@@ -280,12 +280,15 @@ export async function readTranscript(projectPath: string, sid: string, opts: His
       const t = assistantText(j);
       if (t !== null) push({ type: 'assistant-text', text: t, at });
       for (const u of toolUses(j)) {
-        uses.set(u.id, { name: u.name, input: u.input });
+        const use: { name: string; input: any; end?(s: PastToolState): void } = { name: u.name, input: u.input };
+        uses.set(u.id, use);
         if (u.name === 'AskUserQuestion') continue; // 답한 질문 줄로 보인다
-        if (!tools) { tools = { type: 'tools', names: [], count: 0, labels: [] }; items.push(tools); }
+        if (!tools) { tools = { type: 'tools', names: [], count: 0, labels: [], states: [] }; items.push(tools); }
         if (!tools.names.includes(u.name)) tools.names.push(u.name);
         tools.labels.push(toolLabel(u.name, u.input)); // 채팅 화면 요약과 같은 글("Bash ls")
-        tools.count++;
+        const states = tools.states, i = tools.count++;
+        states.push('stopped');              // 결과 줄을 만나면 고친다
+        use.end = (s) => { states[i] = s; };
       }
       return;
     }
@@ -294,6 +297,7 @@ export async function readTranscript(projectPath: string, sid: string, opts: His
         if (!b || b.type !== 'tool_result') continue;
         const u = uses.get(String(b.tool_use_id ?? ''));
         if (!u) continue;
+        u.end?.(userDenied(j, b) ? 'denied' : b.is_error === true ? 'failed' : 'done');
         if (u.name === 'AskUserQuestion' && !b.is_error) {
           const labels = answerLabels(j, b);
           if (labels.length) push({ type: 'answered', kind: 'question', summary: labels.join(', '), outcome: 'answered' });

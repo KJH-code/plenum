@@ -1,6 +1,7 @@
 // 채팅 e2e·스크린샷 준비: 진짜 녹화 경로, 합성 대본(한도 rejected·모르는 요청·kit 워커), 지난 세션 기록 복사.
 import fs from 'node:fs';
 import path from 'node:path';
+import type { Page } from 'playwright';
 import { APP } from '../test/helpers.ts';
 import { writeScript } from '../test/fakeclaudeStream.ts';
 
@@ -116,3 +117,15 @@ export const turnEnd = (text = '끝'): Step => ({ dir: 'out', msg: RESULT(text) 
 export function stepsScript(file: string, sid: string, steps: Step[]) {
   writeScript(file, [...HELLO, { dir: 'out', msg: INIT(sid) }, ...steps, { dir: 'exit', code: 0 }] as Parameters<typeof writeScript>[1]);
 }
+
+// 화면 글에 남은 자리표시([…] 꼴)를 모두 찾는다. 대화 내용·사용자 데이터(제목·이름·경로)·카드의 명령에는 대괄호가 있을 수 있어 뺀다
+const NOT_OURS = ['.bubble', '[data-testid=assistant-text]', '.c-past', '.cmd', '.diff', '.c-tools', '.c-q', '.c-done', '.c-worker', '.srow .grow1', '.aname', '.chat-title', '.c-proj',
+  '.sgroup-head h2', '#new-project', '.mono', 'pre', '.pname'].join();
+export const placeholders = (page: Page): Promise<string[]> => page.evaluate((skip) => {
+  const off = [...document.querySelectorAll<HTMLElement>(skip)].map((e) => [e, e.style.display] as const);
+  for (const [e] of off) e.style.display = 'none';
+  const shown = document.body.innerText;
+  for (const [e, d] of off) e.style.display = d;
+  const labels = [...document.querySelectorAll('[placeholder], [aria-label]')].filter((e) => !e.closest(skip)).flatMap((e) => [e.getAttribute('placeholder') ?? '', e.getAttribute('aria-label') ?? '']);
+  return [shown, ...labels].flatMap((t) => t.match(/\[[^[\]\n]*\]/g) ?? []);
+}, NOT_OURS);

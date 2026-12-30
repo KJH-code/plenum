@@ -18,6 +18,7 @@
 .side-link[aria-current="page"], .srow[aria-current="page"] { background: var(--bg-selected); color: var(--fg-text); }
 .side :focus-visible { outline-offset: -2px; }
 .side-note { margin: 0; padding: 4px 12px; }
+.side-warn { padding: 12px 12px 0; }
 
 .sgroup { margin-top: 16px; }
 .sgroup-head { display: flex; align-items: center; gap: 4px; min-height: 32px; padding: 0 4px 0 12px; }

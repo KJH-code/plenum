@@ -1,7 +1,7 @@
 // 도구 기록 한 줄(web/src/toolsum.ts)과 채팅 이벤트 → 도구 상태(Chat.tsx applyEvent·runInfo)
 import { describe, expect, it } from 'vitest';
 import type { ChatEvent } from '../server/chatTypes.ts';
-import { applyEvent, effortName, emptyView, modelName, runInfo, type Item } from '../web/src/Chat.tsx';
+import { applyEvent, closeCards, effortName, emptyView, modelName, openUnknown, pendingCard, runInfo, type Item } from '../web/src/Chat.tsx';
 import { busyMs, duration, pastRuns, toolParts, toolText, type RunInfo } from '../web/src/toolsum.ts';
 
 const run = (name: string, target = '', extra: Partial<RunInfo> = {}): RunInfo => ({ name, target, state: 'done', ...extra });
@@ -48,12 +48,13 @@ it('시간: 겹친 것은 한 번, 1초 미만은 없음', () => {
   expect([0, 999, 1000, 59999, 60000, 68000, NaN].map(duration)).toEqual(['', '', '1초', '59초', '1분', '1분 8초', '']);
 });
 
-it('지난 기록: 시간 없음, 바로 뒤에 거부한 호출은 뺀다(긴 명령은 앞부분으로 맞춘다)', () => {
-  expect(toolText(pastRuns(['Bash touch a.txt', 'Bash rm a.txt', 'Read a.txt'], ['Bash rm a.txt']))).toBe('파일 1개 읽음 · 명령 1개 실행');
-  expect(toolText(pastRuns(['Bash 0123456789…'], ['Bash 0123456789abc']))).toBe('');
-  expect(toolText(pastRuns(['Bash ls'], ['Bash pwd']))).toBe('명령 1개 실행');
+it('지난 기록: 시간 없음, 호출마다의 끝(states)대로. 거부한 것뿐이면 글이 없다. states 가 없으면(옛 서버) 된 것으로', () => {
+  expect(toolText(pastRuns(['Bash touch a.txt', 'Bash rm a.txt', 'Read a.txt'], ['done', 'denied', 'done']))).toBe('파일 1개 읽음 · 명령 1개 실행');
+  expect(toolText(pastRuns(['Bash rm a.txt'], ['denied']))).toBe('');
+  expect(toolText(pastRuns(['Edit a.txt'], ['failed']))).toBe('고치기 실패 1');
+  expect(toolText(pastRuns(['Bash npm test', 'Bash sleep 9'], ['failed', 'stopped']))).toBe('명령 1개 실행 · 실패 1 · 끝나지 않음 1');
   expect(toolText(pastRuns(['Bash', 'Read']))).toBe('파일 1개 읽음 · 명령 1개 실행');
-  expect(toolText(pastRuns([]))).toBe('');
+  expect(toolText(pastRuns([], []))).toBe('');
 });
 
 describe('이벤트 → 도구 상태', () => {
@@ -82,6 +83,80 @@ describe('이벤트 → 도구 상태', () => {
   });
   it('질문 도구는 카드가 보이므로 기록 줄을 만들지 않는다', () => {
     expect(play([[0, { type: 'tool', toolUseId: 'q', name: 'AskUserQuestion', input: {}, parentToolUseId: null }]])).toEqual([]);
+  });
+});
+
+describe('물어본 도구는 카드 뒤 묶음에', () => {
+  type Body = ChatEvent extends infer E ? (E extends { seq: number } ? Omit<E, 'seq' | 'at'> : never) : never;
+  const play = (evs: Body[], v = emptyView()) => { const n = v.lastSeq; evs.forEach((e, i) => applyEvent(v, { ...e, seq: n + i + 1, at: 0 } as ChatEvent)); return v; };
+  // 화면에 보이는 줄만 (글이 없는 묶음은 안 그려진다)
+  const seen = (v: ReturnType<typeof emptyView>) => v.items.map((x) => (x.k === 'tools' ? toolText(x.tools.map(runInfo)) : x.k === 'card' ? `카드 ${x.card.requestId.slice(2)} ${x.resolved?.outcome ?? '?'}` : x.k === 'auto' ? `자동 ${x.summary}` : x.k)).filter(Boolean);
+  const tool = (id: string, name = 'Edit'): Body => ({ type: 'tool', toolUseId: id, name, input: { file_path: `/p/${id}` }, parentToolUseId: null });
+  const done = (id: string, isError = false): Body => ({ type: 'tool-result', toolUseId: id, isError, text: '' });
+  const card = (id: string): Body => ({ type: 'card', card: { kind: 'permission', requestId: `r-${id}`, toolUseId: id, toolName: 'Edit', input: {}, sessionRules: [] } });
+  const answer = (id: string, outcome: 'allow' | 'deny' | 'cancelled' = 'allow'): Body => ({ type: 'card-resolved', requestId: `r-${id}`, outcome });
+  const reads = [tool('x', 'Read'), done('x'), tool('y', 'Read'), done('y')];
+
+  it('읽음 → 허용 → 고침. 떠 있는 동안과 거부했을 때는 뒤 줄이 없다', () => {
+    expect(seen(play([...reads, tool('a'), card('a')]))).toEqual(['파일 2개 읽음', '카드 a ?']);
+    expect(seen(play([...reads, tool('a'), card('a'), answer('a')]))).toEqual(['파일 2개 읽음', '카드 a allow', '고치는 중: a']);
+    expect(seen(play([...reads, tool('a'), card('a'), answer('a'), done('a')]))).toEqual(['파일 2개 읽음', '카드 a allow', '파일 1개 고침']);
+    expect(seen(play([...reads, tool('a'), card('a'), answer('a', 'deny'), done('a', true)]))).toEqual(['파일 2개 읽음', '카드 a deny']);
+  });
+  it('앞 묶음이 비면 없앤다. 다음 도구는 카드 뒤 묶음에 이어진다', () => {
+    const v = play([tool('a'), card('a'), answer('a'), done('a'), tool('b'), done('b')]);
+    expect(v.items.map((x) => x.k)).toEqual(['card', 'tools']);
+    expect(seen(v)).toEqual(['카드 a allow', '파일 2개 고침']);
+  });
+  it('카드가 먼저 와도(답까지 끝났어도) 같은 결과', () => {
+    const want = ['파일 2개 읽음', '카드 a allow', '파일 1개 고침'];
+    expect(seen(play([...reads, card('a'), tool('a'), answer('a'), done('a')]))).toEqual(want);
+    expect(seen(play([...reads, card('a'), answer('a'), tool('a'), done('a')]))).toEqual(want);
+    expect(seen(play([...reads, card('a'), answer('a', 'deny'), tool('a'), done('a', true)]))).toEqual(['파일 2개 읽음', '카드 a deny']);
+  });
+  it('여러 개를 한꺼번에 물어도 각자 자기 카드 뒤에', () => {
+    const want = ['파일 2개 읽음', '카드 a allow', '파일 1개 고침', '카드 b allow', '파일 1개 고침'];
+    const end = [answer('b'), answer('a'), done('b'), done('a')];
+    expect(seen(play([...reads, tool('a'), tool('b'), card('a'), card('b'), ...end]))).toEqual(want);
+    expect(seen(play([...reads, tool('a'), card('a'), tool('b'), card('b'), ...end]))).toEqual(want);
+    expect(seen(play([...reads, card('a'), card('b'), tool('a'), tool('b'), ...end]))).toEqual(want);
+    expect(seen(play([...reads, card('a'), card('b'), tool('b'), tool('a'), ...end]))).toEqual(want);
+  });
+  it('재생: 같은 이벤트를 또 받아도, 끊겼다 이어 받아도 같다', () => {
+    const evs = [...reads, tool('a'), card('a'), answer('a'), done('a')].map((e, i) => ({ ...e, seq: i + 1, at: 0 }) as ChatEvent);
+    const v = emptyView();
+    for (const e of [...evs.slice(0, 6), ...evs]) applyEvent(v, e);
+    const w = emptyView();
+    for (const e of evs) applyEvent(w, e);
+    expect(v.items).toEqual(w.items);
+    expect(new Set(v.items.map((x) => x.key)).size).toBe(v.items.length);
+  });
+  it('자동 허용 줄도 같다', () => {
+    const auto = (id: string): Body => ({ type: 'autoAllowed', toolName: 'Edit', summary: id, requestId: `r-${id}`, toolUseId: id });
+    expect(seen(play([...reads, tool('a'), auto('a'), done('a')]))).toEqual(['파일 2개 읽음', '자동 a', '파일 1개 고침']);
+    expect(seen(play([...reads, auto('a'), tool('a'), done('a')]))).toEqual(['파일 2개 읽음', '자동 a', '파일 1개 고침']);
+  });
+  it('도구 ID 가 없는 카드·모르는 ID 는 묶음을 건드리지 않는다', () => {
+    expect(seen(play([...reads, card('없음')]))).toEqual(['파일 2개 읽음', '카드 없음 ?']);
+  });
+
+  const unknown: Body = { type: 'card', card: { kind: 'unknown', requestId: 'r-u', subtype: 'x', version: null } };
+  it.each<[string, Body]>([['exit', { type: 'exit', code: 1, signal: null }], ['ended', { type: 'state', state: 'ended' }]])('채팅이 끝나면(%s) 답 안 한 카드는 모두 닫힌다(모르는 요청도)', (_n, end) => {
+    const v = play([tool('a'), card('a'), unknown]);
+    expect([pendingCard(v)?.requestId, openUnknown(v)?.requestId]).toEqual(['r-a', 'r-u']);
+    play([end], v);
+    expect([pendingCard(v), openUnknown(v)]).toEqual([null, null]);
+    expect(seen(v)).toEqual(['카드 a cancelled', '끝나지 않음 1', '카드 u cancelled']);
+  });
+  it('이미 답한 카드는 그대로. 다시 시작한 채팅의 같은 요청 ID 는 새 카드에 적용된다', () => {
+    const v = play([card('a'), answer('a', 'deny'), card('b')]);
+    closeCards(v);
+    play([card('b'), answer('b')], v);
+    expect(seen(v)).toEqual(['카드 a deny', '카드 b cancelled', '카드 b allow']);
+  });
+  it('모르는 요청: 다음 글을 보낸 뒤에는 지난 일이다', () => {
+    expect(openUnknown(play([unknown, { type: 'user', text: '다음' }]))).toBeNull();
+    expect(openUnknown(emptyView())).toBeNull();
   });
 });
 

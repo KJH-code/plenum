@@ -294,6 +294,30 @@ describe('합성 대본', () => {
     await expect(Promise.resolve().then(() => m.respond(id, { requestId: 'nope', action: 'allow' }))).rejects.toMatchObject({ status: 404 });
   });
 
+  it('turnAt: 시작할 때와 글을 보낼 때(이어하기로 전달된 글 포함)만 바뀌고, 답 이벤트로는 안 바뀐다', async () => {
+    const s = setup();
+    const sid = '11111111-2222-3333-4444-555555555555';
+    const file = path.join(s.root, 'turns.jsonl');
+    writeScript(file, [...HELLO, { dir: 'out', msg: INIT('2.1.323') }, { dir: 'out', msg: RESULT, delayMs: 60 },
+      { dir: 'in', msg: { type: 'user' } }, { dir: 'out', msg: RESULT, delayMs: 60 }, { dir: 'in', msg: { type: 'user' } }, { dir: 'out', msg: RESULT, delayMs: 60 }, { dir: 'exit', code: 0 }]);
+    const m = manager(s, s.fake.env({ script: file }));
+    const { chat } = await m.start(s.project, { text: '하나' });
+    const id = chat.chatId;
+    const idle = (after: number) => waitEvent(m, id, 'state', (e) => e.state === 'idle', after);
+    const first = await idle(0);
+    expect(chat.turnAt).toBeGreaterThanOrEqual(chat.startedAt);
+    expect(m.get(id)!.turnAt).toBe(chat.turnAt);
+    expect(m.get(id)!.lastAt).toBeGreaterThan(chat.turnAt);
+    const t2 = m.send(id, '둘').chat.turnAt;
+    expect(t2).toBeGreaterThanOrEqual(first.at);
+    const second = await idle(first.seq);
+    expect(m.get(id)!.turnAt).toBe(t2);
+    const fwd = await m.start(s.project, { text: '셋', resume: sid });
+    expect(fwd.forwarded).toBe(true);
+    expect(fwd.chat.turnAt).toBeGreaterThanOrEqual(second.at);
+    await idle(second.seq);
+  });
+
   // 한도 규칙(limitGate): 대본이 rate_limit_event(rejected, resetsAt) 를 낸 뒤 다음 user 를 기다린다
   async function limitChat(resetsAt: number | null) {
     const s = setup();

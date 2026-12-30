@@ -1,6 +1,7 @@
 // 왼쪽 목록: 모든 프로젝트의 세션, 아래에 한도와 설정
 import { useEffect, useState } from 'react';
-import type { ActiveSession, Project, Versions, WorkerRun } from './api';
+import { SERVER_DOWN, type ActiveSession, type Project, type Versions, type WorkerRun } from './api';
+import { Line } from './Cards';
 import { ModelChip, workerState } from './Chat';
 import { AiMark } from './common';
 import { Plus } from './icons';
@@ -8,7 +9,7 @@ import { LimitsBar } from './Limits';
 import type { Live } from './live';
 import { ProjectMenu, type ProjectHost } from './ProjectMenu';
 import { href } from './route';
-import { buildRows, isPicked, visibleRows, type Picked } from './sessionList';
+import { buildRows, isPicked, visibleRows, withoutState, type Picked } from './sessionList';
 
 // 경과 시계: 활동 폴링(2초)과 따로 1초마다 다시 그린다. 폴링 응답이 오면 그 받은 시각으로 맞춘다
 // (요청 전에 잰 시각으로 그리면 방금 시작한 워커가 음수 → 0:00 에 머문다)
@@ -33,7 +34,7 @@ function WorkerLines({ workers }: { workers: WorkerRun[] }) {
   );
 }
 
-// 프로젝트 머리의 짧은 표시 하나. "확인 필요"보다 눈에 띄지 않게 조용히 쓴다(배지와 자세한 안내는 새 세션 화면·설정 › 프로젝트)
+// 프로젝트 머리의 짧은 표시 하나. "확인 필요"보다 눈에 띄지 않게 조용히 쓴다(배지는 새 세션 화면·설정 › 프로젝트, 자세한 안내는 새 세션 화면)
 function HeadNote({ p }: { p: Project }) {
   const d = p.detection;
   if (!d.exists) return <span className="sgroup-note bad-text">폴더 없음</span>;
@@ -43,7 +44,8 @@ function HeadNote({ p }: { p: Project }) {
 function Group({ p, live, activity, picked, now, host }: { p: Project; live: Live; activity: ActiveSession[]; picked: Picked | null; now: number; host: ProjectHost }) {
   const [expanded, setExpanded] = useState(false);
   const g = live.sessionsOf(p.id);
-  const rows = buildRows(g?.sessions ?? [], g?.chats ?? [], activity, now);
+  const built = buildRows(g?.sessions ?? [], g?.chats ?? [], activity, now);
+  const rows = live.unsure ? withoutState(built) : built;
   const { shown, hidden } = visibleRows(rows, picked, expanded);
   const canFold = expanded && visibleRows(rows, picked, false).hidden > 0;
   return (
@@ -90,7 +92,10 @@ export function SessionSide({ live, picked, pickedProject, newHref, onNew, inSet
         <a className="side-link" href={newHref} aria-current={onNew ? 'page' : undefined} onClick={() => { if (onNew) document.getElementById('composer')?.focus(); }}><Plus />새 세션</a>
       </div>
       <div className="side-scroll" data-testid="session-list">
-        {!live.projects && <p className={live.error ? 'error side-note' : 'hint side-note'} role={live.error ? 'alert' : undefined}>{live.error ?? '불러오는 중…'}</p>}
+        {live.down && <div className="side-warn"><Line level="error" testid="side-down">{SERVER_DOWN}</Line></div>}
+        {live.listError && <div className="side-warn"><Line level="error" testid="side-error">{live.listError}</Line></div>}
+        {live.projects && !live.ready && !live.down && !live.listError && <p className="hint side-note" role="status">불러오는 중…</p>}
+        {!live.projects && !live.down && <p className={live.error ? 'error side-note' : 'hint side-note'} role={live.error ? 'alert' : undefined}>{live.error ?? '불러오는 중…'}</p>}
         {live.projects?.map((p) => <Group key={p.id} p={p} live={live} activity={live.activityOf(p.id)} picked={p.id === pickedProject ? picked : null} now={Date.now()} host={host} />)}
       </div>
       <div className="side-foot">

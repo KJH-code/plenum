@@ -48,10 +48,12 @@ export function ProjectMenu({ p, host }: { p: Project; host: ProjectHost }) {
     if (!open) return;
     const outside = (e: Event) => { const t = e.target as Node; if (!menu.current?.contains(t) && !btn.current?.contains(t)) close(false); };
     const gone = () => close(false);
+    // 단추가 움직이는 스크롤만 닫는다. 대화 칸이 새 글을 따라 내려가는 것은 상관없다
+    const scrolled = (e: Event) => { if ((e.target as Node).contains(btn.current)) close(false); };
     document.addEventListener('pointerdown', outside);
-    document.addEventListener('scroll', outside, true);
+    document.addEventListener('scroll', scrolled, true);
     window.addEventListener('resize', gone);
-    return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('scroll', outside, true); window.removeEventListener('resize', gone); };
+    return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('scroll', scrolled, true); window.removeEventListener('resize', gone); };
   }, [open]);
 
   const onKey = (e: ReactKey) => {

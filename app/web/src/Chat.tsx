@@ -4,8 +4,9 @@ import {
   api, ApiError, ServerDownError, SERVER_DOWN,
   type Card, type CardReply, type ChatConflict, type ChatEvent, type ChatInfo, type ChatState, type Limits, type ModeName, type SessionSummary, type TranscriptItem, type WorkerRun,
 } from './api';
-import { Line, Mark, PermissionCard, permTitle, QuestionCard, UnknownCard, type Resolved } from './Cards';
+import { Line, Mark, PermissionCard, permTitle, QuestionCard, resolvedText, UnknownCard, type Resolved } from './Cards';
 import { AiMark } from './common';
+import { chatDraft, drafts, NEW_DRAFT, sessionDraft, useDraft } from './drafts';
 import { afterScroll, atBottom, cardScroll, type Follow } from './follow';
 import { clock, LIMIT_WARN, limitGate, windowName } from './Limits';
 import { Markdown } from './Markdown';
@@ -37,13 +38,37 @@ export interface ChatView {
   model: string | null;
   turnWorkers: Item | null;   // 이번 턴(사용자 메시지 하나)의 워커 표
   gen: number;                // 끝난 채팅을 같은 세션으로 다시 시작하면 seq 가 1부터 → 줄 key 가 겹치지 않게
+  asked: Record<string, string>; // 도구 호출 ID → 그 호출을 물은 카드(또는 자동 허용) 줄의 key
 }
-export const emptyView = (): ChatView => ({ lastSeq: 0, items: [], workers: {}, state: null, mode: null, sessionId: null, model: null, turnWorkers: null, gen: 0 });
+export const emptyView = (): ChatView => ({ lastSeq: 0, items: [], workers: {}, state: null, mode: null, sessionId: null, model: null, turnWorkers: null, gen: 0, asked: {} });
 
 const runsOf = (v: ChatView): ToolRun[] => v.items.flatMap((it) => (it.k === 'tools' ? it.tools : []));
 // 턴이 끝났는데 결과가 없는 도구는 더 돌지 않는다
 function stopRuns(v: ChatView) { for (const t of runsOf(v)) if (!t.result && t.hold !== 'denied') t.hold = 'stopped'; }
 const cardTool = (c: Card) => (c.kind === 'unknown' ? undefined : c.toolUseId);
+// 채팅이 끝났으면 답 안 한 카드는 이제 답할 수 없다(모르는 요청 카드도)
+export function closeCards(v: ChatView) { for (const it of v.items) if (it.k === 'card' && !it.resolved) it.resolved = { outcome: 'cancelled' }; }
+
+// 물어본 도구는 그 카드(자동 허용 줄) 바로 뒤 묶음에 둔다: "파일 2개 읽음 → ✓ a.txt 허용 → 파일 1개 고침".
+// 도구 이벤트와 카드 중 무엇이 먼저 와도, 여러 개를 한꺼번에 물어도 같은 자리가 된다
+function putAfter(v: ChatView, cardKey: string, run: ToolRun) {
+  const i = v.items.findIndex((x) => x.key === cardKey);
+  const after = v.items[i + 1];
+  if (after?.k === 'tools') after.tools.unshift(run);
+  else v.items.splice(i + 1, 0, { k: 'tools', key: `${cardKey}t`, tools: [run] });
+}
+function pushAsked(v: ChatView, item: Item, toolUseId: string | undefined) {
+  v.items.push(item);
+  if (!toolUseId) return;
+  v.asked[toolUseId] = item.key;
+  const from = v.items.find((x) => x.k === 'tools' && x.tools.some((t) => t.id === toolUseId && !t.result)) as Extract<Item, { k: 'tools' }> | undefined;
+  if (!from) return;
+  const run = from.tools.find((t) => t.id === toolUseId && !t.result)!;
+  from.tools = from.tools.filter((t) => t !== run);
+  if (!from.tools.length) v.items = v.items.filter((x) => x !== from);
+  putAfter(v, item.key, run);
+}
+const holdOf = (r: Resolved | null): ToolRun['hold'] => (!r ? 'waiting' : r.outcome === 'deny' ? 'denied' : r.outcome === 'cancelled' ? 'stopped' : null);
 
 // 받은 이벤트 하나를 적용한다 (view 를 고친다). 이미 본 seq 는 버린다
 export function applyEvent(v: ChatView, ev: ChatEvent): boolean {
@@ -69,9 +94,11 @@ export function applyEvent(v: ChatView, ev: ChatEvent): boolean {
     case 'tool': {
       if (ev.parentToolUseId) break; // 하위 에이전트 안의 도구는 워커 표가 대신한다
       if (ev.name === 'AskUserQuestion') break; // 질문 카드가 보인다
-      const asked = v.items.some((x) => x.k === 'card' && !x.resolved && cardTool(x.card) === ev.toolUseId);
-      const run: ToolRun = { id: ev.toolUseId, name: ev.name, input: ev.input, result: null, at: ev.at, endAt: null, hold: asked ? 'waiting' : null };
-      if (last && last.k === 'tools') last.tools.push(run);
+      const cardKey = v.asked[ev.toolUseId];
+      const card = cardKey ? v.items.find((x) => x.key === cardKey) : undefined;
+      const run: ToolRun = { id: ev.toolUseId, name: ev.name, input: ev.input, result: null, at: ev.at, endAt: null, hold: card?.k === 'card' ? holdOf(card.resolved) : null };
+      if (card) putAfter(v, card.key, run);
+      else if (last && last.k === 'tools') last.tools.push(run);
       else v.items.push({ k: 'tools', key, tools: [run] });
       break;
     }
@@ -82,15 +109,15 @@ export function applyEvent(v: ChatView, ev: ChatEvent): boolean {
     case 'card': {
       const id = cardTool(ev.card);
       if (id) for (const t of runsOf(v)) if (t.id === id && !t.result) t.hold = 'waiting';
-      v.items.push({ k: 'card', key, card: ev.card, resolved: null });
+      pushAsked(v, { k: 'card', key, card: ev.card, resolved: null }, id);
       break;
     }
     case 'card-resolved': {
-      const it = v.items.find((x) => x.k === 'card' && x.card.requestId === ev.requestId) as Extract<Item, { k: 'card' }> | undefined;
+      const it = v.items.find((x) => x.k === 'card' && !x.resolved && x.card.requestId === ev.requestId) as Extract<Item, { k: 'card' }> | undefined;
       if (!it) break;
       it.resolved = { outcome: ev.outcome, ...(ev.detail !== undefined ? { detail: ev.detail } : {}) };
       const id = cardTool(it.card);
-      if (id) for (const t of runsOf(v)) if (t.id === id) { t.hold = ev.outcome === 'deny' ? 'denied' : ev.outcome === 'cancelled' ? 'stopped' : null; if (!t.result) t.at = ev.at; }
+      if (id) for (const t of runsOf(v)) if (t.id === id) { t.hold = holdOf(it.resolved); if (!t.result) t.at = ev.at; }
       break;
     }
     case 'worker': {
@@ -101,9 +128,10 @@ export function applyEvent(v: ChatView, ev: ChatEvent): boolean {
       (v.turnWorkers as Extract<Item, { k: 'workers' }>).ids.push(ev.worker.id);
       break;
     }
-    case 'autoAllowed': v.items.push({ k: 'auto', key, summary: ev.summary }); break;
+    case 'autoAllowed': pushAsked(v, { k: 'auto', key, summary: ev.summary }, ev.toolUseId); break;
     case 'mode': v.mode = ev.mode; break;
-    case 'state': v.state = ev.state; if (ev.state === 'idle' || ev.state === 'ended') stopRuns(v); break;
+    case 'state': v.state = ev.state; if (ev.state === 'idle' || ev.state === 'ended') stopRuns(v); if (ev.state === 'ended') closeCards(v); break;
+    case 'exit': closeCards(v); stopRuns(v); break;
     case 'notice':
       if (ev.code !== 'unknown-request') v.items.push({ k: 'notice', key, level: ev.level, message: ev.message, code: ev.code }); // 모르는 요청은 카드가 안내한다
       break;
@@ -114,6 +142,15 @@ export function applyEvent(v: ChatView, ev: ChatEvent): boolean {
 
 export const pendingCard = (v: ChatView): Card | null => {
   for (const it of v.items) if (it.k === 'card' && !it.resolved && it.card.kind !== 'unknown') return it.card;
+  return null;
+};
+// 이번 턴에 온, 채팅에서 못 다루는 요청 카드
+export const openUnknown = (v: ChatView): Card | null => {
+  for (let i = v.items.length - 1; i >= 0; i--) {
+    const it = v.items[i];
+    if (it.k === 'user') return null;
+    if (it.k === 'card' && !it.resolved && it.card.kind === 'unknown') return it.card;
+  }
   return null;
 };
 const live = (s: ChatState | null) => s === 'starting' || s === 'running' || s === 'waiting';
@@ -160,9 +197,8 @@ function Tools({ tools, workers }: { tools: ToolRun[]; workers: Record<string, W
 
 const shortWorker = (w: string) => w.replace(/^[^:]+:/, '');
 // 워커 모델 칩. 채팅 워커 표와 왼쪽 작동 중이 같이 쓴다. 모델이 없으면 안 그린다
-const modelClass = (m: string) => /opus|sonnet|haiku|fable/.exec(m)?.[0] ?? '';
 export function ModelChip({ model }: { model: string | null }) {
-  return model ? <span className={`chip ${modelClass(model)}`} data-testid="model-chip">{model}</span> : null;
+  return model ? <span className="chip" data-testid="model-chip">{model}</span> : null;
 }
 export function elapsed(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
@@ -214,13 +250,8 @@ function PastItems({ items }: { items: TranscriptItem[] }) {
     else if (it.type === 'tools') {
       // labels(호출마다 "Bash ls")가 있으면 그것을, 없으면(옛 서버) 이름만
       const labels = it.labels ?? it.names;
-      const denied: string[] = [];
-      for (let k = i + 1; k < items.length; k++) {
-        const n = items[k];
-        if (n.type !== 'answered') break;
-        if (n.outcome === 'denied') denied.push(n.summary);
-      }
-      out.push(<details key={i} className="c-tools" data-testid="past-tools"><ToolLine runs={pastRuns(labels, denied)} /><div className="c-tools-body">{labels.map((l, k) => <div key={k}>{l}</div>)}</div></details>);
+      const runs = pastRuns(labels, it.states);
+      if (toolParts(runs).length) out.push(<details key={i} className="c-tools" data-testid="past-tools"><ToolLine runs={runs} /><div className="c-tools-body">{labels.map((l, k) => <div key={k}>{l}</div>)}</div></details>);
     }
     else out.push(<div key={i} className="c-done c-done-line"><Mark kind={it.outcome === 'denied' ? 'off' : 'ok'} /><span data-testid="past-answered">{answeredLabel(it)}</span></div>);
   });
@@ -271,7 +302,7 @@ const Arrow = ({ down = false }: { down?: boolean }) => (
 const Stop = () => <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="9" rx="1.5" fill="currentColor" /></svg>;
 
 // ── 채팅 화면 ─────────────────────────────────────────
-export type Target = { kind: 'new'; n: number } | { kind: 'past'; sid: string } | { kind: 'chat'; chatId: string; draft?: string }; // draft: 입력창에 미리 넣을 글
+export type Target = { kind: 'new' } | { kind: 'past'; sid: string } | { kind: 'chat'; chatId: string };
 export interface ChatProps {
   projectId: string;
   projectPath: string;
@@ -285,7 +316,7 @@ export interface ChatProps {
   onLimits(l: Limits): void;
   onChanged(): void;                                   // 세션 목록·실행 중 채팅을 다시 읽을 때
   onTerminal(sessionId: string): void;
-  onOpenChat(chatId: string, draft?: string): void;   // 다른(살아 있는) 채팅 화면으로 바꾼다
+  onOpenChat(chatId: string): void;                   // 다른(살아 있는) 채팅 화면으로 바꾼다
   onStarted(chat: ChatInfo): void;                    // 이 화면에서 채팅이 시작됐다(주소만 바꾼다, 다시 그리지 않는다)
   menu: ReactNode;                                    // 좁은 화면의 "목록" 버튼
   options: ReactNode;                                 // 모델·노력도 (입력창 아래 줄. 다음에 보낼 글이 claude 를 새로 띄울 때만 보인다)
@@ -301,8 +332,12 @@ export function Chat(props: ChatProps) {
   const rerender = () => setTick((n) => n + 1);
   const [past, setPast] = useState<TranscriptItem[] | null>(null);
   const [pastErr, setPastErr] = useState<string | null>(null);
-  const [text, setText] = useState(target.kind === 'chat' ? target.draft ?? '' : '');
-  const [sending, setSending] = useState(false);
+  // 쓰던 글은 화면 밖(drafts.ts)에 있다: 다른 세션·설정에 다녀와도 남는다
+  const draftKey = chatId ? chatDraft(chatId) : target.kind === 'past' ? sessionDraft(target.sid) : NEW_DRAFT;
+  const { text, sending } = useDraft(draftKey);
+  const setText = (t: string) => drafts.set(draftKey, t);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [warn, setWarn] = useState<string[]>([]);
   const [err, setErr] = useState<string | null>(null);
   const [termBlocked, setTermBlocked] = useState<{ text: string; sid: string } | null>(null); // 터미널에서 열려 있어 409 로 막힌 글과 그 세션
@@ -351,6 +386,7 @@ export function Chat(props: ChatProps) {
           clearTimeout(timer);
           const v = viewRef.current;
           v.state = 'ended';
+          closeCards(v);
           stopRuns(v);
           v.items.push({ k: 'notice', key: `gone${Date.now()}`, level: 'warn', message: '서버에 이 채팅이 없다 (서버를 다시 켜면 채팅은 끝난다) — 글을 보내면 이어진다' });
           rerender();
@@ -368,6 +404,7 @@ export function Chat(props: ChatProps) {
         let ev: ChatEvent;
         try { ev = JSON.parse(m.data); } catch { return; }
         if (!applyEvent(viewRef.current, ev)) return;
+        if (ev.type === 'init' && ev.sessionId) drafts.link(chatId, ev.sessionId);
         if (ev.type === 'limits') cbRef.current.onLimits(ev.limits);
         if (ev.type === 'init' || ev.type === 'result' || ev.type === 'exit') cbRef.current.onChanged();
         rerender();
@@ -399,7 +436,7 @@ export function Chat(props: ChatProps) {
 
   // ── 스크롤: 맨 아래에 있을 때만 새 글을 따라간다 (follow.ts) ──
   const empty = !chatId && target.kind === 'new';
-  const pend = pendingCard(v);
+  const pend = pendingCard(v), unknown = openUnknown(v);
   const scrollTo = (top: number) => {
     const el = chatRef.current;
     if (!el) return;
@@ -411,9 +448,13 @@ export function Chat(props: ChatProps) {
   useLayoutEffect(() => { if (follow.current.stuck) goDown(); }, [v.gen, v.lastSeq, v.items.length, past, pastErr, down, !!rej, empty]);
   // 새 카드는 위를 읽는 중이어도 보여 준다
   useLayoutEffect(() => {
-    const el = chatRef.current, card = pend && el?.querySelector<HTMLElement>('[data-open]');
-    if (el && card) scrollTo(cardScroll(el, card.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop));
-  }, [pend?.requestId]);
+    const show = pend ?? unknown, el = chatRef.current;
+    if (!show || !el) return;
+    // 답 안 한 카드는 그려진 차례가 items 와 같다
+    const n = v.items.filter((x) => x.k === 'card' && !x.resolved).findIndex((x) => x.k === 'card' && x.card === show);
+    const card = el.querySelectorAll<HTMLElement>('[data-open]')[n];
+    if (card) scrollTo(cardScroll(el, card.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop));
+  }, [pend?.requestId, unknown?.requestId]);
   useEffect(() => {
     const el = chatRef.current;
     if (!el) return;
@@ -452,13 +493,21 @@ export function Chat(props: ChatProps) {
   const mainModel = meta?.model ?? info?.model ?? v.model;
   const mainEffort = meta?.effort ?? info?.effort ?? null;
 
-  async function start(body: string, resume: string | null) {
+  // raw: 입력창에 있던 그대로. 성공하면 그것만 지운다(기다리는 동안 더 쓴 글은 이어지는 채팅의 글이 된다)
+  async function start(raw: string, resume: string | null) {
+    const body = raw.trim(), from = draftKey;
     const opts = cbRef.current.newOptions();
     const r = await api.startChat(projectId, { text: body, ...opts, ...(resume ? { resume } : {}) });
     // 이어할 세션이 이미 살아 있는 채팅이면 서버가 글을 그 채팅에 보냈다 → 그 채팅 화면으로
-    if (r.forwarded) { cbRef.current.onChanged(); cbRef.current.onOpenChat(r.chat.chatId); return; }
+    if (r.chat.sessionId) drafts.link(r.chat.chatId, r.chat.sessionId);
+    drafts.sent(from, raw);
+    if (r.forwarded) { cbRef.current.onChanged(); if (mounted.current) cbRef.current.onOpenChat(r.chat.chatId); return; }
+    if (!mounted.current) { cbRef.current.onChanged(); return; }
+    drafts.move(from, chatDraft(r.chat.chatId));
     // 같은 세션을 다시 시작해도 앞 줄은 그대로 둔다
     const old = viewRef.current;
+    closeCards(old);
+    stopRuns(old);
     viewRef.current = { ...emptyView(), items: old.items, workers: old.workers, mode: old.mode, sessionId: old.sessionId, gen: old.gen + 1 };
     setMeta({ model: r.chat.model, effort: r.chat.effort });
     setChatId(r.chat.chatId);
@@ -469,36 +518,36 @@ export function Chat(props: ChatProps) {
 
   async function send(body = text) {
     const t = body.trim();
-    if (!t || sending) return;
-    setSending(true); setErr(null); setWarn([]); setTermBlocked(null); setCardBlocked(null);
+    if (!t || drafts.isSending(draftKey)) return;
+    drafts.begin(draftKey); setErr(null); setWarn([]); setTermBlocked(null); setCardBlocked(null);
     // 새 세션, 이어하기, 끝난 채팅을 같은 세션으로 다시 — 이어할 세션 ID
     const resume = resumeTarget(resumeSid, v.sessionId);
     try {
       if (chatId && v.state !== 'ended') {
         const r = await api.send(chatId, t);
+        drafts.sent(draftKey, body);
         setWarn(r.warnings);
       } else {
-        await start(t, resume);
+        await start(body, resume);
       }
-      setText('');
       goDown(); // 내가 보낸 글은 보여 준다
     } catch (e: any) {
       // 409 는 서버가 준 reason 으로만 가른다(목록을 다시 읽으면 그사이 바뀐 상태와 경쟁한다). 입력 글은 그대로 둔다
       const a = conflictAction(e, resume ?? null);
-      if (a?.kind === 'go-chat') setCardBlocked({ chatId: a.chatId, message: a.message });
-      else if (a?.kind === 'terminal') setTermBlocked({ text: t, sid: a.sid });
+      if (a?.kind === 'go-chat') { if (resume) drafts.link(a.chatId, resume); setCardBlocked({ chatId: a.chatId, message: a.message }); } // 그 채팅으로 가면 같은 글이 보인다
+      else if (a?.kind === 'terminal') setTermBlocked({ text: body, sid: a.sid });
       else setErr(e.message);
-    } finally { setSending(false); }
+    } finally { drafts.end(draftKey); }
   }
 
   async function forgetAndRetry() {
-    if (!termBlocked) return;
-    setSending(true); setErr(null);
+    if (!termBlocked || drafts.isSending(draftKey)) return;
+    drafts.begin(draftKey); setErr(null);
     try {
       await api.forgetTerminal(projectId, termBlocked.sid);
       await start(termBlocked.text, termBlocked.sid);
-      setTermBlocked(null); setText(''); goDown();
-    } catch (e: any) { setErr(e.message); } finally { setSending(false); }
+      setTermBlocked(null); goDown();
+    } catch (e: any) { setErr(e.message); } finally { drafts.end(draftKey); }
   }
 
   const reply = async (r: CardReply) => { if (chatId) await api.respond(chatId, r); };
@@ -527,7 +576,8 @@ export function Chat(props: ChatProps) {
     else if (it.k === 'workers') rows.push(<Workers key={it.key} ids={it.ids} workers={v.workers} now={now} />);
     else if (it.card.kind === 'question') rows.push(<QuestionCard key={it.key} card={it.card} resolved={it.resolved} onReply={reply} />);
     else if (it.card.kind === 'permission') rows.push(<PermissionCard key={it.key} card={it.card} resolved={it.resolved} cwd={props.projectPath} onReply={reply} />);
-    else rows.push(<UnknownCard key={it.key} card={it.card} onTerminal={openTerm} />);
+    else if (!it.resolved) rows.push(<UnknownCard key={it.key} card={it.card} onTerminal={openTerm} />);
+    else rows.push(<div key={it.key} className="c-done c-done-line" data-testid="unknown-card"><Mark kind="dash" /><span>채팅에서 다룰 수 없는 요청</span><span className="c-result" data-testid="card-result">{resolvedText(it.resolved)}</span></div>);
   }
 
   const limitCard = rej && (
@@ -580,7 +630,7 @@ export function Chat(props: ChatProps) {
           <div className="c-line warn" data-testid="card-blocked">
             <Mark kind="warn" />
             <span>{cardBlocked.message}</span>
-            <button type="button" className="btn small" onClick={() => props.onOpenChat(cardBlocked.chatId, text)}>그 채팅으로 가기</button>
+            <button type="button" className="btn small" onClick={() => props.onOpenChat(cardBlocked.chatId)}>그 채팅으로 가기</button>
           </div>
         )}
         {err && <Line level="error">{err}</Line>}
@@ -591,7 +641,7 @@ export function Chat(props: ChatProps) {
           <div className="c-row">
             <AiMark />
             {canPick ? props.options : <span className="c-model" data-testid="chat-model" title={mainModel ?? undefined}>{mainModel ? modelName(mainModel) : 'Claude'}{mainEffort ? ` · ${effortName(mainEffort)}` : ''}</span>}
-            {props.hasKit && <button type="button" className="btn small ghost" onClick={() => { setText((t) => (t.startsWith('/jh-kit:start') ? t : `/jh-kit:start ${t}`)); areaRef.current?.focus(); }}>/jh-kit:start</button>}
+            {props.hasKit && <button type="button" className="btn small ghost" onClick={() => { if (!text.startsWith('/jh-kit:start')) setText(`/jh-kit:start ${text}`); areaRef.current?.focus(); }}>/jh-kit:start</button>}
             <div className="spacer" />
             {chatId && running && <button type="button" className="btn c-stop" onClick={() => { api.interrupt(chatId).catch((e) => setErr(e.message)); }}><Stop />중단</button>}
             {(!running || hasText) && <button type="button" className="btn primary c-send" aria-label="보내기" title="보내기" disabled={!hasText || sending || !!rej} onClick={() => void send()}><Arrow /></button>}

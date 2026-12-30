@@ -116,11 +116,14 @@ export interface SessionSummary {
   running: 'chat' | 'terminal' | null;
 }
 // GET /api/projects/:id/sessions/:sid/transcript — 이어하기 때 다시 그릴 기록(읽기 전용)
+// 지난 도구 호출의 끝: 됨 · 오류 결과 · 사용자가 거부 · 결과가 기록에 없음
+export type PastToolState = 'done' | 'failed' | 'denied' | 'stopped';
 export type TranscriptItem =
   | { type: 'user'; text: string; at: string | null }
   | { type: 'assistant-text'; text: string; at: string | null }
   | { type: 'tools'; names: string[]; count: number;                           // 연속된 도구 호출을 한 줄로
-      labels?: string[] }                                                       // 호출마다 toolLabel(이름 + 명령·파일 등). 있으면 화면이 names 대신 그린다
+      labels?: string[];                                                        // 호출마다 toolLabel(이름 + 명령·파일 등). 있으면 화면이 names 대신 그린다
+      states?: PastToolState[] }                                                // labels 와 같은 순서·길이
   | { type: 'answered'; kind: 'question' | 'permission'; summary: string;      // 지난 카드: 접두어 없이 내용만("a.txt", "Bash rm a.txt")
       outcome?: 'answered' | 'denied' };                                        // 화면이 "답함: "·"거부함: " 을 고른다
 
@@ -153,6 +156,7 @@ export interface ChatInfo {
   title: string | null;      // 첫 사용자 글 한 줄(앞 80자). 이어하기로 시작했으면 null — 제목은 지난 세션 목록에서 온다
   startedAt: number;         // ms
   lastAt: number;            // 마지막 이벤트 시각 ms
+  turnAt: number;            // 마지막으로 글을 보낸 시각 ms (시작할 때의 글, 이어하기로 전달된 글 포함)
 }
 
 // GET /api/sessions → { projects: ProjectSessions[] } (설정의 프로젝트 순서)

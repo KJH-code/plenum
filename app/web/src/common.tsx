@@ -59,7 +59,7 @@ export function FolderMissingNotice({ path }: { path: string }) {
   );
 }
 
-// 새 세션 화면·프로젝트 관리의 안내. 없으면 아무것도 안 그린다
+// 새 세션 화면의 안내(설정 › 프로젝트에는 배지만 있다). 없으면 아무것도 안 그린다
 export function ProjectNotices({ p }: { p: Project }) {
   const d = p.detection;
   if (!d.exists) return <FolderMissingNotice path={p.path} />;

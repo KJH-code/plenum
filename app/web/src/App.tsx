@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouse } from 'react';
 import { api, type Project, type Versions } from './api';
 import { AddProject } from './AddProject';
 import { Close } from './icons';
 import { sidOf, useLive } from './live';
 import { ProjectPage } from './Project';
 import { DocDialog, type ProjectHost } from './ProjectMenu';
-import { href, replaceRoute, useRoute } from './route';
+import { href, parse, replaceRoute, useRoute } from './route';
 import type { Picked } from './sessionList';
 import { SessionSide } from './SessionSide';
 import { SettingsPage } from './Settings';
@@ -59,25 +59,45 @@ export function App() {
   const [listOpen, setListOpen] = useState(false);
   const side = useRef<HTMLElement>(null);
   const body = useRef<HTMLDivElement>(null);
-  const openedBy = useRef<HTMLElement | null>(null);
-  const closeList = useCallback((focus = true) => {
-    setListOpen(false);
-    if (focus) requestAnimationFrame(() => { if (openedBy.current?.isConnected) openedBy.current.focus(); });
+  const listBtn = useRef<HTMLButtonElement | null>(null);
+  // 닫힌 뒤 초점이 갈 곳. 본문의 inert 가 풀린 뒤에 옮긴다(아래 effect)
+  const focusTo = useRef<'button' | 'composer' | null>(null);
+  // 닫으면서 화면이 바뀌면 "목록" 버튼이 새로 그려져 초점이 사라진다 → 새 버튼에 다시 준다. 다른 곳을 만지면 그만둔다
+  const keepBtn = useRef(false);
+  const closeList = useCallback((to: 'button' | 'composer' | null = 'button') => { focusTo.current = to; setListOpen(false); }, []);
+  const setListBtn = useCallback((el: HTMLButtonElement | null) => {
+    listBtn.current = el;
+    if (el && keepBtn.current && document.activeElement === document.body) el.focus();
   }, []);
   useEffect(() => { setListOpen(false); }, [route]);
   useEffect(() => {
     if (body.current) body.current.inert = listOpen;
-    if (!listOpen) return;
+    if (!listOpen) {
+      const to = focusTo.current;
+      focusTo.current = null;
+      const composer = to === 'composer' ? document.getElementById('composer') : null;
+      if (composer) composer.focus();
+      else if (to) { keepBtn.current = to === 'button'; listBtn.current?.focus(); }
+      return;
+    }
+    keepBtn.current = false;
     side.current?.querySelector<HTMLElement>('a, button')?.focus();
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') closeList(); };
     const mq = window.matchMedia(NARROW);
-    const wide = () => { if (!mq.matches) closeList(false); };
+    const wide = () => { if (!mq.matches) closeList(null); };
     window.addEventListener('keydown', onKey);
     mq.addEventListener('change', wide);
     return () => { window.removeEventListener('keydown', onKey); mq.removeEventListener('change', wide); };
   }, [listOpen, closeList]);
+  // 목록 안의 링크를 누르면 지금 주소와 같아도 닫는다(주소가 그대로면 route 가 안 바뀐다)
+  const onSideClick = (e: ReactMouse) => {
+    const a = (e.target as Element).closest?.('a[href^="#"]');
+    if (!listOpen || !a || e.defaultPrevented || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    const to = parse(a.getAttribute('href')!);
+    closeList(to.page === 'home' || (to.page === 'project' && to.view === 'new') ? 'composer' : 'button');
+  };
   const menu = (
-    <button type="button" className="btn ghost list-btn" aria-expanded={listOpen} aria-controls="side" onClick={(e) => { openedBy.current = e.currentTarget; setListOpen(true); }}>목록</button>
+    <button ref={setListBtn} type="button" className="btn ghost list-btn" aria-expanded={listOpen} aria-controls="side" onClick={() => setListOpen(true)}>목록</button>
   );
 
   const pidRef = useRef(pid);
@@ -123,8 +143,8 @@ export function App() {
   }
 
   return (
-    <div className="shell">
-      <nav id="side" ref={side} className={`side${listOpen ? ' open' : ''}`} aria-label="세션">
+    <div className="shell" onPointerDownCapture={() => { keepBtn.current = false; }} onFocusCapture={(e) => { if ((e.target as Element) !== listBtn.current) keepBtn.current = false; }}>
+      <nav id="side" ref={side} className={`side${listOpen ? ' open' : ''}`} aria-label="세션" onClick={onSideClick}>
         <SessionSide live={live} picked={picked} pickedProject={pid} newHref={current ? href.newSession(current.id) : href.home}
           onNew={route.page === 'project' && route.view === 'new'} inSettings={route.page === 'settings'} versions={versions} host={host} />
       </nav>

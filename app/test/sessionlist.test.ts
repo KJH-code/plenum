@@ -2,13 +2,14 @@
 import { describe, expect, it } from 'vitest';
 import type { ActiveSession, ChatInfo, SessionSummary, WorkerRun } from '../server/chatTypes.ts';
 import { serial } from '../web/src/live.ts';
-import { buildRows, dayText, visibleRows } from '../web/src/sessionList.ts';
+import { newerLimits } from '../web/src/Limits.tsx';
+import { buildRows, dayText, visibleRows, withoutState } from '../web/src/sessionList.ts';
 
 const at = (y: number, m: number, d: number, h = 12, min = 0) => new Date(y, m - 1, d, h, min).getTime();
 const NOW = at(2026, 12, 30, 15, 0); // 수요일
 const iso = (t: number) => new Date(t).toISOString();
 const sess = (id: string, last: number | null, o: Partial<SessionSummary> = {}): SessionSummary => ({ id, title: `제목 ${id}`, titleSource: 'first', startedAt: last === null ? null : iso(last - 1000), lastAt: last === null ? null : iso(last), messages: 2, mode: null, running: null, ...o });
-const chat = (chatId: string, o: Partial<ChatInfo> = {}): ChatInfo => ({ chatId, projectId: 'p', sessionId: null, state: 'idle', mode: null, model: null, effort: null, version: null, lastSeq: 1, title: `글 ${chatId}`, startedAt: NOW - 60000, lastAt: NOW, ...o });
+const chat = (chatId: string, o: Partial<ChatInfo> = {}): ChatInfo => ({ chatId, projectId: 'p', sessionId: null, state: 'idle', mode: null, model: null, effort: null, version: null, lastSeq: 1, title: `글 ${chatId}`, startedAt: NOW - 60000, lastAt: NOW, turnAt: NOW - 60000, ...o });
 const worker = (state: WorkerRun['state']): WorkerRun => ({ id: `w-${state}`, worker: 'jh-kit:w', model: null, description: null, background: false, state, startedAt: NOW, endedAt: null });
 const act = (o: Partial<ActiveSession>): ActiveSession => ({ sessionId: 's', source: 'chat', chatId: null, title: null, mode: null, state: 'running', workers: [], since: NOW - 5000, ...o });
 
@@ -40,7 +41,7 @@ describe('줄 만들기', () => {
     expect(rows[0]).toMatchObject({ chatId: 'c1', title: '제목 abc' });
   });
   it('기록 파일이 없는 새 채팅은 첫 글로 보인다. 제목이 없으면 "새 세션", 끝난 채팅은 뺀다', () => {
-    const rows = buildRows([], [chat('c1'), chat('c2', { title: null, startedAt: NOW - 90000 }), chat('c3', { state: 'ended' })], [], NOW);
+    const rows = buildRows([], [chat('c1'), chat('c2', { title: null, lastAt: NOW - 90000, turnAt: NOW - 90000 }), chat('c3', { state: 'ended' })], [], NOW);
     expect(rows.map((r) => [r.title, r.chatId])).toEqual([['글 c1', 'c1'], ['새 세션', 'c2']]);
   });
   it('기록이 두 번 와도 한 줄', () => expect(buildRows([sess('a', NOW), sess('a', NOW)], [], [], NOW)).toHaveLength(1));
@@ -68,9 +69,28 @@ describe('줄 만들기', () => {
   it('최근 순. 돌고 있는 채팅은 마지막 이벤트 시각이 바뀌어도 자리를 지킨다', () => {
     const order = (l1: number, l2: number) => buildRows(
       [sess('old', NOW - 9e6), sess('a', l1), sess('b', l2)],
-      [chat('c1', { sessionId: 'a', state: 'running', startedAt: NOW - 3000, lastAt: l1 }), chat('c2', { sessionId: 'b', state: 'running', startedAt: NOW - 2000, lastAt: l2 })], [], NOW).map((r) => r.sid);
+      [chat('c1', { sessionId: 'a', state: 'running', turnAt: NOW - 3000, lastAt: l1 }), chat('c2', { sessionId: 'b', state: 'running', turnAt: NOW - 2000, lastAt: l2 })], [], NOW).map((r) => r.sid);
     expect(order(NOW, NOW - 500)).toEqual(['b', 'a', 'old']);
     expect(order(NOW - 500, NOW)).toEqual(['b', 'a', 'old']);
+  });
+
+  it('먼저 시작했어도 방금 쓴 채팅이 맨 위: 도는 동안은 보낸 시각, 끝나면 마지막 시각', () => {
+    const later = Array.from({ length: 5 }, (_, i) => chat(`n${i}`, { startedAt: NOW - 50000 + i, turnAt: NOW - 50000 + i, lastAt: NOW - 40000 + i }));
+    const top = (o: Partial<ChatInfo>) => buildRows([], [...later, chat('old', { startedAt: NOW - 9e6, turnAt: NOW - 3000, lastAt: NOW - 1000, ...o })], [], NOW)[0].chatId;
+    expect(top({ state: 'running' })).toBe('old');
+    expect(top({ state: 'idle' })).toBe('old');
+    // 도는 채팅은 오래전에 보냈으면 마지막 이벤트가 방금이어도 올라오지 않는다
+    expect(top({ state: 'running', turnAt: NOW - 9e6, lastAt: NOW })).toBe('n4');
+    // 작동 중(2초)이 먼저 끝났다고 알려 와도, 채팅 목록(10초)의 옛 시각 때문에 밀리지 않는다
+    expect(buildRows([sess('s', NOW - 8e6)], [...later, chat('old', { sessionId: 's', state: 'running', turnAt: NOW - 100, lastAt: NOW - 9e6 })], [act({ chatId: 'old', state: 'idle' })], NOW)[0].chatId).toBe('old');
+  });
+  it('상태를 모를 때: 상태 글자와 워커만 지우고 줄·순서·보이는 줄은 그대로', () => {
+    const rows = buildRows([sess('t', NOW - 5, { running: 'terminal' }), sess('d', at(2026, 12, 29))], [chat('r', { state: 'running' }), chat('w', { state: 'waiting' })], [act({ chatId: 'r', workers: [worker('running')] })], NOW);
+    const off = withoutState(rows);
+    expect(off.map((r) => r.key)).toEqual(rows.map((r) => r.key));
+    expect(off.filter((r) => r.key !== 'd').map((r) => [r.status, r.workers, r.active])).toEqual([1, 2, 3].map(() => [{ kind: 'idle', text: '' }, [], true]));
+    expect(off.find((r) => r.key === 'd')!.status.text).toBe('어제');
+    expect(withoutState([])).toEqual([]);
   });
 
   it('워커 줄: 도는 워커가 있을 때만. 기록 없는 터미널 세션도 워커가 돌면 보인다', () => {
@@ -105,4 +125,15 @@ it('serial: 겹쳐 부르지 않고, 도는 동안 부르면 끝난 뒤 한 번 
   expect([runs, max]).toEqual([2, 1]);
   await go();
   expect(runs).toBe(3);
+});
+
+it('한도: 더 늦게 받은 값만 남긴다(재생된 옛 이벤트·같은 시각·빈 값은 버린다)', () => {
+  const l = (receivedAt: number) => ({ receivedAt, rejected: null });
+  const [a, b] = [l(1), l(2)];
+  expect(newerLimits(null, a)).toBe(a);
+  expect(newerLimits(a, b)).toBe(b);
+  expect(newerLimits(b, a)).toBe(b);
+  expect(newerLimits(b, l(2))).toBe(b);
+  expect(newerLimits(b, null)).toBe(b);
+  expect(newerLimits(null, null)).toBeNull();
 });
