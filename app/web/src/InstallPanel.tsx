@@ -31,7 +31,7 @@ export function InstallPanel({ plugin, onFinished }: { plugin: string | null; on
     setError(null);
     try { follow(await api.startInstall()); } catch (e: any) { setError(e.message); }
   };
-  const name = plugin ?? '[플러그인 이름 모름]';
+  const name = plugin ?? '(플러그인 이름 모름)';
   return (
     <div className="install" data-testid="install-panel">
       <div className="row-wrap">
@@ -47,11 +47,11 @@ export function InstallPanel({ plugin, onFinished }: { plugin: string | null; on
           {state.steps.map((s) => (
             <div key={s.command} className="install-step">
               <div><b>{s.label}</b> <span className="mono">{s.command}</span> · <span className={s.code === 0 && !s.timedOut && !s.error ? 'ok' : 'bad'}>
-                {s.timedOut ? '시간 초과' : s.error ? s.error : `종료 코드 ${s.code ?? '[없음]'}`}
+                {s.timedOut ? '시간 초과' : s.error ? s.error : `종료 코드 ${s.code ?? '없음'}`}
               </span></div>
               <details>
                 <summary>출력</summary>
-                <pre className="doc">{s.output || '[출력 없음]'}</pre>
+                <pre className="doc">{s.output || '출력 없음'}</pre>
               </details>
             </div>
           ))}
