@@ -123,8 +123,9 @@ function readTier(file: string, id: string, hasBase: boolean): Tier {
   };
 }
 
+// <id>.options.json 은 AI 설정이 아니라 승인 선택지 표다(provider/acp.ts OptionTable)
 function idsIn(dir: string): string[] {
-  try { return fs.readdirSync(dir).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5)).sort(); } catch { return []; }
+  try { return fs.readdirSync(dir).filter((f) => f.endsWith('.json') && !f.endsWith('.options.json')).map((f) => f.slice(0, -5)).sort(); } catch { return []; }
 }
 
 function finish(value: Obj, warnings: string[]): ProviderConfig {
