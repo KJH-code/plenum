@@ -234,3 +234,36 @@ it('추천 선택지는 표시가 있고 라벨은 그대로', () => {
   expect(html.match(/data-rec/g)).toHaveLength(1);
   expect(html).toMatch(/data-rec=""[^>]*><span class="c-pick-label">가 \(추천\)</);
 });
+
+// ── Codex(ACP) 카드 ──
+it('Codex 명령: 작업 폴더가 카드와 같으면 한 번만, 다르면 그 밖의 입력에. commandArgs 는 접어서 보인다', () => {
+  const same = textOf(render('execute', { command: 'npm test', cwd: '/p' }, { cwd: '/p' }));
+  expect(same).toContain('명령 · 작업 폴더 /p');
+  expect(same).not.toContain('그 밖의 입력');
+  expect(textOf(render('execute', { command: 'npm test', cwd: '/q' }, { cwd: '/p' }))).toContain('cwd: /q');
+  const args = textOf(render('execute', { command: 'git x', commandArgs: ['git', 'x'], extra: 1 }));
+  expect(args).toContain('그 밖의 입력: commandArgs');
+  expect(args).toContain('extra: 1');
+});
+it('Codex 파일 고치기: 모든 파일의 변경이 보인다. 모양이 다르면 통째로 그 밖의 입력에', () => {
+  const diff = { path: '/p/a.txt', old: '하나', new: '두울' };
+  const t = textOf(render('edit', { paths: ['/p/a.txt', '/p/b.txt'], otherChanges: [{ path: '/p/b.txt', old: '', new: '둘째 내용' }] }, { diff }));
+  for (const x of ['파일 2개를 고칠까?', '/p/a.txt', '/p/b.txt', '하나', '두울', '둘째 내용']) expect(t).toContain(x);
+  expect(t).not.toContain('otherChanges');
+  const odd = textOf(render('edit', { file_path: '/p/a.txt', otherChanges: [{ path: '/p/b.txt', old: '', new: '숨은 내용', mode: 'x' }] }, { diff }));
+  expect(odd).toContain('otherChanges');
+  expect(odd).toContain('숨은 내용');
+  expect(textOf(render('edit', {}))).toContain('파일을 고칠까?');
+});
+it('Codex 이유(여러 줄)·거부 알림. 이유가 글자가 아니면 그 밖의 입력에', () => {
+  expect(textOf(render('execute', { command: 'ls', reason: '첫 줄\n둘째 줄' }))).toContain('이유: 첫 줄\n둘째 줄');
+  expect(textOf(render('execute', { command: 'ls', reason: { a: 1 } }))).toContain('reason');
+  const card: Perm = { kind: 'permission', requestId: 'r', toolName: 'execute', input: { command: 'ls' }, sessionRules: [] };
+  const html = renderToStaticMarkup(createElement(PermissionCard, { card, resolved: null, cwd: '/p', onReply: async () => {}, ai: 'Codex', denyNote: '거부하면 이번 작업도 멈춘다' }));
+  expect(html).toContain('거부하면 이번 작업도 멈춘다');
+  const scope = { ...card, sessionAllow: true };
+  expect([sessionScope(scope, 'Codex').button, sessionScope({ ...scope, remembers: true }, 'Codex').button, sessionScope(scope).button]).toEqual(['이 세션 동안 허용', '이 세션 동안 같은 명령 허용', '이 세션 동안 같은 명령 허용']);
+  expect(render('Bash', { command: 'ls' })).not.toContain('이번 작업도 멈춘다');
+  expect(resolvedText({ outcome: 'deny', detail: '싫다' } as any, card, 'Codex')).toBe('거부함 · "싫다"를 다음 글과 함께 Codex에게 전달');
+  expect(resolvedText({ outcome: 'deny', detail: '싫다' } as any, card)).toBe('거부함 · "싫다"를 Claude에게 전달');
+});

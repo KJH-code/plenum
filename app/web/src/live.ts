@@ -1,11 +1,14 @@
 // 왼쪽 목록이 쓰는 데이터: 프로젝트, 모든 세션(10초마다·채팅이 바뀔 때·창으로 돌아올 때), 작동 중(2초마다), 한도
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, ServerDownError, type ActiveSession, type Limits, type Project, type ProjectActivity, type ProjectSessions } from './api';
+import { api, ServerDownError, type ActiveSession, type Limits, type Project, type ProjectActivity, type ProjectSessions, type ProviderLimits } from './api';
+import { useAis, type AiLimits, type Ais } from './ais';
 import { drafts } from './drafts';
 import { newerLimits } from './Limits';
 
 export const ACTIVITY_MS = 2000;
 export const SESSIONS_MS = 10000;
+export const AGAIN_MS = 1000;  // 서버가 아직 받고 있는 AI 의 세션 목록(loading)은 잠깐 뒤 다시 부른다
+export const AGAIN_MAX = 10;   // 그래도 안 오면 보통 간격으로 돌아간다
 export const DOWN_AFTER = 2;   // 이만큼 잇달아 연결에 실패하면 서버가 꺼진 것으로 본다
 
 // 앞 요청이 끝난 뒤에만 다음을 보낸다. 도는 동안 또 부르면 끝난 뒤 한 번 더
@@ -52,8 +55,12 @@ export interface Live {
   listError: string | null;                    // 서버는 살아 있는데 목록을 못 읽었다
   sessionsOf(id: string): ProjectSessions | null;
   activityOf(id: string): ActiveSession[];
+  loading: boolean;                            // 어느 AI 의 세션 목록을 아직 받는 중이다
   limits: Limits | null;
   setLimits(l: Limits): void;
+  aiLimits: AiLimits;                          // Claude 가 아닌 AI 의 한도
+  setAiLimits(id: string, l: ProviderLimits): void;
+  ais: Ais;
   refresh(): void;                             // 세션·작동 중
   refreshProjects(): void;
   dropProject(id: string): void;               // 목록에서 뺀 프로젝트를 다시 읽기 전에 바로 지운다
@@ -66,6 +73,10 @@ export function useLive(): Live {
   const [activity, setActivity] = useState<ProjectActivity[] | null>(null);
   const [limits, putLimits] = useState<Limits | null>(null);
   const setLimits = useCallback((l: Limits | null) => putLimits((cur) => newerLimits(cur, l)), []);
+  const [aiLimits, putAiLimits] = useState<AiLimits>({});
+  const setAiLimits = useCallback((id: string, l: ProviderLimits) => putAiLimits((cur) => (newerLimits(cur[id] ?? null, l) === cur[id] ? cur : { ...cur, [id]: l })), []);
+  const [loading, setLoading] = useState(false);
+  const again = useRef<{ n: number; timer?: ReturnType<typeof setTimeout> }>({ n: 0 });
   const [down, setDown] = useState(false);
   const [unsure, setUnsure] = useState(false);
   const [errors, setErrors] = useState<{ sessions: string | null; activity: string | null }>({ sessions: null, activity: null });
@@ -81,9 +92,18 @@ export function useLive(): Live {
     const projectsNow = serial(async () => {
       try { const ps = await api.projects(); projectIds.current = ps.map((p) => p.id).join(); setProjects(ps); setError(null); } catch (e: any) { setError(e.message); }
     });
+    const limitsNow = serial(async () => {
+      try { const r = await api.limits(); setLimits(r.limits); for (const [id, l] of Object.entries(r.providers ?? {})) setAiLimits(id, l); } catch { /* 다음에 */ }
+    });
     const sessions = serial(async () => {
       try {
-        const { projects: g } = await api.allSessions();
+        const { projects: g, loading: waiting } = await api.allSessions();
+        const more = !!waiting?.length;
+        setLoading(more);
+        clearTimeout(again.current.timer);
+        if (!more) again.current.n = 0;
+        else if (again.current.n < AGAIN_MAX && !document.hidden) { again.current.n++; again.current.timer = setTimeout(() => { void sessions(); }, AGAIN_MS); }
+        void limitsNow();   // 한도는 채팅 밖에서도 바뀐다(서버가 세션 목록과 함께 새로 받는다)
         alive(); setUnsure(false); note('sessions', null);
         rememberSids(g);
         if (projectIds.current !== null && projectIds.current !== g.map((p) => p.projectId).join()) void projectsNow(); // 다른 창에서 프로젝트를 더하거나 뺐다
@@ -110,12 +130,12 @@ export function useLive(): Live {
         alive(); note('activity', `도는 세션을 못 읽었다: ${e.message}`); last.current.activity = ''; setActivity(null);
       }
     });
-    return { projects: projectsNow, sessions, active };
-  }, []);
+    return { projects: projectsNow, sessions, active, limits: limitsNow };
+  }, [setLimits, setAiLimits]);
 
   useEffect(() => {
     void load.projects();
-    api.limits().then((r) => setLimits(r.limits)).catch(() => {});
+    void load.limits();
     let stopped = false;
     let timers: ReturnType<typeof setTimeout>[] = [];
     const loop = (run: () => Promise<void>, every: number, slot: number) => {
@@ -135,16 +155,17 @@ export function useLive(): Live {
     startAll();
     document.addEventListener('visibilitychange', back);
     window.addEventListener('focus', back);
-    return () => { stopped = true; stop(); document.removeEventListener('visibilitychange', back); window.removeEventListener('focus', back); };
-  }, [load, setLimits]);
+    return () => { stopped = true; stop(); clearTimeout(again.current.timer); document.removeEventListener('visibilitychange', back); window.removeEventListener('focus', back); };
+  }, [load]);
 
   const refresh = useCallback(() => { void load.sessions(); void load.active(); }, [load]);
   const refreshProjects = useCallback(() => { void load.projects(); refresh(); }, [load, refresh]);
+  const ais = useAis(() => { again.current.n = 0; void load.sessions(); });   // 방금 로그인했으면 그 AI 의 지난 세션도 생긴다
   const dropProject = useCallback((id: string) => { setProjects((ps) => ps?.filter((p) => p.id !== id) ?? null); }, []);
   return {
     projects, error, ready: groups !== null, down, unsure, listError: down ? null : errors.sessions ?? errors.activity,
     sessionsOf: (id) => groups?.find((g) => g.projectId === id) ?? null,
     activityOf: (id) => activity?.find((g) => g.projectId === id)?.sessions ?? [],
-    limits, setLimits, refresh, refreshProjects, dropProject,
+    loading, limits, setLimits, aiLimits, setAiLimits, ais, refresh, refreshProjects, dropProject,
   };
 }

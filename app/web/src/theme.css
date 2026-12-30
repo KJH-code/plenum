@@ -86,7 +86,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .badge.ok { color: var(--fg-ok); }
 .badge.warn { background: var(--bg-warn); color: var(--fg-warn); }
 .badge.bad { color: var(--fg-bad); }
-/* 모델 이름은 전부 Claude 라 색을 나누지 않는다 (색은 --ai-* 로 AI 를 나눌 때만) */
+/* 워커 모델 칩은 색을 나누지 않는다 (색은 --ai-* 로 AI 를 나눌 때만) */
 .chip { display: inline-block; flex: 0 0 auto; font-size: var(--fs-xs); font-weight: 500; padding: 1px 10px; border-radius: 999px; background: var(--bg-raised); color: var(--fg-text); }
 
 /* 버튼: 보통 = 면, .primary = 밝은 면, .ghost = 투명. 테두리는 자리만 잡아 둔다(고대비 모드에서 보인다) */

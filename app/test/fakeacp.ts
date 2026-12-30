@@ -18,7 +18,7 @@
 //   FAKE_ACP_STUCK=<메서드>(그 요청에 답하지 않음), FAKE_ACP_EXIT=<메서드>(그 요청을 받으면 종료 1), FAKE_ACP_SPLIT=1(출력을 1바이트씩 나눠 씀),
 //   FAKE_ACP_QUOTA=<JSON>(quota/status 의 pools. 턴이 시작될 때 quota/status_update 로도 보낸다),
 //   FAKE_ACP_LINGER=<ms>(stdin 이 닫힌 뒤 이만큼 있다가 끝난다. 진짜는 약 2초),
-//   FAKE_ACP_REJECT_CONFIG=1(session/set_config_option 거절)
+//   FAKE_ACP_REJECT_CONFIG=1(session/set_config_option 거절), FAKE_ACP_STEPS=<JSON>(글에 @[...] 가 없을 때 할 일. 화면을 찍을 때 글을 깨끗하게)
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -79,7 +79,7 @@ async function runTurn(s, text) {
   };
   s.log.push({ sessionUpdate: 'user_message_chunk', messageId: 'u-' + process.pid + '-' + (++callN), content: { type: 'text', text } });
   const at = text.indexOf('@[');
-  const steps = at < 0 ? [{ say: '끝났다' }] : JSON.parse(text.slice(at + 1));
+  const steps = at < 0 ? (env.FAKE_ACP_STEPS ? JSON.parse(env.FAKE_ACP_STEPS) : [{ say: '끝났다' }]) : JSON.parse(text.slice(at + 1));
   const allowed = async (toolCall, options, withdraw) => {
     const r = await Promise.race([request('session/request_permission', { sessionId: s.sessionId, toolCall, options }, withdraw), cancelled]);
     const o = r === 'cancelled' || r.error ? null : r.result.outcome;

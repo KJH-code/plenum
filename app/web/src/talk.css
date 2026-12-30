@@ -63,7 +63,7 @@
 /* 이름: 값 줄, 규칙 줄. 값이 여러 줄이면 둘째 줄부터 들여 쓴다(다른 칸처럼 보이지 않게) */
 .c-field { padding-left: 2ch; text-indent: -2ch; }
 .c-sec { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.c-desc { font-size: var(--fs-s); color: var(--fg-muted); overflow-wrap: anywhere; }
+.c-desc { font-size: var(--fs-s); color: var(--fg-muted); white-space: pre-line; overflow-wrap: anywhere; }
 .c-meta { font-size: var(--fs-xs); color: var(--fg-faint); overflow-wrap: anywhere; }
 .c-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .c-acts .btn { min-height: 40px; }

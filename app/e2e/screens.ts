@@ -73,7 +73,7 @@ await page.getByTestId('remote-line').filter({ hasNotText: '확인 중' }).waitF
 await shot('3-settings-workers.png', true);
 
 await page.goto(`${base}/#/project/${encodeURIComponent(kitP.id)}`);
-await page.getByRole('heading', { name: '무엇을 할까?' }).waitFor();
+await page.getByRole('heading', { name: '누구한테 맡길까?' }).waitFor();
 await shot('4-new.png');
 
 await page.goto(`${base}/#/settings/projects`);
