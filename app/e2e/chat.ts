@@ -6,11 +6,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type http from 'node:http';
-import { chromium, type Page } from 'playwright';
+import { chromium, type Locator } from 'playwright';
 import { createHandler, listen } from '../server/app.ts';
 import type { Command } from '../server/open.ts';
 import { makeFakeStreamClaude } from '../test/fakeclaudeStream.ts';
-import { cardScript, copyHistory, DENY_ENTER_ID, denyEnterScript, KIT_WORKER, kitWorkerScript, limitScript, REC, replyScript, twoTurnScript } from './chatfix.ts';
+import { cardScript, copyHistory, longScript, DENY_ENTER_ID, denyEnterScript, KIT_WORKER, kitWorkerScript, limitScript, REC, replyScript, twoTurnScript } from './chatfix.ts';
 
 const SERVER_DOWN = 'Plenum 서버가 꺼져 있음 — 터미널에서 다시 켜기';
 const root = fs.mkdtempSync(path.join(os.tmpdir(), '홍길동 채팅-'));
@@ -23,6 +23,7 @@ const env = fake.env({ script: REC('01-cards.jsonl'), extra: { CLAUDE_CONFIG_DIR
 const launched: Command[] = [];
 const PAST = '279fe3c2-3715-4f89-ac82-284e5c2f6842';
 copyHistory(claudeHome, projDir, '-tmp-plenum-rec-----AbCdEf', PAST);
+copyHistory(claudeHome, projDir, '-tmp-plenum-rec-----AbCdEf', '4b6b568b-6d83-4d93-ba05-7c608b2d16f6');
 // 질문 a.txt 답 + rm a.txt 거부가 있는 진짜 기록(b5b49096). 01 녹화 채팅과 세션 ID 가 같아 다른 ID 로 복사한다
 const S01 = 'e01e01e0-5604-499f-a80b-49f35d8d09bb';
 copyHistory(claudeHome, projDir, '-tmp-plenum-rec-----AbCdEg', 'b5b49096-5604-499f-a80b-49f35d8d09bb', S01);
@@ -50,6 +51,26 @@ async function noHScroll(where: string) {
   const r = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, iw: window.innerWidth }));
   assert.ok(r.sw <= r.iw, `${where}: 가로 스크롤 생김 (scrollWidth ${r.sw} > ${r.iw})`);
 }
+const newSession = async () => { await page.getByRole('link', { name: '새 세션', exact: true }).click(); await page.getByRole('heading', { name: '무엇을 할까?' }).waitFor(T); };
+// 지난 세션 줄을 누르면 바로 열린다(버튼을 한 번 더 누르지 않는다)
+const expand = async () => { const more = page.getByRole('button', { name: /^더 보기/ }); while (await more.count()) await more.first().click(); };
+const openRow = async (r: Locator) => { await expand(); await r.click(); await page.locator('[data-testid=session-row][aria-current=page]').and(r).waitFor(T); await page.getByTestId('past-transcript').waitFor(T); assert.equal(await page.getByRole('button', { name: '이어하기' }).count(), 0); };
+const liveBubbles = () => page.locator('.chat-inner > .bubble').allInnerTexts(); // 지난 기록(.past) 안의 글은 빼고
+const hash = () => page.evaluate(() => window.location.hash);
+const PLACEHOLDER = /\[[^\]]*(n%|이후 단계|브랜치|파일 트리)/;
+async function noPlaceholder(where: string) {
+  const t = await page.locator('body').innerText();
+  assert.ok(!PLACEHOLDER.test(t), `${where}: 자리표시가 보인다: ${PLACEHOLDER.exec(t)?.[0]}`);
+}
+const waitChat = async (pid: string, chatId: string, state: string) => {
+  for (let i = 0; i < 200; i++) {
+    const cs = await (await fetch(`${base}/api/projects/${pid}/chats`)).json();
+    if (cs.some((c: any) => c.chatId === chatId && c.state === state)) return;
+    await new Promise((res) => setTimeout(res, 50));
+  }
+  throw new Error(`채팅이 ${state} 가 안 됐다`);
+};
+const startChat = async (pid: string, body: unknown) => (await (await fetch(`${base}/api/projects/${pid}/chats`, { method: 'POST', headers: H, body: JSON.stringify(body) })).json()).chat;
 const status = () => page.getByTestId('chat-status');
 const responses = () => fake.stdin().filter((x) => x.type === 'control_response').map((x) => x.response);
 function closeServer(s: http.Server) { return new Promise<void>((r) => { s.closeAllConnections(); s.close(() => r()); }); }
@@ -57,13 +78,17 @@ function closeServer(s: http.Server) { return new Promise<void>((r) => { s.close
 try {
   // ── 노력도 드롭다운: --effort 가 있으면 보인다 ──
   await page.goto(projUrl);
-  await page.getByRole('button', { name: '새 세션' }).waitFor(T);
+  await page.getByRole('link', { name: '새 세션', exact: true }).waitFor(T);
   await page.getByLabel('노력도', { exact: true }).waitFor(T);
   await page.locator('.new-opts[data-caps=effort]').waitFor(T);
   assert.equal(await page.getByLabel('모델', { exact: true }).inputValue(), '');
   assert.equal(await page.getByLabel('모델', { exact: true }).locator('option').first().innerText(), '기본값');
   assert.equal(await page.getByLabel('노력도', { exact: true }).locator('option').first().innerText(), '기본값');
   pass('(c) 노력도 드롭다운 보임(--effort 있음), 모델·노력도 기본 글자 "기본값"');
+
+  await noPlaceholder('새 세션');
+  assert.equal(await hash(), `#/project/${encodeURIComponent(proj.id)}/new`, '돌고 있는 채팅이 없는데 새 세션 주소가 아니다');
+  await page.getByText('git이 아니라서 절약~극한 모드는 끝까지 못 간다').waitFor(T);
 
   // ── (1) 01 녹화: 질문 → 허용 → 이 세션 동안 허용 → 거부+이유 ──
   await sendText('시작');
@@ -72,11 +97,17 @@ try {
   await status().filter({ hasText: '답을 기다림' }).waitFor(T);
   await noHScroll('질문 카드');
 
+  // 새 채팅이 시작되면 주소만 그 채팅으로 바뀐다 (쓴 글은 그대로)
+  assert.match(await hash(), /^#\/project\/[^/]+\/chat\/[^/]+$/, '채팅이 시작됐는데 주소가 그 채팅이 아니다');
+  const chatHash = await hash();
+
   // (7) 응답 중 새로고침 → 대기 카드가 다시 보인다
   await page.reload();
   await page.getByTestId('question-card').last().getByRole('button', { name: /^a\.txt/ }).waitFor(T);
   assert.equal(await page.getByTestId('question-card').last().getByTestId('card-result').count(), 0, '새로고침 뒤 카드가 답한 것으로 보인다');
   await status().filter({ hasText: '답을 기다림' }).waitFor(T);
+  assert.equal(await hash(), chatHash, '새로고침 뒤 다른 세션이 나왔다');
+  assert.deepEqual(await page.locator('.bubble').allInnerTexts(), ['시작']);
   pass('(7) 응답 중 새로고침 → 대기 질문 카드 복원·상태 "답을 기다림"');
 
   await page.getByTestId('question-card').last().getByRole('button', { name: /^a\.txt/ }).click();
@@ -116,11 +147,12 @@ try {
   assert.ok(await last.locator('strong').count() > 0 && await last.locator('code').count() > 0, '마크다운이 그려지지 않았다');
   assert.match(await page.getByTestId('limit-5시간').innerText(), /\d+%/);
   await noHScroll('끝남');
+  await noPlaceholder('대화');
   pass('(1) 01 녹화: 질문 a.txt → 허용 → 이 세션 동안 `touch c.txt` 허용 → 거부+이유(타이핑·클릭) → 끝 메시지, stdin 응답 4개 모양 맞음, 도구 접힘, 한도 표시');
 
   // ── (2) 03 녹화: 모드 질문 → 모드 없음 → 헤더 ──
   env.FAKE_STREAM_SCRIPT = REC('03-mode.jsonl');
-  await page.getByRole('button', { name: '새 세션' }).click();
+  await newSession();
   await sendText('README.md 첫 줄을 "# fake project" 로 바꿔줘');
   const mq = page.getByTestId('question-card').last();
   await mq.locator('.tag', { hasText: '모드' }).waitFor(T);
@@ -136,7 +168,7 @@ try {
 
   // ── (3) 04 녹화: 워커 표 2줄 → 끝남 ──
   env.FAKE_STREAM_SCRIPT = REC('04-agents.jsonl');
-  await page.getByRole('button', { name: '새 세션' }).click();
+  await newSession();
   await sendText('워커 두 개');
   const runs = page.getByTestId('worker-run');
   await page.waitForFunction(() => document.querySelectorAll('[data-testid=worker-run]').length === 2, null, T);
@@ -152,7 +184,7 @@ try {
   const gScript = path.join(root, 'kit-worker.jsonl');
   kitWorkerScript(gScript, 'eeeeeeee-1111-4222-8333-444444444444', 9000);
   env.FAKE_STREAM_SCRIPT = gScript;
-  await page.getByRole('button', { name: '새 세션' }).click();
+  await newSession();
   await sendText('kit 워커');
   const kitRun = page.getByTestId('worker-run').filter({ hasText: 'w-implement-lite' });
   await kitRun.locator('[data-testid=model-chip]', { hasText: 'haiku' }).waitFor(T);
@@ -163,7 +195,7 @@ try {
   assert.equal(await actRow.getByTestId('model-chip').innerText(), 'haiku', '작동 중 줄과 워커 표 칩이 다르다');
   assert.equal(await kitRun.getAttribute('data-state'), 'running', '작동 중 줄을 보기 전에 워커가 끝났다(대본 지연이 짧다)');
   // 왼쪽 경과 시간: 1초 시계로 오른다(0:00 에 멈추지 않고, 2초 폴링 박자로 건너뛰지도 않음)
-  const secs = async () => { const m = /실행 중 · (\d+):(\d\d)/.exec(await actRow.locator('.astate').innerText()); return m ? Number(m[1]) * 60 + Number(m[2]) : -1; };
+  const secs = async () => { const m = /실행 중 · (\d+):(\d\d)/.exec((await actRow.locator('.astate').innerText()).replace(/\s+/g, ' ')); return m ? Number(m[1]) * 60 + Number(m[2]) : -1; };
   const seen = [await secs()];
   for (let t = Date.now(); Date.now() - t < 5000 && !(seen[seen.length - 1] >= seen[0] + 2 && seen.some((v, i) => i > 0 && v - seen[i - 1] === 1));) {
     await page.waitForTimeout(100);
@@ -185,7 +217,7 @@ try {
   const hScript = path.join(root, 'deny-enter.jsonl');
   denyEnterScript(hScript, '99999999-1111-4222-8333-444444444444');
   env.FAKE_STREAM_SCRIPT = hScript;
-  await page.getByRole('button', { name: '새 세션' }).click();
+  await newSession();
   await sendText('메모 지워');
   const ps = page.getByTestId('permission-card').filter({ hasText: 'Remove-Item 메모.txt' });
   await ps.waitFor(T);
@@ -204,22 +236,24 @@ try {
   assert.equal(hResp.message.split('이유: ')[1], hShown, '카드 결과 줄의 이유와 message 의 이유가 다르다');
   pass('(h) PowerShell 카드 → 명령 코드 블록(JSON 없음), 이유 타이핑 → Enter → stdin message 에 같은 이유');
 
-  // ── (4) 지난 세션 → 이어하기 → 지난 기록 ──
+  // ── (4) 지난 세션을 누르면 기록이 보인다 ──
   const transcript = await (await fetch(`${base}/api/projects/${proj.id}/sessions/${PAST}/transcript`)).json();
   const firstUser = transcript.find((x: any) => x.type === 'user').text as string;
   const row = page.locator(`[data-testid=session-row][data-sid="${PAST}"]`);
+  // 5개까지만 보이고 나머지는 "더 보기 (n)"
+  await page.getByRole('button', { name: /^더 보기 \(\d+\)$/ }).waitFor(T);
+  assert.equal(await row.count(), 0, '다섯 줄 밖의 지난 세션이 접히지 않았다');
+  await expand();
   await row.waitFor(T);
-  await row.getByRole('button').first().click();
-  await row.getByRole('button', { name: '이어하기' }).click();
+  await openRow(row);
   const pastBox = page.getByTestId('past-transcript');
   await pastBox.waitFor(T);
   assert.ok((await pastBox.innerText()).includes(firstUser.slice(0, 20)), `지난 기록에 첫 질문이 없다: ${firstUser.slice(0, 20)}`);
-  pass(`(4) 지난 세션 목록 → 이어하기 → 지난 기록(${transcript.length}줄) 그려짐`);
+  pass(`(4) 지난 세션을 누르면 바로 지난 기록(${transcript.length}줄) 그려짐`);
 
   // ── (a) 지난 기록의 카드 줄: 접두어가 한 번씩만 ──
   const row01 = page.locator(`[data-testid=session-row][data-sid="${S01}"]`);
-  await row01.getByRole('button').first().click();
-  await row01.getByRole('button', { name: '이어하기' }).click();
+  await openRow(row01);
   await page.getByTestId('past-answered').first().waitFor(T);
   assert.deepEqual(await page.getByTestId('past-answered').allInnerTexts(), ['답함: a.txt', '거부함: Bash rm a.txt']);
   pass('(a) 지난 기록 카드 줄 "답함: a.txt"·"거부함: Bash rm a.txt" (접두어 한 번씩)');
@@ -227,9 +261,36 @@ try {
   const pastTools = await page.getByTestId('past-tools').locator('summary').allInnerTexts();
   assert.deepEqual(pastTools, ['도구 4번 · Bash touch a.txt, Bash touch c.txt, Bash touch c.txt, Bash rm a.txt', '도구 1번 · Bash ls -la a.txt c.txt']);
   pass('(a2) 지난 기록 도구 줄에 명령: "Bash touch a.txt…"·"Bash ls -la a.txt c.txt"');
-  await row.getByRole('button').first().click();
-  await row.getByRole('button', { name: '이어하기' }).click();
+  await openRow(row);
   await pastBox.waitFor(T);
+
+  // ── (4b) 지난 세션에서 글을 보내면 --resume 으로 이어진다: 기록은 그대로 두고 주소는 그 채팅으로 ──
+  const R = '4b6b568b-6d83-4d93-ba05-7c608b2d16f6';
+  const rScript = path.join(root, 'resume.jsonl');
+  replyScript(rScript, R, '이어서 답한다');
+  env.FAKE_STREAM_SCRIPT = rScript;
+  const rowR = page.locator(`[data-testid=session-row][data-sid="${R}"]`);
+  await openRow(rowR);
+  assert.equal(await rowR.getAttribute('aria-current'), 'page');
+  await sendText('이어서');
+  await page.getByTestId('assistant-text').filter({ hasText: '이어서 답한다' }).waitFor(T);
+  assert.equal(await pastBox.count(), 1, '이어 보냈더니 지난 기록이 사라졌다');
+  const rArgs = fake.argsCalls();
+  assert.deepEqual(rArgs[rArgs.length - 1].args.slice(-2), ['--resume', R]);
+  assert.match(await hash(), /\/chat\//);
+  assert.equal(await rowR.getAttribute('aria-current'), 'page', '이어 보낸 뒤 고른 줄이 풀렸다');
+  assert.equal(await rowR.count(), 1, '기록과 채팅이 두 줄로 보인다');
+  // 다른 세션에 갔다 와도, 새로고침해도 앞 기록과 새 글이 둘 다 있다
+  await openRow(row);
+  await rowR.click();
+  await page.getByTestId('assistant-text').filter({ hasText: '이어서 답한다' }).waitFor(T);
+  await pastBox.waitFor(T);
+  assert.deepEqual(await liveBubbles(), ['이어서']);
+  await page.reload();
+  await page.getByTestId('assistant-text').filter({ hasText: '이어서 답한다' }).waitFor(T);
+  await pastBox.waitFor(T);
+  pass('(4b) 지난 세션을 누르고 글을 보냄 → --resume 으로 이어지고 기록이 그대로(갔다 와도·새로고침해도), 목록은 한 줄');
+  await openRow(row);
 
   // ── (5) 터미널로 열기 ──
   await page.locator('.bar-top').getByRole('button', { name: '터미널로 열기' }).click();
@@ -255,7 +316,7 @@ try {
   const dScript = path.join(root, 'reply-d.jsonl');
   replyScript(dScript, D, '첫 답이다');
   env.FAKE_STREAM_SCRIPT = dScript;
-  await page.getByRole('button', { name: '새 세션' }).click();
+  await newSession();
   await sendText('터미널 전');
   await page.getByTestId('assistant-text').filter({ hasText: '첫 답이다' }).waitFor(T);
   await status().filter({ hasText: '끝남' }).waitFor(T);
@@ -281,12 +342,11 @@ try {
   assert.deepEqual(args[args.length - 1].args.slice(-2), ['--resume', D]);
   pass('(d) 끝난 채팅에서 터미널(훅)로 열린 세션 이어 보내기 → 409 → "이미 닫았다" → forget-terminal 뒤 --resume 으로 다시 시작');
 
-  // ── (e) 살아 있는 채팅(다른 탭에서 시작) 세션을 목록에서 이어하기 → 서버가 글을 그 채팅에 전달 → 그 채팅 화면 ──
+  // ── (e) 살아 있는 채팅(다른 탭에서 시작) 세션의 지난 기록 화면에서 글을 보냄 → 서버가 글을 그 채팅에 전달 → 그 채팅 화면 ──
   const eScript = path.join(root, 'two-turn.jsonl');
   twoTurnScript(eScript, PAST);
   env.FAKE_STREAM_SCRIPT = eScript;
-  await row.getByRole('button').first().click();
-  await row.getByRole('button', { name: '이어하기' }).click();
+  await openRow(row);
   await page.getByTestId('past-transcript').waitFor(T);
   const other = await (await fetch(`${base}/api/projects/${proj.id}/chats`, { method: 'POST', headers: H, body: JSON.stringify({ text: '다른 탭', resume: PAST }) })).json();
   for (let i = 0; i < 100; i++) {
@@ -297,17 +357,17 @@ try {
   const argsBefore = fake.argsCalls().length;
   await sendText('이 탭에서 이어');
   await page.getByTestId('assistant-text').filter({ hasText: '둘째 턴 답' }).waitFor(T);
-  assert.equal(await page.getByTestId('past-transcript').count(), 0, '그 채팅 화면으로 바뀌지 않았다');
-  assert.deepEqual(await page.locator('.bubble').allInnerTexts(), ['다른 탭', '이 탭에서 이어']);
+  assert.equal(await hash(), `#/project/${proj.id}/chat/${other.chat.chatId}`, '그 채팅 화면으로 바뀌지 않았다');
+  assert.deepEqual(await liveBubbles(), ['다른 탭', '이 탭에서 이어']);
+  await page.getByTestId('past-transcript').waitFor(T); // 이어한 채팅이라 앞 기록도 보인다
   assert.equal(fake.argsCalls().length, argsBefore, '살아 있는 채팅이 있는데 claude 를 새로 띄웠다');
-  pass('(e) 살아 있는 채팅 세션을 목록에서 이어하기 → forwarded → 같은 채팅 화면에 글이 감(새 claude 없음)');
+  pass('(e) 살아 있는 채팅 세션의 지난 기록 화면에서 보내기 → forwarded → 같은 채팅 화면에 글이 감(새 claude 없음)');
 
-  // ── (f) 카드 대기 채팅(다른 탭) 세션을 목록에서 이어하기 → 409 awaiting-card → 글 유지·안내·"그 채팅으로 가기" → 그 채팅에 카드와 넘어간 글 ──
+  // ── (f) 카드 대기 채팅(다른 탭) 세션의 지난 기록 화면에서 글을 보냄 → 409 awaiting-card → 글 유지·안내·"그 채팅으로 가기" → 그 채팅에 카드와 넘어간 글 ──
   const fScript = path.join(root, 'card-wait.jsonl');
   cardScript(fScript, S01);
   env.FAKE_STREAM_SCRIPT = fScript;
-  await row01.getByRole('button').first().click();
-  await row01.getByRole('button', { name: '이어하기' }).click();
+  await openRow(row01);
   await page.getByTestId('past-transcript').waitFor(T);
   const waiting = await (await fetch(`${base}/api/projects/${proj.id}/chats`, { method: 'POST', headers: H, body: JSON.stringify({ text: '카드 탭', resume: S01 }) })).json();
   for (let i = 0; i < 100; i++) {
@@ -326,13 +386,160 @@ try {
   await blocked.getByRole('button', { name: '그 채팅으로 가기' }).click();
   const wCard = page.getByTestId('permission-card').filter({ hasText: 'touch 카드.txt' });
   await wCard.getByRole('button', { name: '허용', exact: true }).waitFor(T);
-  assert.equal(await page.getByTestId('past-transcript').count(), 0, '그 채팅 화면으로 바뀌지 않았다');
+  assert.equal(await hash(), `#/project/${proj.id}/chat/${waiting.chat.chatId}`, '그 채팅 화면으로 바뀌지 않았다');
   assert.equal(await page.getByLabel('메시지', { exact: true }).inputValue(), '카드 때문에 막힐 글', '그 채팅 입력창에 글이 넘어가지 않았다');
-  assert.deepEqual(await page.locator('.bubble').allInnerTexts(), ['카드 탭']);
+  assert.deepEqual(await liveBubbles(), ['카드 탭']);
   // 뒤 흐름이 "응답 중인 세션" 경고를 받지 않게 카드에 답해 끝낸다
   await wCard.getByRole('button', { name: '허용', exact: true }).click();
   await page.getByTestId('assistant-text').filter({ hasText: '카드 답을 받았다' }).waitFor(T);
-  pass('(f) 카드 대기 채팅 세션을 목록에서 이어하기 → 409 awaiting-card → 글 유지·안내 → "그 채팅으로 가기" → 그 채팅에 카드와 넘어간 글');
+  pass('(f) 카드 대기 채팅 세션의 지난 기록 화면에서 보내기 → 409 awaiting-card → 글 유지·안내 → "그 채팅으로 가기" → 그 채팅에 카드와 넘어간 글');
+
+  // ── (i) 주소의 채팅이 끝나 없어졌으면: 세션을 알면 그 세션, 모르면 새 세션 ──
+  await page.goto(`${base}/#/project/${proj.id}/session/${PAST}`);
+  await page.locator('.bubble', { hasText: '이 탭에서 이어' }).waitFor(T); // 살아 있는 채팅이면 그 채팅에 붙는다
+  assert.equal(await hash(), `#/project/${proj.id}/chat/${other.chat.chatId}`);
+  await fetch(`${base}/api/projects/${proj.id}/sessions/${PAST}/terminal`, { method: 'POST', headers: H });
+  await page.reload();
+  await page.getByTestId('past-transcript').waitFor(T);
+  assert.equal(await hash(), `#/project/${proj.id}/session/${PAST}`);
+  await page.goto(`${base}/#/project/${proj.id}/chat/none`);
+  await page.getByRole('heading', { name: '무엇을 할까?' }).waitFor(T);
+  assert.equal(await hash(), `#/project/${proj.id}/new`);
+  pass('(i) 세션 주소에 살아 있는 채팅이 있으면 그 채팅, 끝난 채팅 주소는 그 세션, 모르는 채팅은 새 세션');
+
+  // ── (j) 프로젝트 2개: 다른 프로젝트가 카드를 기다리면 2초 안에 "확인 필요", 오가도 각자 대화, 뒤로 가기·새로고침 ──
+  const projDir2 = path.join(root, '둘째 프로젝트');
+  fs.mkdirSync(projDir2);
+  const proj2 = await (await fetch(`${base}/api/projects`, { method: 'POST', headers: H, body: JSON.stringify({ kind: 'local', path: projDir2 }) })).json();
+  await page.reload();
+  const group = (id: string) => page.locator(`[data-testid=project-group][data-project="${id}"]`);
+  await group(proj2.id).waitFor(T);
+  const j1 = path.join(root, 'j1.jsonl'), j2 = path.join(root, 'j2.jsonl');
+  replyScript(j1, '11111111-1111-4222-8333-444444444444', '첫 프로젝트의 답');
+  cardScript(j2, '22222222-1111-4222-8333-444444444444');
+  env.FAKE_STREAM_SCRIPT = j1;
+  await newSession();
+  assert.equal(await page.getByLabel('프로젝트', { exact: true }).inputValue(), proj.id);
+  await sendText('첫 프로젝트 글');
+  await page.getByTestId('assistant-text').filter({ hasText: '첫 프로젝트의 답' }).waitFor(T);
+  const hash1 = await hash();
+  env.FAKE_STREAM_SCRIPT = j2;
+  const c2 = await startChat(proj2.id, { text: '둘째 프로젝트 글' });
+  await waitChat(proj2.id, c2.chatId, 'waiting');
+  const t0 = Date.now();
+  const row2 = group(proj2.id).getByTestId('session-row').filter({ hasText: '둘째 프로젝트 글' });
+  await row2.filter({ hasText: '확인 필요' }).waitFor({ timeout: 2500 });
+  const took = Date.now() - t0;
+  assert.equal(await hash(), hash1, '다른 프로젝트의 카드가 보던 화면을 바꿨다');
+  await row2.click();
+  await page.getByTestId('permission-card').filter({ hasText: 'touch 카드.txt' }).waitFor(T);
+  assert.deepEqual(await page.locator('.bubble').allInnerTexts(), ['둘째 프로젝트 글']);
+  const row1 = group(proj.id).getByTestId('session-row').filter({ hasText: '첫 프로젝트 글' });
+  await row1.click();
+  await page.getByTestId('assistant-text').filter({ hasText: '첫 프로젝트의 답' }).waitFor(T);
+  assert.deepEqual(await page.locator('.bubble').allInnerTexts(), ['첫 프로젝트 글']);
+  await page.goBack();
+  await page.getByTestId('permission-card').filter({ hasText: 'touch 카드.txt' }).waitFor(T);
+  assert.deepEqual(await page.locator('.bubble').allInnerTexts(), ['둘째 프로젝트 글'], '뒤로 가기가 다른 대화를 열었다');
+  await page.reload();
+  await page.getByTestId('permission-card').filter({ hasText: 'touch 카드.txt' }).waitFor(T);
+  assert.equal(await row2.getAttribute('aria-current'), 'page', '새로고침 뒤 고른 줄이 다르다');
+  await page.getByRole('button', { name: '허용', exact: true }).click();
+  await page.getByTestId('assistant-text').filter({ hasText: '카드 답을 받았다' }).waitFor(T);
+  await row2.filter({ hasNotText: '확인 필요' }).waitFor(T);
+  // 새 세션에서 프로젝트를 바꿔도 쓰던 글이 남는다
+  await newSession();
+  await page.getByLabel('메시지', { exact: true }).fill('쓰던 글');
+  await page.getByLabel('프로젝트', { exact: true }).selectOption(proj.id);
+  await page.waitForFunction((h) => window.location.hash === h, `#/project/${proj.id}/new`, T);
+  assert.equal(await page.getByLabel('메시지', { exact: true }).inputValue(), '쓰던 글', '프로젝트를 바꿨더니 쓰던 글이 사라졌다');
+  pass(`(j) 프로젝트 2개: 다른 프로젝트 카드 → 목록 "확인 필요"(${took}ms), 오가도 각자 대화, 뒤로 가기·새로고침 같은 세션, 프로젝트 바꿔도 쓰던 글 유지`);
+
+  // ── (k) 200줄 대화: 목록·위 줄·입력창이 제자리, 바깥 스크롤 없음 ──
+  const kScript = path.join(root, 'long.jsonl');
+  longScript(kScript, '33333333-1111-4222-8333-444444444444', 200);
+  env.FAKE_STREAM_SCRIPT = kScript;
+  await newSession();
+  await sendText('길게');
+  await page.getByText('줄 200', { exact: true }).waitFor(T);
+  const boxes = async () => JSON.stringify(await Promise.all(['#side', '.bar-top', '.composer'].map((q) => page.locator(q).boundingBox())));
+  const atEnd = await boxes();
+  const moved = await page.locator('.chat').evaluate((e) => { const a = e.scrollTop; e.scrollTop = 0; return a; });
+  assert.ok(moved > 2000, `대화가 자기 칸에서 스크롤되지 않는다 (${moved})`);
+  assert.equal(await boxes(), atEnd, '대화를 스크롤했더니 목록·위 줄·입력창이 움직였다');
+  const outer = await page.evaluate(() => { window.scrollTo(0, 9999); return [window.scrollY, document.documentElement.scrollHeight - window.innerHeight]; });
+  assert.deepEqual(outer, [0, 0], '바깥이 스크롤된다');
+  pass('(k) 200줄 대화 → 스크롤 전후 목록·위 줄·입력창 위치 같음, 바깥 스크롤 없음');
+
+  // ── (l) 720px: 가로 스크롤 없음, "목록" 버튼으로 열고 Esc·바깥 클릭·세션 선택으로 닫힘 ──
+  await page.setViewportSize({ width: 720, height: 860 });
+  await noHScroll('720 대화');
+  const side = page.locator('#side'), listBtn = page.getByRole('button', { name: '목록', exact: true });
+  await side.waitFor({ state: 'hidden', ...T });
+  await listBtn.click();
+  await side.waitFor(T);
+  await noHScroll('720 목록 열림');
+  await page.keyboard.press('Escape');
+  await side.waitFor({ state: 'hidden', ...T });
+  await page.waitForFunction(() => document.activeElement?.textContent === '목록', null, T);
+  await listBtn.click();
+  await page.mouse.click(700, 400);
+  await side.waitFor({ state: 'hidden', ...T });
+  await listBtn.click();
+  await row1.click();
+  await side.waitFor({ state: 'hidden', ...T });
+  await page.getByTestId('assistant-text').filter({ hasText: '첫 프로젝트의 답' }).waitFor(T);
+  for (const h of [`project/${proj.id}/new`, 'settings/general', 'settings/projects', 'settings/kit', 'settings/workers']) {
+    await page.goto(`${base}/#/${h}`);
+    await page.locator('main h1').first().waitFor(T);
+    await noHScroll(`720 ${h}`);
+    await noPlaceholder(h);
+  }
+  await page.setViewportSize({ width: 1024, height: 860 });
+  pass('(l) 720px: 가로 스크롤 없음(대화·목록·새 세션·설정 4개), 목록은 Esc·바깥 클릭·세션 선택으로 닫힘, 자리표시 0개');
+
+  // ── (m) 프로젝트 ⋯ 메뉴: 키보드·Esc·바깥 클릭, 안 되는 항목은 이유와 함께 꺼짐, 목록에서 빼기 ──
+  await page.goto(`${base}/#/project/${proj2.id}/new`);
+  const mBtn = group(proj2.id).getByRole('button', { name: '둘째 프로젝트 메뉴' });
+  await mBtn.click();
+  const menu = page.getByRole('menu', { name: '둘째 프로젝트 메뉴' });
+  await menu.waitFor(T);
+  const items = menu.getByRole('menuitem');
+  assert.deepEqual((await items.allInnerTexts()).map((t) => t.replace(/\s+/g, ' ')), ['폴더 열기', '외부 에디터로 열기', 'GitHub에서 보기 원격 없음', 'CLAUDE.md 보기 없음', '목록에서 빼기']);
+  assert.deepEqual(await items.evaluateAll((e) => e.map((x) => x.getAttribute('aria-disabled'))), ['false', 'false', 'true', 'true', 'false']);
+  const focused = () => page.evaluate(() => document.activeElement?.textContent);
+  assert.equal(await focused(), '폴더 열기');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await focused(), '외부 에디터로 열기');
+  await page.keyboard.press('End');
+  assert.equal(await focused(), '목록에서 빼기');
+  await page.keyboard.press('Escape');
+  assert.equal(await menu.count(), 0, 'Esc 로 메뉴가 닫히지 않았다');
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), '둘째 프로젝트 메뉴');
+  await mBtn.click();
+  await page.mouse.click(900, 700);
+  assert.equal(await menu.count(), 0, '바깥 클릭으로 메뉴가 닫히지 않았다');
+  // CLAUDE.md 가 있으면 켜지고, 누르면 내용 창. Esc 로 닫힌다
+  fs.writeFileSync(path.join(projDir2, 'CLAUDE.md'), '# 둘째 규칙\n');
+  await page.reload();
+  await mBtn.click();
+  await items.filter({ hasText: 'CLAUDE.md 보기' }).click();
+  const docDlg = page.getByRole('dialog', { name: 'CLAUDE.md' });
+  await docDlg.getByText('# 둘째 규칙').waitFor(T);
+  await page.keyboard.press('Escape');
+  await docDlg.waitFor({ state: 'detached', ...T });
+  const nLaunch = launched.length;
+  await mBtn.click();
+  await items.filter({ hasText: '폴더 열기' }).click();
+  await page.getByRole('status').filter({ hasText: '폴더를 열었다' }).waitFor(T);
+  assert.equal(launched.length, nLaunch + 1);
+  page.once('dialog', (d) => { void d.accept(); });
+  await mBtn.click();
+  await items.filter({ hasText: '목록에서 빼기' }).click();
+  await group(proj2.id).waitFor({ state: 'detached', ...T });
+  await page.waitForFunction((h) => window.location.hash === h, `#/project/${proj.id}/new`, T);
+  assert.ok(fs.existsSync(projDir2), '목록에서 빼기가 폴더를 지웠다');
+  pass('(m) ⋯ 메뉴: 방향키·End·Esc·바깥 클릭, 꺼진 항목 이유, CLAUDE.md 창, 폴더 열기 알림, 목록에서 빼기 → 남은 프로젝트의 새 세션');
 
   // ── 노력도: --effort 없는 claude → 드롭다운 없음 ──
   env.FAKE_CLAUDE_HELP_EFFORT = '0';
@@ -348,7 +555,7 @@ try {
   const lim0 = path.join(root, 'limit-unknown.jsonl');
   limitScript(lim0, null);
   env.FAKE_STREAM_SCRIPT = lim0;
-  await page.getByRole('button', { name: '새 세션' }).click();
+  await newSession();
   await sendText('한도 모름');
   const lw = page.getByTestId('limit-warn');
   await lw.waitFor(T);
@@ -367,7 +574,7 @@ try {
   const lim = path.join(root, 'limit.jsonl');
   limitScript(lim, reset);
   env.FAKE_STREAM_SCRIPT = lim;
-  await page.getByRole('button', { name: '새 세션' }).click();
+  await newSession();
   await sendText('한도');
   const alert = page.getByTestId('limit-rejected');
   await alert.waitFor(T);
@@ -386,8 +593,8 @@ try {
   await page.waitForFunction(() => !document.querySelector('[data-testid=server-down]'), null, T);
   pass('채팅 화면에서 서버 끔 → "Plenum 서버가 꺼져 있음 — 터미널에서 다시 켜기", 다시 켜면 사라짐');
 
-  // ── 서버 꺼짐: 홈에서 프로젝트 추가 ──
-  await page.goto(`${base}/#/`);
+  // ── 서버 꺼짐: 설정 › 프로젝트에서 프로젝트 추가 ──
+  await page.goto(`${base}/#/settings/projects`);
   await page.getByTestId('tile').first().waitFor(T);
   await closeServer(server);
   await page.getByRole('button', { name: '프로젝트 추가' }).first().click();
@@ -398,7 +605,7 @@ try {
   await err.waitFor(T);
   assert.equal(await err.innerText(), SERVER_DOWN);
   assert.equal(await page.getByText('Failed to fetch').count(), 0);
-  pass('홈에서 서버 끄고 프로젝트 추가 → 서버 꺼짐 문구("Failed to fetch" 없음)');
+  pass('설정 › 프로젝트에서 서버 끄고 프로젝트 추가 → 서버 꺼짐 문구("Failed to fetch" 없음)');
 
   console.log(`chat 통과 (${ok.length})`);
 } catch (e) {

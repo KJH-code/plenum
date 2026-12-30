@@ -3,7 +3,7 @@
 Claude Code 세션 런처. 흡기 플레넘처럼 모았다가 나눠 보낸다.
 
 - **kit 컴파일러**: 사람이 고치는 원본 `kit/`(중립 형식)을 Claude Code 플러그인 `build/claude-code/`로 만든다. 워커 하나의 모델을 바꾸면 고치는 파일은 하나다
-- **앱** (`app/`, 3단계): 프로젝트 홈, 프로젝트 창 안의 Claude Code 채팅 세션(질문·승인 카드, 지난 세션 이어하기, 터미널로 열기, 작동 중 워커, 한도), 설정 › 워커 보기·편집(AI·노력도 → 자동 빌드·commit·push), 소스/설치본 버전 비교와 설치본 반영
+- **앱** (`app/`, 3단계): 왼쪽에 모든 프로젝트의 세션 목록(확인 필요·작업 중·날짜, 작동 중 워커, 한도), 오른쪽에 Claude Code 채팅(질문·승인 카드, 지난 세션을 누르고 글을 쓰면 이어짐, 터미널로 열기), 설정 › 프로젝트 관리, 설정 › 워커 보기·편집(모델·노력도 → 자동 빌드·commit·push), 소스/설치본 버전 비교와 설치본 반영
 
 ## 컴파일러 쓰기
 
@@ -79,7 +79,7 @@ macOS·Linux:
 git clone https://github.com/KJH-code/plenum && cd plenum/app && npm ci && npm start
 ```
 
-브라우저로 `http://127.0.0.1:4317`을 연다(사용 중이면 다음 빈 포트 — 터미널에 찍힌 주소). 설정 › kit에 kit 레포를 clone한 폴더의 **전체 경로**(예: `C:\Users\<이름>\Documents\GitHub\jh-kit`)를 넣으면 설정 › 워커와 상단 버전 비교가 채워진다.
+브라우저로 `http://127.0.0.1:4317`을 연다(사용 중이면 다음 빈 포트 — 터미널에 찍힌 주소). 설정 › kit에 kit 레포를 clone한 폴더의 **전체 경로**(예: `C:\Users\<이름>\Documents\GitHub\jh-kit`)를 넣으면 설정 › 워커와 설정 화면 위쪽의 버전 비교가 채워진다.
 
 - `npm install` 대신 `npm ci`를 쓴다. lock 파일 그대로 설치한다(npm 10에서 lock 파일 없이 `npm install` 하면 vitest 4 의존성 계산 중 `Cannot read properties of null (reading 'edgesOut')`로 멈춘다)
 - 외부 에디터 기본 명령은 `code`(VS Code). 설정 › 일반에서 바꾼다. 실패하면 종료 코드와 메시지를 보여 준다
@@ -118,6 +118,7 @@ Node 18 이상 (컴파일러), Node 20.19 이상 (앱). GitHub Actions가 ubuntu
 ## 변경 기록
 
 ### 0.4.0-dev
+- 화면 틀: 홈 화면을 없애고 왼쪽 고정 목록에 모든 프로젝트의 세션을 모았다. 지난 세션은 누르면 바로 열리고 글을 쓰면 이어진다. 주소가 세션까지 가리켜서(`#/project/<id>/chat/<chatId>`·`/session/<sid>`·`/new`) 새로고침·뒤로 가기에서 같은 세션이 나온다. 프로젝트 추가·빼기는 설정 › 프로젝트. 폭 900px 미만에서는 목록이 접힌다
 - 앱 내부: Claude 채팅 해석을 드라이버(`app/server/provider/claude.ts`, 내부 이벤트 모델 `provider/events.ts`)로 옮겼다. 화면·API는 그대로. 녹화 fixture는 `app/test/fixtures/providers/claude/2.1.323/`, 계약 테스트 `app/test/contract.test.ts`. 컴파일러(루트 패키지)는 바뀌지 않아 0.3.1 그대로
 - PowerShell 도 "이 세션 동안 허용"이 듣는다: Plenum 이 같은 요청을 기억해 대신 허용(폴더는 Plenum 이 붙인 PreToolUse 훅이 알려 준 실제 cwd, nonce 로 흉내 막음, 모르면 자동 허용 안 함). 기억하는 카드는 "허용 · 이 세션 동안 같은 명령은 Plenum이 대신 허용"
 - 녹화 도구 `tools/probe/`(record·redact·scan, 스트리밍 조각 이어 붙여 치환·검사), 녹화 07 `providers/claude/2.1.248/`, 계약 테스트가 버전 폴더 여러 개와 폴더 훅 재생을 지원. 루트에서도 `npm run probe`·`probe:redact`·`probe:scan`(위임 — 경로 인자는 `app/` 기준이라 `../tools/probe/…` 꼴로)

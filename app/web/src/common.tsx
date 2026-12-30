@@ -1,19 +1,16 @@
-import type { Project } from './api';
+import type { Project, Versions } from './api';
+import { href } from './route';
 
-const ICONS = ['var(--icon-1)', 'var(--icon-2)', 'var(--icon-3)', 'var(--icon-4)', 'var(--icon-5)'];
-export function iconColor(name: string): string {
-  let h = 0;
-  for (const ch of name) h = (h * 31 + ch.codePointAt(0)!) >>> 0;
-  return ICONS[h % ICONS.length];
+// AI 표시: 색 + 모양. 지금은 전부 Claude(원)
+export function AiMark() {
+  return <svg className="ai-mark" width="12" height="12" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="var(--ai-claude)" /></svg>;
 }
-export const initial = (name: string) => Array.from(name.trim())[0]?.toUpperCase() || '?';
 
 export function subtitle(p: Project): string {
   const d = p.detection;
-  if (!d.exists) return '폴더 없음';
-  if (d.github) return `GitHub · ${d.branch || '[브랜치 없음]'}`;
-  if (d.git === 'none') return '로컬 폴더 · git 아님';
-  return `로컬 git · ${d.branch || '[브랜치 없음]'}`;
+  if (d.github) return `GitHub · ${d.branch || '브랜치 없음'}`;
+  if (!d.exists || d.git === 'none') return '로컬 폴더';   // 폴더 없음·git 아님은 배지가 말한다
+  return `로컬 git · ${d.branch || '브랜치 없음'}`;
 }
 
 export function GitBadges({ p }: { p: Project }) {
@@ -48,5 +45,48 @@ export function ParentRepoNotice({ parent }: { parent: string }) {
         <div>상위 레포: <span className="mono">{parent}</span>. 여기서 Claude Code를 쓰면 커밋·diff가 그 레포에 걸린다. 의도한 게 아니면 그 폴더의 <code>.git</code>을 확인한다.</div>
       </div>
     </div>
+  );
+}
+
+export function FolderMissingNotice({ path }: { path: string }) {
+  return (
+    <div className="notice" role="note">
+      <div>
+        <b>프로젝트 폴더가 없다</b>
+        <div><span className="mono">{path}</span> 폴더를 옮겼거나 지웠으면 <a href={href.settings('projects')}>설정 › 프로젝트</a>에서 빼고 다시 추가한다.</div>
+      </div>
+    </div>
+  );
+}
+
+// 새 세션 화면·프로젝트 관리의 안내. 없으면 아무것도 안 그린다
+export function ProjectNotices({ p }: { p: Project }) {
+  const d = p.detection;
+  if (!d.exists) return <FolderMissingNotice path={p.path} />;
+  if (d.git !== 'none') return null;
+  return <><NotGitNotice />{d.parentRepo && <ParentRepoNotice parent={d.parentRepo} />}</>;
+}
+
+// 소스와 설치본 버전 (설정 화면 머리)
+export function VersionBar({ v }: { v: Versions | null }) {
+  if (!v) return <span className="version">버전 확인 중…</span>;
+  if (!v.source) {
+    return <span className="version" data-testid="version"><a href={href.settings('kit')}>{v.sourceProblem || 'kit 레포 경로 지정 안 됨'}</a></span>;
+  }
+  const short = (h: string | null) => (h ? h.slice(0, 12) : '없음');
+  const badge = {
+    same: <span className="badge ok">같음</span>,
+    'version-differs': <a className="badge warn" href={href.settings('kit')}>버전 다름</a>,
+    'content-differs': <a className="badge warn" href={href.settings('kit')}>내용 다름</a>,
+    'eol-differs': <a className="badge warn" href={href.settings('kit')}>줄바꿈만 다름</a>,
+    unknown: <a className="badge" href={href.settings('kit')}>비교 못 함</a>,
+  }[v.status];
+  return (
+    <span className="version" data-testid="version" title={`소스 ${short(v.source.hash)} · 설치본 ${v.installed ? short(v.installed.hash) : '모름'}`}>
+      <span>{v.plugin}</span>
+      <span>소스 <b>{v.source.version}</b></span>
+      {v.installed ? <span>설치본 <b>{v.installed.version}</b></span> : <span>{v.installedProblem || '설치본 모름'}</span>}
+      {badge}
+    </span>
   );
 }

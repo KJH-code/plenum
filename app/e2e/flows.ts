@@ -1,5 +1,5 @@
 // 브라우저 흐름 확인 (실패하면 종료 코드 1).
-// 1) 버그 3·4: 틀린 kit 경로는 저장 전에 거부되고 상단도 그대로, 올바른 경로를 저장하면 새로고침 없이 상단 버전 표시가 바뀐다.
+// 1) 버그 3·4: 틀린 kit 경로는 저장 전에 거부되고 설정 머리도 그대로, 올바른 경로를 저장하면 새로고침 없이 설정 머리 버전 표시가 바뀐다.
 // 2) 설정 › 워커 저장 흐름: 행 선택 → 수정란 → 저장 확인창 → 검사·빌드·commit·push → 끝/실패 패널 → 설치본에 반영.
 //    makeKitRepo(로컬 bare 원격) + 가짜 claude + 임시 CLAUDE_CONFIG_DIR 로만 돈다.
 // 쓰는 법: npm run e2e [-- <kit 레포 경로>]
@@ -71,7 +71,7 @@ async function saveFlows(page: Page, sk: ReturnType<typeof prepareSaveKit>) {
   const version = page.getByTestId('version');
   const editor = page.getByTestId('worker-editor');
   const row = (name: string) => page.getByTestId('worker-row').filter({ has: page.getByRole('button', { name, exact: true }) });
-  const model = page.getByLabel('AI', { exact: true });
+  const model = page.getByLabel('모델', { exact: true });
   const effort = page.getByLabel('노력도', { exact: true });
   const saveBtn = page.getByRole('button', { name: '저장…' });
   const remoteLine = page.getByTestId('remote-line');
@@ -94,7 +94,7 @@ async function saveFlows(page: Page, sk: ReturnType<typeof prepareSaveKit>) {
   };
 
   await page.goto(`${base}/#/settings/workers`);
-  await page.reload(); // 설치본 위치를 바꾼 뒤 상단 버전을 다시 읽는다 (초안 없음)
+  await page.reload(); // 설치본 위치를 바꾼 뒤 설정 머리 버전을 다시 읽는다 (초안 없음)
   await version.filter({ hasText: '같음' }).waitFor(T);
   await waitRemoteSame();
 
@@ -111,7 +111,7 @@ async function saveFlows(page: Page, sk: ReturnType<typeof prepareSaveKit>) {
   await waitFor(() => sk.opened.some((c) => c.args.some((a) => a.endsWith(path.join('kit', 'workers', 'impl.md')))), '외부 에디터로 열기가 워커 파일을 열지 않았다');
   pass('행 클릭 → 수정란(이름·파일), 펼치기·동작 버튼 줄 없음, 외부 에디터로 열기');
 
-  // 2. AI opus → 강조·수정 중·쓰는 모드 안내, fable → 경고
+  // 2. 모델 opus → 강조·수정 중·쓰는 모드 안내, fable → 경고
   assert.equal(await saveBtn.isDisabled(), true, '바뀐 게 없는데 저장… 이 켜져 있다');
   await model.selectOption('opus');
   assert.equal(await model.getAttribute('data-changed'), 'true');
@@ -127,7 +127,7 @@ async function saveFlows(page: Page, sk: ReturnType<typeof prepareSaveKit>) {
   await model.selectOption('sonnet');
   assert.equal(await row('impl').getByTestId('dirty-mark').count(), 0, '원래 값으로 돌리면 수정 중이 꺼져야 한다');
   await model.selectOption('opus');
-  pass('AI 바꾸기: 칸 강조·원래 값·● 수정 중·쓰는 모드 안내·Fable 경고(훅이 안내하는 짝은 su-prover)');
+  pass('모델 바꾸기: 칸 강조·원래 값·● 수정 중·쓰는 모드 안내·Fable 경고(훅이 안내하는 짝은 su-prover)');
 
   // 7. 초안이 있으면 beforeunload 가 막는다 / 없으면 안 막는다
   const before = () => page.evaluate(() => {
@@ -139,7 +139,7 @@ async function saveFlows(page: Page, sk: ReturnType<typeof prepareSaveKit>) {
   assert.equal(b1.prevented, true, `초안이 있는데 beforeunload 가 안 막았다: ${JSON.stringify(b1)}`);
   pass(`초안 있음 → beforeunload 막음 (${JSON.stringify(b1)})`);
 
-  // 3. 저장 확인창 → commit · push → 4칸 ✓ → 저장 끝 → 상단 버전 다름
+  // 3. 저장 확인창 → commit · push → 4칸 ✓ → 저장 끝 → 설정 머리 버전 다름
   const base0 = kr.head();
   await saveBtn.click();
   const dlg = page.getByTestId('save-dialog');
@@ -171,13 +171,14 @@ async function saveFlows(page: Page, sk: ReturnType<typeof prepareSaveKit>) {
   assert.equal(kr.remoteHead(), kr.head(), 'push 되지 않았다');
   assert.match(await page.getByTestId('save-done').innerText(), new RegExp(`저장 끝 · 커밋 ${short} push됨\\.`));
   await version.filter({ hasText: '버전 다름' }).waitFor(T);
+  await page.getByRole('navigation', { name: '세션' }).getByRole('link', { name: '버전 다름' }).waitFor(T); // 목록 아래에도
   await page.waitForFunction(() => !document.querySelector('[data-testid=dirty-mark]'), null, T);
   assert.match(await row('impl').innerText(), /opus/);
   assert.equal(await page.getByTestId('unsaved-count').count(), 0);
   assert.equal((await before()).prevented, false, '초안이 없는데 beforeunload 가 막는다');
-  pass(`저장: 확인창(diff·버전·메시지·작성자) → 4칸 ✓ → 저장 끝 ${short} → 상단 "버전 다름", 초안 지워짐, beforeunload 풀림${warnNote}`);
+  pass(`저장: 확인창(diff·버전·메시지·작성자) → 4칸 ✓ → 저장 끝 ${short} → 설정 머리 "버전 다름", 초안 지워짐, beforeunload 풀림${warnNote}`);
 
-  // 4. 설치본에 반영 → ok → 상단 같음
+  // 4. 설치본에 반영 → ok → 설정 머리 같음
   sk.setInstallVersion('0.0.2');
   await page.getByRole('button', { name: '설치본에 반영' }).click();
   const ir = page.getByTestId('install-result');
@@ -192,7 +193,8 @@ async function saveFlows(page: Page, sk: ReturnType<typeof prepareSaveKit>) {
   assert.match(it, /종료 코드 0/);
   assert.match(it, /설치본도 0\.0\.2로 맞췄다\./);
   await version.filter({ hasText: '같음' }).waitFor(T);
-  pass('설치본에 반영 → 명령·종료 코드·결과 ok → 상단 "같음"');
+  assert.equal(await page.getByRole('navigation', { name: '세션' }).getByRole('link', { name: '버전 다름' }).count(), 0, '같은데 목록 아래 표시가 남았다');
+  pass('설치본에 반영 → 명령·종료 코드·결과 ok → 설정 머리 "같음"');
   await page.getByRole('button', { name: '닫기' }).click();
   assert.equal(await run.count(), 0);
 

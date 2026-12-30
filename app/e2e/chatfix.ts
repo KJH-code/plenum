@@ -27,6 +27,11 @@ export function replyScript(file: string, sid: string, reply: string) {
     { dir: 'out', msg: TEXT(`msg_${reply.length}`, reply) }, { dir: 'out', msg: RESULT(reply) }, { dir: 'exit', code: 0 }]);
 }
 
+// 답이 n 줄인 긴 대화. 틀이 제자리에 있는지 보는 흐름용
+export function longScript(file: string, sid: string, n: number) {
+  replyScript(file, sid, Array.from({ length: n }, (_, i) => `줄 ${i + 1}`).join('\n\n'));
+}
+
 // 두 턴(sid 세션): 첫 글에 답한 뒤 다음 user 를 기다렸다 다시 답한다. 살아 있는 채팅에 이어하기(전달) 흐름용
 export function twoTurnScript(file: string, sid: string) {
   writeScript(file, [...HELLO, { dir: 'out', msg: INIT(sid) },
