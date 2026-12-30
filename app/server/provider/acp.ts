@@ -15,7 +15,8 @@ export interface OptionRow {
   scope: PermissionOption['scope'];
   note?: string;                              // 골랐을 때 알아야 할 것. 카드 설명에 넣는다
 }
-export interface OptionTable { adapter?: string; version?: string; options: OptionRow[] }
+// words: 어댑터가 늘 같은 글자로 보내는 말 → 카드에 쓸 우리말. 글자가 똑같을 때만 바꾼다. ''는 카드 제목이 이미 하는 말이라 안 보인다
+export interface OptionTable { adapter?: string; version?: string; options: OptionRow[]; words?: Record<string, string> }
 
 export interface AcpModel { id: string; label: string; efforts: string[]; isDefault: boolean }
 export interface AcpDriverOptions {
@@ -638,13 +639,14 @@ export function createAcpDriver(o: AcpDriverOptions): AcpDriver {
     // 카드는 입력과 첫 diff 만 그린다 → 나머지 diff 는 입력에 넣고, 입력에 없는 말(네트워크 주소 등)은 설명에 넣는다
     if (t.diffs.length > 1) input = { ...(isObj(input) ? input : { input }), otherChanges: t.diffs.slice(1) };
     const blind = [...new Set(t.paths)].filter((x) => !t.diffs.some((d) => d.path === x));
+    const say = (s: string) => { const w = o.options?.words; return w && own(w, s) && typeof w[s] === 'string' ? w[s] : s; };
     const notes: (string | null)[] = [
-      command === null && isObj(input) && input.title !== t.title ? t.title : null,
+      command === null && isObj(input) && input.title !== t.title && t.title !== null ? say(t.title) : null,
       command !== null && t.title !== null && !command.includes(t.title) ? t.title : null,
       ...t.texts,
       t.kind === 'edit' && !hasInput(t.rawInput) && (blind.length || !t.diffs.length) ? `바뀌는 내용을 받지 못했다${blind.length ? `: ${blind.join(', ')}` : ''}` : null,
       allowNote,
-      session !== null && sessionName ? `이 세션 동안 허용의 뜻: ${sessionName}` : null,
+      session !== null && sessionName ? `이 세션 동안 허용의 뜻: ${say(sessionName)}` : null,
       allow === null ? '한 번만 허용하는 선택지가 없어 Plenum 에서는 허용할 수 없다' : null,
     ];
 

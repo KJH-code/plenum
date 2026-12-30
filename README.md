@@ -112,7 +112,7 @@ git clone https://github.com/KJH-code/plenum && cd plenum/app && npm ci && npm s
 
 - 거부하면 그 명령만이 아니라 Codex의 이번 작업도 멈춘다. 적은 이유는 다음 글과 함께 간다
 - Codex 세션에는 터미널로 열기와 `/jh-kit:start` 단추가 없다
-- 지금까지는 가짜 모델 서버로만 시험했다. **진짜 ChatGPT 계정과 Windows에서는 아직 안 돌려 봤다**
+- 모델만 가짜로 두고 진짜 Codex를 CI의 ubuntu·windows에서 돌린다(대화, 허용·거부, 한글 이름 파일 고치기, 중단, 이어하기, 끝난 뒤 남는 프로세스 0). **진짜 ChatGPT 계정으로는 아직 안 돌려 봤다**
 
 ## 개발
 
@@ -122,12 +122,13 @@ npm test
 
 ```bash
 cd app && npm run typecheck && npm test && npm run e2e
+CODEX_PATH=<codex 실행 파일> npm run e2e:codex   # 진짜 Codex + 가짜 모델
 ```
 
 Node 18 이상 (컴파일러), Node 20.19 이상 (앱). GitHub Actions가 ubuntu·windows에서 한글 이름 임시 폴더로 돌린다(`.github/workflows/test.yml`).
 
 ## 남은 일 (3단계 리뷰 하·노트북 확인, 0.3.x)
-- Codex: 터미널로 열기. 진짜 ChatGPT 계정과 Windows에서 돌려 보기
+- Codex: 터미널로 열기. 진짜 ChatGPT 계정으로 돌려 보기(한도 숫자, 실제 모델의 답)
 - Codex: 시작에 실패하면 쓴 글이 입력창으로 돌아오는데, 실패를 알기 전에 다른 화면으로 가면 안 돌아온다
 - 끝난 채팅과 이벤트 버퍼가 서버가 도는 동안 메모리에 계속 남는다 — 개수·시간 상한을 두고 버리기
 - PowerShell 세션 허용: Plenum 이 (도구 Bash·PowerShell, description 뺀 입력, 실제 폴더, blocked_path)를 기억해 같은 요청을 카드 없이 대신 허용하게 바꿨다(D안). 실제 폴더는 Plenum 이 채팅에 붙인 PreToolUse 훅(`--include-hook-events` + `--settings`)이 알려 준 셸 cwd. 노트북 녹화 07(2026-11-26, claude 2.1.248)에서 훅 cwd 가 `Set-Location` 을 따라가는 것까지 확인했고 계약 테스트가 재생한다
@@ -158,7 +159,7 @@ Node 18 이상 (컴파일러), Node 20.19 이상 (앱). GitHub Actions가 ubuntu
 ### 0.5.0
 - Codex 채팅: 새 세션 화면에서 "누구한테 맡길까?"로 Claude와 Codex를 고른다. 안 깔림·업데이트 필요·로그인 필요를 구분해 알리고, `다시 확인`을 누르거나 창으로 돌아오면 다시 본다. 확인이 늦어도 글은 바로 쓸 수 있다
 - 모델·노력도를 AI마다 따로 기억한다. 이어하기는 그 세션의 AI로 간다. 왼쪽 목록에 AI 표시(Claude 동그라미, Codex 네모)
-- 승인 카드가 Codex의 명령·파일 고치기를 읽는다: 여러 파일의 바뀌는 내용을 모두 보이고, 거부하면 작업도 멈춘다고 알린다
+- 승인 카드가 Codex의 명령·파일 고치기를 읽는다: 여러 파일의 바뀌는 내용을 모두 보이고, 거부하면 작업도 멈춘다고 알린다. 바뀌는 내용에서 그대로인 줄은 회색으로 나온다(Claude 카드도)
 - 한도는 AI마다 따로 본다. 한쪽이 막혀도 다른 쪽으로 보낼 수 있다
 
 ### 0.4.0

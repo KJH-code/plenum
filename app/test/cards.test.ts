@@ -180,8 +180,14 @@ it('바뀌는 줄 20줄까지는 펼치고, 21줄부터 접고 줄 수를 말한
   expect(w(lines(20))).toMatch(/<details class="c-diff" open=""/);
   expect(w(`${lines(20)}\n`)).toMatch(/<details class="c-diff" open=""/);
   expect(w(lines(21))).toMatch(/<details class="c-diff"><summary>바뀌는 내용 보기 \+21줄<\/summary>/);
-  expect(textOf(render('Edit', { file_path: '/p/a', old_string: lines(11), new_string: lines(10) }))).toContain('+10줄 −11줄');
-  expect(render('Edit', { file_path: '/p/a', old_string: lines(10), new_string: lines(10) })).toContain('open=""');
+  const other = (n: number) => lines(n).replaceAll('줄', '다른 줄');
+  expect(textOf(render('Edit', { file_path: '/p/a', old_string: lines(11), new_string: other(10) }))).toContain('+10줄 −11줄');
+  expect(render('Edit', { file_path: '/p/a', old_string: lines(10), new_string: other(10) })).toContain('open=""');
+  // 안 바뀐 줄은 지움·더함으로 세지 않지만 보이는 줄에는 든다
+  expect(textOf(render('Edit', { file_path: '/p/a', old_string: `${lines(25)}\n끝`, new_string: `${lines(25)}\n마지막` }))).toContain('바뀌는 내용 보기 +1줄 −1줄');
+  const small = render('Edit', { file_path: '/p/a', old_string: '앞\n가운데\n뒤', new_string: '앞\n바뀜\n뒤' });
+  expect([...small.matchAll(/<div class="(same|del|add)">(.*?)<\/div>/g)].map((m) => `${m[1]}:${m[2]}`)).toEqual(['same:  앞', 'del:- 가운데', 'add:+ 바뀜', 'same:  뒤']);
+  expect(textOf(render('Edit', { file_path: '/p/a', old_string: '앞\n뒤', new_string: '앞\n뒤\n' }))).toContain('마지막 줄 끝의 줄바꿈도 바뀐다');
   expect(w('')).toContain('내용이 비어 있다');
 });
 

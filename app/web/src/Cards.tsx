@@ -1,5 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { Card, CardReply, Question, SessionRule } from './api';
+import { diffRows } from './linediff';
 import { hasHidden, safeParts } from './safetext';
 
 // 카드 답 결과 (card-resolved). null 이면 아직 답하지 않음
@@ -254,6 +255,7 @@ function viewOf(card: PermCard): View {
   }
   // 줄바꿈 문자는 화면에 안 보인다. 바뀌면 말한다(셸 스크립트는 \r\n 이면 안 돈다)
   if (v.hunks.some((h) => h.old.includes('\n') && h.new.includes('\n') && h.old.includes('\r\n') !== h.new.includes('\r\n'))) v.notes.push('줄바꿈 문자(CRLF·LF)도 바뀐다. 아래 글에서는 안 보인다');
+  if (v.hunks.some((h) => h.old !== '' && h.new !== '' && h.old.endsWith('\n') !== h.new.endsWith('\n'))) v.notes.push('마지막 줄 끝의 줄바꿈도 바뀐다. 아래 글에서는 안 보인다');
   if (v.desc !== null && [v.body, baseName(v.body)].includes(v.desc.trim())) v.desc = null; // 이미 보이는 글
   v.others = Object.keys(input).filter((k) => !shown.has(k)).map((name) => ({ name, value: valueText(input[name]) }));
   return v;
@@ -340,16 +342,14 @@ function Clip({ tag = 'code', className = 'cmd', label, children }: { tag?: 'cod
   );
 }
 
-// 바뀌는 줄. 끝의 줄바꿈은 줄로 세지 않는다
-const lineCount = (s: string) => (s === '' ? 0 : s.split(/\r?\n/).length - (s.endsWith('\n') ? 1 : 0));
 const OPEN_LINES = 20;
+const SIGN_CLASS = { '-': 'del', '+': 'add', ' ': 'same' };
 function Diff({ hunks }: { hunks: Hunk[] }) {
-  const rows = (s: string, sign: '-' | '+') => (s === '' ? null : s.split(/\r?\n/).map((l, i) => <div key={`${sign}${i}`} className={sign === '-' ? 'del' : 'add'}>{sign} <Safe text={l} /></div>));
   return (
     <Clip tag="div" className="diff" label="바뀌는 내용">
       {hunks.map((h, i) => [
         h.head !== null && <div key={`h${i}`} className="dfile"><Safe text={h.head} /></div>,
-        rows(h.old, '-'), rows(h.new, '+'),
+        diffRows(h.old, h.new).map((r, j) => <div key={`${i}-${j}`} className={SIGN_CLASS[r.sign]}>{r.sign} <Safe text={r.text} /></div>),
         h.old === '' && h.new === '' && <div key={`e${i}`} className="dfile">내용이 비어 있다</div>,
       ])}
     </Clip>
@@ -358,8 +358,9 @@ function Diff({ hunks }: { hunks: Hunk[] }) {
 
 // 무엇을 허용하는지 전부. 묻는 카드와 답한 카드(펼쳤을 때)가 같이 쓴다
 function What({ v, done = false }: { v: View; done?: boolean }) {
-  const plus = v.hunks.reduce((n, h) => n + lineCount(h.new), 0), minus = v.hunks.reduce((n, h) => n + lineCount(h.old), 0);
-  const long = plus + minus > OPEN_LINES;
+  const rows = v.hunks.flatMap((h) => diffRows(h.old, h.new));
+  const plus = rows.filter((r) => r.sign === '+').length, minus = rows.filter((r) => r.sign === '-').length;
+  const long = rows.length > OPEN_LINES;
   const small = v.others.every((o) => !/[\r\n]/.test(o.value)) && v.others.reduce((n, o) => n + o.name.length + o.value.length, 0) <= 100;
   return (
     <>

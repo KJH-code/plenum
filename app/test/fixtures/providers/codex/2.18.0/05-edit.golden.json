@@ -103,7 +103,7 @@
      "new": "새 파일\n"
     }
    ],
-   "reason": "Edit files\n이 세션 동안 허용의 뜻: Yes, and don't ask again for these files",
+   "reason": "이 세션 동안 허용의 뜻: 이 파일들은 다시 묻지 않는다",
    "ext": {
     "acp": {
      "remembers": false
