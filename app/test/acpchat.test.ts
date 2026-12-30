@@ -3,12 +3,13 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
 import { chatEnv, createChatManager, type ChatManager, type ChatManagerOptions } from '../server/chat.ts';
 import { providerGate, type Card, type ChatEvent, type ProviderMeter } from '../server/chatTypes.ts';
 import { defaultConfig, saveConfig } from '../server/config.ts';
 import { addPid, cleanupOrphans, isAlive, procStartTime, readPids } from '../server/proc.ts';
 import { APP_DIR, loadOptionTable } from '../server/provider/config.ts';
+import { createHelpers } from '../server/provider/helper.ts';
 import { readLimits, readProviderLimits, readSessions, saveLimits, saveProviderLimits } from '../server/store.ts';
 import { makeFakeAcp, steps } from './fakeacp.ts';
 import { makeFakeStreamClaude } from './fakeclaudeStream.ts';
@@ -452,6 +453,38 @@ describe('지난 세션 API', () => {
     }
     expect(s.acp.argsCalls()).toHaveLength(1);
     expect((await srv.get('/api/sessions')).loading).toBeUndefined();
+  });
+
+  it('화면이 목록을 자주 불러도 도우미는 다시 묻지 않는다. 채팅이 끝났거나 쓸 수 있게 됐으면 바로 묻는다', async () => {
+    const s = setup();
+    const h = createHelpers({ cfgDir: s.cfgDir, env: s.env, idleMs: 100 });
+    onTestFinished(() => h.shutdown());
+    const spawned = () => s.acp.argsCalls().length;
+    const quiet = async () => { for (let i = 0; i < 4; i++) { h.refresh(); await sleep(100); } };
+    h.refresh();
+    await until(() => spawned() === 1 && !h.loading().length, '받음');
+    await until(() => !isAlive(s.acp.argsCalls()[0].pid), '꺼짐');
+    h.ready('codex'); // 이미 잘 받았으면 아무 일도 없다
+    await quiet();
+    expect(spawned()).toBe(1);
+    h.stale('codex');
+    h.refresh();
+    await until(() => spawned() === 2, '채팅이 끝난 뒤 다시 받음');
+  });
+
+  it('로그인 안 돼서 못 받은 목록은 로그인을 확인하면 바로 받는다', async () => {
+    const s = setup({ FAKE_ACP_LOGIN: 'needed' });
+    const h = createHelpers({ cfgDir: s.cfgDir, env: s.env });
+    onTestFinished(() => h.shutdown());
+    const spawned = () => s.acp.argsCalls().length;
+    h.refresh();
+    await until(() => spawned() === 1 && !h.loading().length, '못 받음');
+    h.refresh();
+    await sleep(200);
+    expect(spawned()).toBe(1);
+    h.ready('codex');
+    h.refresh();
+    await until(() => spawned() === 2, '다시 받음');
   });
 });
 

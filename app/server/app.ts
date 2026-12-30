@@ -202,7 +202,9 @@ export function createHandler(opts: ServerOptions = {}) {
 
     // 쓸 수 있는 AI 목록. 30초 캐시, ?fresh=1 이면 새로 본다
     if (a === 'providers' && !b && method === 'GET') {
-      return send(res, 200, await providers.list(new URL(req.url || '/', 'http://127.0.0.1').searchParams.get('fresh') === '1'));
+      const found = await providers.list(new URL(req.url || '/', 'http://127.0.0.1').searchParams.get('fresh') === '1');
+      for (const x of found.providers) if (!x.problem) helpers.ready(x.id); // 방금 로그인했으면 지난 세션도 바로 받는다
+      return send(res, 200, found);
     }
 
     if (a === 'versions' && method === 'GET') {

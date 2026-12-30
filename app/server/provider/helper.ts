@@ -19,8 +19,10 @@ import { launchFor, pidMatch } from './launch.ts';
 const IDLE_MS = 60000;
 const CALL_MS = 15000;       // 요청 하나
 const LOAD_MS = 30000;       // 긴 기록 재생
-const REFRESH_MS = 5000;     // 이보다 자주 새로 받지 않는다
-const RETRY_MS = 30000;      // 실패·로그인 안 됨이면 이만큼 쉰다
+// 화면은 10초마다 목록을 부른다. 도우미 하나가 메모리 약 190MB 를 쓰고 codex 는 뜰 때마다 GitHub 에 플러그인 목록을 묻는다(codex 0.180.0 으로 잼)
+// → 5분에 한 번만 받고 그사이에는 끈다. 채팅이 목록을 바꿨거나 로그인을 확인했으면 stale() 로 바로 받는다
+const REFRESH_MS = 5 * 60000;
+const RETRY_MS = 5 * 60000;  // 실패·로그인 안 됨이면 이만큼 쉰다
 const CLOSE_MS = 3000;       // stdin 을 닫고 스스로 끝나기를 기다리는 시간(codex-acp 2.18.0 은 약 2초)
 const MAX_PAGES = 20;
 
@@ -34,6 +36,7 @@ export interface Helpers {
   refresh(): void;                                               // 뒤에서 새로 받는다(기다리지 않는다)
   loading(): string[];                                           // 처음이거나 옛것이 된 목록을 지금 받고 있는 AI
   stale(provider: string): void;                                 // 채팅이 목록을 바꿨다 → 다음 refresh 는 바로 받는다
+  ready(provider: string): void;                                 // 쓸 수 있는 것을 확인했다 → 앞서 못 받았으면 다음 refresh 는 바로 받는다
   sessionsOf(projectPath: string): PastSession[];                // 지금 가진 값
   find(projectPath: string, sid: string, provider?: string): Promise<PastSession | null>; // 가진 값에 없으면 새로 받아 본다
   transcript(s: PastSession): Promise<TranscriptItem[]>;
@@ -203,7 +206,7 @@ export function createHelpers(o: HelperOptions): Helpers {
 
   function refreshOne(h: Helper, force = false): Promise<void> {
     if (h.running) return h.running;
-    if (stopped || (!force && Date.now() - h.triedAt < (h.failed ? retryMs : h.stale ? 0 : refreshMs))) return Promise.resolve();
+    if (stopped || (!force && Date.now() - h.triedAt < (h.stale ? 0 : h.failed ? retryMs : refreshMs))) return Promise.resolve();
     h.triedAt = Date.now();
     h.urgent = h.first || h.stale;
     h.stale = false;
@@ -268,6 +271,7 @@ export function createHelpers(o: HelperOptions): Helpers {
     refresh() { if (!stopped) for (const h of list()) void refreshOne(h); },
     loading: () => [...helpers.values()].filter((h) => h.running && h.urgent).map((h) => h.cfg.id).sort(),
     stale(provider) { const h = helpers.get(provider); if (h) h.stale = true; },
+    ready(provider) { const h = helpers.get(provider); if (h?.failed) h.stale = true; },
     sessionsOf,
     async find(projectPath, sid, provider) {
       const hit = () => sessionsOf(projectPath).find((s) => s.id === sid && (provider === undefined || s.provider === provider)) ?? null;
