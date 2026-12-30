@@ -68,6 +68,9 @@ async function deadPid(): Promise<number> {
   await new Promise((r) => p.once('exit', r));
   return p.pid!;
 }
+// 없는 소유 서버의 pid. 막 끝난 진짜 pid(deadPid)를 쓰면 Windows 가 그 프로세스를 잠깐 더 들고 있거나 번호를 다시 써서
+// isAlive 가 true → "소유 서버가 살아 있다"로 건너뛰어 가끔 실패할 수 있다(2026-12-24 main CI). 어느 OS 에도 없는 큰 번호를 쓴다
+const NO_OWNER = 2147483644;
 const sleeper = () => spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: process.platform !== 'win32' });
 const kill = (p: ChildProcess) => { try { p.kill('SIGKILL'); } catch { /* 무시 */ } };
 function rewrite(cfgDir: string, f: (e: any) => any) {
@@ -97,7 +100,7 @@ it('cleanupOrphans: 소유 서버가 없고 시작 시각이 같으면 claude �
   const cfgDir = path.join(dir, '설정');
   const { child: orphan, grand } = await orphanClaude(dir);
   const other = sleeper();
-  const dead = await deadPid();
+  const dead = NO_OWNER;
   try {
     await addPid(cfgDir, orphan.pid!, { ownerPid: dead });
     await addPid(cfgDir, other.pid!, { ownerPid: dead });
@@ -134,7 +137,7 @@ it('cleanupOrphans: 시작 시각이 기록과 다르면(pid 재사용) 또는 �
   const dir = root();
   const cfgDir = path.join(dir, '설정');
   const { child: orphan, grand } = await orphanClaude(dir);
-  const dead = await deadPid();
+  const dead = NO_OWNER;
   try {
     await addPid(cfgDir, orphan.pid!, { ownerPid: dead });
     rewrite(cfgDir, (e) => ({ ...e, procStart: e.procStart - 60000 })); // 다른 프로세스였던 기록
@@ -161,7 +164,7 @@ it('cleanupOrphans: 시작 시각을 못 읽으면(null) 소유 서버가 없고
   const dir = root();
   const cfgDir = path.join(dir, '설정');
   const { child: orphan, grand } = await orphanClaude(dir);
-  const dead = await deadPid();
+  const dead = NO_OWNER;
   try {
     await addPid(cfgDir, orphan.pid!, { ownerPid: dead });
     const recorded = readPids(cfgDir)[0].procStart;
@@ -188,8 +191,8 @@ it('cleanupOrphans: 시작 시각을 못 읽으면(null) 소유 서버가 없고
 it('cleanupOrphans: 시작 시각을 못 읽어 남긴 항목도 프로세스가 없으면 지운다', async () => {
   const dir = root();
   const cfgDir = path.join(dir, '설정');
-  const dead = await deadPid();
-  const gonePid = await deadPid();
+  const dead = NO_OWNER;
+  const gonePid = NO_OWNER - 4; // 끝난 채팅: 이것도 Windows 가 잠깐 들고 있을 수 있어 없는 번호로
   await addPid(cfgDir, gonePid, { ownerPid: dead });
   rewrite(cfgDir, (e) => ({ ...e, procStart: Date.now() }));
   const asked: number[] = [];
@@ -241,6 +244,29 @@ it('addPid: 기본 소유자는 이 서버, ownerStart 는 이 서버의 시작 
   } finally { kill(p); }
 });
 
+it('cleanupOrphans: 명령줄을 못 읽으면(null) 안 죽이고 항목도 남긴다, 다음에 읽히면 죽인다. 그사이 끝났으면 항목만 지운다', async () => {
+  const dir = root();
+  const cfgDir = path.join(dir, '설정');
+  const { child: orphan, grand } = await orphanClaude(dir);
+  try {
+    await addPid(cfgDir, orphan.pid!, { ownerPid: NO_OWNER });
+    const before = readPids(cfgDir);
+    expect(before[0].procStart, '고아의 시작 시각을 못 읽었다(PowerShell 실패)').not.toBeNull();
+    expect(await cleanupOrphans(cfgDir, process.platform, procStartTime, async () => null)).toBe(0);
+    expect(isAlive(orphan.pid!)).toBe(true);
+    expect(readPids(cfgDir)).toEqual(before);
+    // 대조군: 읽히면 죽이고 지운다
+    expect(await cleanupOrphans(cfgDir)).toBe(1);
+    expect(await gone(orphan.pid!)).toBe(true);
+    expect(readPids(cfgDir)).toEqual([]);
+  } finally { kill(orphan); try { process.kill(grand, 'SIGKILL'); } catch { /* 무시 */ } }
+  // 명령줄을 읽는 사이 끝난 프로세스: 남길 이유가 없다
+  const p = sleeper();
+  await addPid(cfgDir, p.pid!, { ownerPid: NO_OWNER });
+  expect(await cleanupOrphans(cfgDir, process.platform, procStartTime, async () => { kill(p); await gone(p.pid!); return null; })).toBe(0);
+  if (!isAlive(p.pid!)) expect(readPids(cfgDir)).toEqual([]);
+});
+
 // 정리하는 동안 다른 서버가 파일을 바꾼 흉내: 시작 시각 읽기 안에서 파일을 고친다
 it('cleanupOrphans: 마지막 쓰기는 파일을 다시 읽어 이번에 지운 항목만 뺀다(그사이 다른 서버의 지움·더함·procStart 채움 유지)', async () => {
   const dir = root();
@@ -249,13 +275,14 @@ it('cleanupOrphans: 마지막 쓰기는 파일을 다시 읽어 이번에 지운
   const owner = sleeper(); // 다른 서버(살아 있음)
   const other1 = sleeper();
   const other2 = sleeper();
-  const dead = await deadPid();
+  const dead = NO_OWNER;
   try {
     await addPid(cfgDir, orphan.pid!, { ownerPid: dead });
     await addPid(cfgDir, other1.pid!, { ownerPid: owner.pid! });
     await addPid(cfgDir, other2.pid!, { ownerPid: owner.pid! });
     rewrite(cfgDir, (e) => (e.pid === other2.pid ? { ...e, procStart: null } : e));
     const recorded = readPids(cfgDir).find((e) => e.pid === orphan.pid)!.procStart;
+    expect(recorded, '고아의 시작 시각을 못 읽었다(PowerShell 실패)').not.toBeNull();
     const file = path.join(cfgDir, 'chat-pids.json');
     const added = { pid: 4242424, startedAt: 1, ownerPid: owner.pid!, ownerStart: null, procStart: 7 };
     let touched = false;
@@ -312,7 +339,7 @@ it('cleanupOrphans: 시작 시각·소유 서버 조건이 다 맞아도 채팅 
   const script = path.join(appDir, 'claude.js');
   fs.writeFileSync(script, 'setInterval(() => {}, 1000)');
   const desktop = spawn(process.execPath, [script, '--type=renderer'], { stdio: 'ignore', detached: process.platform !== 'win32' });
-  const dead = await deadPid();
+  const dead = NO_OWNER;
   try {
     await addPid(cfgDir, desktop.pid!, { ownerPid: dead });
     expect(readPids(cfgDir)[0].procStart).not.toBeNull(); // 시작 시각은 맞는다 — 명령줄만 다르다
