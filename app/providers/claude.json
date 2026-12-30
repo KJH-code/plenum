@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "id": "claude",
+  "name": "Claude Code",
+  "driver": "claude-stream",
+  "command": { "bin": "claude" },
+  "install": [{ "npm": "@anthropic-ai/claude-code", "role": "cli", "watch": "claude" }],
+  "minVersion": "2.1.248",
+  "models": [],
+  "auth": { "loginHint": "터미널에서 claude 를 열고 /login" },
+  "limits": { "policy": "any" }
+}
