@@ -1,1 +1,5 @@
 * text=auto eol=lf
+# 받은 그대로 둔다(줄바꿈 변환 금지) — sha256 을 대조한다
+app/vendor/codex-acp/index.js -text linguist-vendored
+app/vendor/codex-acp/package.json -text linguist-vendored
+app/vendor/codex-acp/LICENSE -text linguist-vendored

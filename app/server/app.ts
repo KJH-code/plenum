@@ -1,7 +1,7 @@
 // 로컬 HTTP 서버. 127.0.0.1에만 묶는다.
 // 다른 사이트가 브라우저를 통해 이 서버를 부르지 못하게: Host가 127.0.0.1/localhost가 아니면 거부(DNS rebinding),
 // 바꾸는 요청(POST·PUT·DELETE)은 X-Plenum 헤더가 있어야 한다(사용자 정의 헤더는 CORS preflight가 필요한데 응답하지 않는다).
-// GET 이어도 부작용이 있는 것(/api/kit/remote 는 git fetch, /api/claude/capabilities 는 claude --version 실행)은 같은 헤더가 있어야 한다.
+// GET 이어도 부작용이 있는 것(/api/kit/remote 는 git fetch, /api/claude/capabilities 는 claude --version 실행, /api/providers 는 AI 마다 감지 실행)은 같은 헤더가 있어야 한다.
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -23,6 +23,7 @@ import { handleActivity } from './activityRoutes.ts';
 import type { ChatRegistry } from './chatTypes.ts';
 import { createChatManager, type ChatDeps, type ChatManager } from './chat.ts';
 import { handleChat } from './chatRoutes.ts';
+import { createProviders } from './provider/detect.ts';
 
 const DIST = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist');
 const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json', '.woff2': 'font/woff2', '.png': 'image/png' };
@@ -101,6 +102,7 @@ export function createHandler(opts: ServerOptions = {}) {
   const cfgDir = opts.cfgDir ?? configDir(opts.env);
   const env = opts.env ?? process.env;
   const launcher = opts.launcher ?? launch;
+  const providers = createProviders({ cfgDir, env });
   // 모듈 연결: 채팅 ↔ 작동 중(터미널에서 열린 세션은 채팅 이어하기를 막고, 채팅 세션 훅은 작동 중이 무시) ↔ 지난 세션(running)
   const kitModel = opts.workerModel ?? ((t: string) => workerModel(cfgDir, t));
   let activityRef: ReturnType<typeof createActivity> | null = null;
@@ -120,7 +122,7 @@ export function createHandler(opts: ServerOptions = {}) {
 
   async function api(req: http.IncomingMessage, res: http.ServerResponse, parts: string[]) {
     const method = req.method || 'GET';
-    const needsHeader = method !== 'GET' || (parts[0] === 'kit' && parts[1] === 'remote') || (parts[0] === 'claude' && parts[1] === 'capabilities');
+    const needsHeader = method !== 'GET' || (parts[0] === 'kit' && parts[1] === 'remote') || (parts[0] === 'claude' && parts[1] === 'capabilities') || parts[0] === 'providers';
     if (needsHeader && req.headers['x-plenum'] !== '1') throw new UserError(403, 'X-Plenum 헤더가 없는 요청');
     const cfg = loadConfig(cfgDir);
     const [a, b, c] = parts;
@@ -180,6 +182,11 @@ export function createHandler(opts: ServerOptions = {}) {
         if (!r.ok) throw new UserError(500, `에디터를 못 열었다 (${cfg.editorCommand}): ${r.message} — 설정 › 일반에서 에디터 명령을 확인`);
         return send(res, 200, { ok: true });
       }
+    }
+
+    // 쓸 수 있는 AI 목록. 30초 캐시, ?fresh=1 이면 새로 본다
+    if (a === 'providers' && !b && method === 'GET') {
+      return send(res, 200, await providers.list(new URL(req.url || '/', 'http://127.0.0.1').searchParams.get('fresh') === '1'));
     }
 
     if (a === 'versions' && method === 'GET') {
