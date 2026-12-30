@@ -111,6 +111,8 @@ Node 18 이상 (컴파일러), Node 20.19 이상 (앱). GitHub Actions가 ubuntu
 - 계약 테스트 decode 검사의 거부 답은 녹화 문구 전체를 이유로 넘겨 문구가 겹친다(모양만 비교해서 영향 없음, 0.4.0-dev 전부터)
 - 계약 테스트는 `providers/claude/` 만 돈다 — 다른 제공자 폴더가 생기면 (a) 에 넣기
 - `main.ts` 의 SIGINT·SIGHUP 연결(그리고 `node --import tsx` 신호 전달)을 자동 테스트로 검사하기(지금은 수동 측정만)
+- 고아 정리(`cleanupOrphans`)가 끝난 뒤에 서버가 포트를 연다. Windows 에서 PowerShell 이 계속 못 읽는 PC 면 남은 항목 하나에 최대 60초(15초 제한 × 4번)까지 시작이 늦어질 수 있다 — 포트를 먼저 열고 정리는 뒤에서 하기
+- 고아를 놓칠 수 있는 경우 둘(코드로만 의심, 재현 전): Linux 는 시작 시각을 `/proc/stat` btime 으로 계산해 시계가 2초 넘게 보정되면 다른 프로세스로 본다 / macOS `ps -o command=` 에 `-ww` 가 없어 긴 명령줄이 잘리면 채팅 claude 로 못 알아본다
 - (0.3.x) 도구 한 줄 요약이 `command` 를 Bash 에서만 읽어 PowerShell 도구 줄이 "PowerShell" 만 나온다 — `command` 가 있는 도구는 다 명령을 붙이기(노트북 2026-11-15)
 - (0.3.x) 설치본 비교가 Claude Code 관리 파일까지 센다: 캐시 폴더의 `.in_use/<pid>`(세션마다)·`.orphaned_at`(새 버전 설치 때) 때문에 파일 수가 54→56→57 로 늘고 "내용 다름" 오표시 → 비교에서 점으로 시작하는 Claude Code 관리 항목 제외(노트북 2026-11-15)
 - (0.3.x) 설정 › kit 에 "다시 확인" 버튼 — kit 레포를 pull 한 뒤 새로고침해야 소스 버전이 갱신된다(노트북 2026-11-15)
@@ -121,6 +123,8 @@ Node 18 이상 (컴파일러), Node 20.19 이상 (앱). GitHub Actions가 ubuntu
 - 앱 내부: Claude 채팅 해석을 드라이버(`app/server/provider/claude.ts`, 내부 이벤트 모델 `provider/events.ts`)로 옮겼다. 화면·API는 그대로. 녹화 fixture는 `app/test/fixtures/providers/claude/2.1.323/`, 계약 테스트 `app/test/contract.test.ts`. 컴파일러(루트 패키지)는 바뀌지 않아 0.3.1 그대로
 - PowerShell 도 "이 세션 동안 허용"이 듣는다: Plenum 이 같은 요청을 기억해 대신 허용(폴더는 Plenum 이 붙인 PreToolUse 훅이 알려 준 실제 cwd, nonce 로 흉내 막음, 모르면 자동 허용 안 함). 기억하는 카드는 "허용 · 이 세션 동안 같은 명령은 Plenum이 대신 허용"
 - 녹화 도구 `tools/probe/`(record·redact·scan, 스트리밍 조각 이어 붙여 치환·검사), 녹화 07 `providers/claude/2.1.248/`, 계약 테스트가 버전 폴더 여러 개와 폴더 훅 재생을 지원. 루트에서도 `npm run probe`·`probe:redact`·`probe:scan`(위임 — 경로 인자는 `app/` 기준이라 `../tools/probe/…` 꼴로)
+- 고아 정리: 명령줄을 못 읽었거나 종료를 시켰는데 안 죽었으면 기록(`chat-pids.json`)을 남기고 다음 시작 때 다시 본다. 서버를 끌 때도 죽은 것을 확인한 것만 지운다. Windows 의 시작 시각·명령줄 읽기는 한 번 더 시도한다
+- 모델 목록에 fable
 
 ### 0.3.2
 - 컴파일러: `providers.yaml` 검증(칸은 `id`·`used_by`만 — `headless` 같은 실행 방법 칸은 ERROR, `used_by`에 없는 워커·id 형식·중복 ERROR)과 출력 루트 `providers.json`(schema 1) 생성. 앱의 워커 화면은 옛 kit 의 `headless` 칸을 빼고 읽어서 그대로 열린다(빌드·저장은 kit 레포가 고정한 컴파일러가 하므로 영향 없음)
