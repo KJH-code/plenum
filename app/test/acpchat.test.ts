@@ -1,0 +1,560 @@
+// 채팅 매니저·서버 API 가 ACP(Codex)를 다루는지: 가짜 에이전트(fakeacp.ts)를 어댑터 자리에 넣고 돌린다. 임시 폴더는 한글·공백 이름.
+import { spawn, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { chatEnv, createChatManager, type ChatManager, type ChatManagerOptions } from '../server/chat.ts';
+import { providerGate, type Card, type ChatEvent, type ProviderMeter } from '../server/chatTypes.ts';
+import { defaultConfig, saveConfig } from '../server/config.ts';
+import { addPid, cleanupOrphans, isAlive, procStartTime, readPids } from '../server/proc.ts';
+import { APP_DIR, loadOptionTable } from '../server/provider/config.ts';
+import { readLimits, readProviderLimits, readSessions, saveLimits, saveProviderLimits } from '../server/store.ts';
+import { makeFakeAcp, steps } from './fakeacp.ts';
+import { makeFakeStreamClaude } from './fakeclaudeStream.ts';
+import { makeFakeCodex } from './fakecodex.ts';
+import { APP, inProcess, tmpDir } from './helpers.ts';
+
+const X = { 'X-Plenum': '1' };
+const CODEX = { provider: 'codex' };
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+async function until(f: () => boolean | Promise<boolean>, what = '조건', ms = 10000) {
+  const end = Date.now() + ms;
+  while (!(await f())) { if (Date.now() > end) throw new Error(`시간 안에 안 됨: ${what}`); await sleep(20); }
+}
+const cleanups: (() => Promise<unknown>)[] = [];
+const spawned: ReturnType<typeof makeFakeAcp>[] = [];
+afterEach(async () => {
+  for (const f of cleanups.splice(0).reverse()) await f();
+  // 어느 테스트도 어댑터 프로세스를 남기지 않는다
+  for (const pid of spawned.splice(0).flatMap((a) => a.argsCalls().map((c) => c.pid))) await until(() => !isAlive(pid), `pid ${pid} 종료`);
+});
+
+function setup(extra: Record<string, string> = {}) {
+  const root = tmpDir('홍길동 코덱스-');
+  const dir = path.join(root, '내 프로젝트');
+  fs.mkdirSync(dir);
+  const cfgDir = path.join(root, '설정');
+  saveConfig({ ...defaultConfig(), projects: [{ id: 'p1', name: '내 프로젝트', path: dir, source: 'local' }] }, cfgDir);
+  const acp = makeFakeAcp(path.join(root, '가짜 acp'));
+  spawned.push(acp);
+  const codex = makeFakeCodex(path.join(root, '가짜 codex'));
+  const claude = makeFakeStreamClaude(path.join(root, '가짜 claude'));
+  const base = claude.env({ script: path.join(APP, 'test', 'fixtures', 'providers', 'claude', '2.1.323', '04-agents.jsonl') });
+  const PATH = [codex.bin, base.PATH ?? base.Path].join(path.delimiter);
+  const env: NodeJS.ProcessEnv = { ...acp.env(extra), ...base, PATH, Path: PATH, CODEX_PATH: '', PLENUM_CODEX_ACP: acp.script };
+  return { root, cfgDir, acp, env, project: { id: 'p1', path: dir }, claudeHome: path.join(root, 'claude-home') };
+}
+type Setup = ReturnType<typeof setup>;
+function manager(s: Setup, o: Partial<ChatManagerOptions> = {}) {
+  const m = createChatManager({ cfgDir: s.cfgDir, env: s.env, closeWaitMs: 3000, ...o });
+  cleanups.push(() => m.shutdownAll());
+  return m;
+}
+async function server(s: Setup, o: Parameters<typeof inProcess>[0] = {}) {
+  const srv = await inProcess({ cfgDir: s.cfgDir, env: s.env, claudeHome: s.claudeHome, ...o });
+  cleanups.push(async () => { await srv.handler.chats.shutdownAll(); await srv.close(); });
+  const get = async (url: string) => (await srv.call('GET', url, undefined, X)).body;
+  return { ...srv, get, chats: srv.handler.chats };
+}
+function events(m: ChatManager, id: string): ChatEvent[] {
+  const out: ChatEvent[] = [];
+  m.subscribe(id, 0, (e) => out.push(e))();
+  return out;
+}
+const of = <T extends ChatEvent['type']>(m: ChatManager, id: string, type: T) => events(m, id).filter((e): e is Extract<ChatEvent, { type: T }> => e.type === type);
+const notices = (m: ChatManager, id: string) => of(m, id, 'notice').map((n) => [n.level, n.message]);
+const texts = (m: ChatManager, id: string) => of(m, id, 'assistant-text').map((e) => e.text);
+const states = (m: ChatManager, id: string) => of(m, id, 'state').map((e) => e.state);
+const state = (m: ChatManager, id: string) => m.get(id)!.state;
+const idle = (m: ChatManager, id: string) => until(() => state(m, id) === 'idle', 'idle');
+const ended = (m: ChatManager, id: string) => until(() => state(m, id) === 'ended', 'ended');
+type Perm = Extract<Card, { kind: 'permission' }>;
+async function card(m: ChatManager, id: string, n = 0): Promise<Perm> {
+  await until(() => of(m, id, 'card').length > n, '카드');
+  return of(m, id, 'card')[n].card as Perm;
+}
+const resolved = (m: ChatManager, id: string) => of(m, id, 'card-resolved').map((e) => e.outcome);
+
+describe('대화', () => {
+  it('시작 → 모델·노력도 → 답 → 두 번째 턴. sessions.json 은 안 건드리고 모델 목록을 적어 둔다', async () => {
+    const s = setup();
+    const m = manager(s);
+    const { chat, warnings } = await m.start(s.project, { ...CODEX, text: '안녕', model: 'fake-2', effort: 'medium' });
+    expect(warnings).toEqual([]);
+    expect(chat).toMatchObject({ provider: 'codex', state: 'starting', title: '안녕', model: 'fake-2', effort: 'medium' });
+    const id = chat.chatId;
+    await idle(m, id);
+    expect(m.get(id)).toMatchObject({ provider: 'codex', model: 'fake-2', version: '2.18.0' });
+    expect(m.get(id)!.sessionId).toMatch(/^fake-/);
+    m.send(id, '하나 더');
+    expect(state(m, id)).toBe('running');
+    await idle(m, id);
+    expect(texts(m, id)).toEqual(['끝났다', '끝났다']);
+    expect(notices(m, id)).toEqual([]);           // 어댑터 버전은 Claude 최소 버전과 견주지 않는다
+    expect(readSessions(s.cfgDir)).toEqual({});
+    expect(JSON.parse(fs.readFileSync(path.join(s.cfgDir, 'provider-models.json'), 'utf8')).codex.models.map((x: any) => x.id)).toEqual(['fake-1', 'fake-2']);
+    const call = s.acp.argsCalls()[0];
+    expect(call.args).toEqual([`--plenum-chat=${id}`]);
+    expect(fs.realpathSync(call.cwd)).toBe(fs.realpathSync(s.project.path));
+    expect(readPids(s.cfgDir)).toMatchObject([{ pid: call.pid, kind: 'acp', match: `--plenum-chat=${id}` }]);
+    await m.close(id);
+    expect(state(m, id)).toBe('ended');
+    expect(notices(m, id)).toEqual([]);
+    expect(readPids(s.cfgDir)).toEqual([]);
+  });
+
+  it('1바이트씩 나뉘어 와도 한글·이모지가 안 깨진다', async () => {
+    const s = setup({ FAKE_ACP_SPLIT: '1' });
+    const m = manager(s);
+    const say = '가나다 \u{1F600} 뷁 \u{1F468}\u200D\u{1F469}\u200D\u{1F467}';
+    const { chat } = await m.start(s.project, { ...CODEX, text: steps('말해', [{ say }]) });
+    await idle(m, chat.chatId);
+    expect(texts(m, chat.chatId)).toEqual([say]);
+  });
+
+  it('턴 중에 보낸 글은 턴 뒤에 나가고, 그동안 running 이다', async () => {
+    const s = setup();
+    const m = manager(s);
+    const { chat: { chatId: id } } = await m.start(s.project, { ...CODEX, text: steps('기다려', [{ wait: 300 }, { say: '첫째' }]) });
+    await until(() => m.get(id)!.sessionId !== null, '세션');
+    m.send(id, steps('다음', [{ wait: 300 }, { say: '둘째' }]));
+    await until(() => of(m, id, 'result').length === 1, '첫 턴 끝');
+    expect(state(m, id)).toBe('running');
+    await until(() => of(m, id, 'result').length === 2, '둘째 턴 끝');
+    expect(state(m, id)).toBe('idle');
+    expect(texts(m, id)).toEqual(['첫째', '둘째']);
+  });
+
+  it('턴이 오류로 끝나면 알림(error). 채팅은 이어진다', async () => {
+    const s = setup();
+    const m = manager(s);
+    const { chat: { chatId: id } } = await m.start(s.project, { ...CODEX, text: steps('해', [{ error: { code: -32603, message: '모델이 답하지 않는다' } }]) });
+    await idle(m, id);
+    expect(notices(m, id)).toEqual([['error', 'Codex 오류: 모델이 답하지 않는다 (-32603)']]);
+    m.send(id, '다시');
+    await until(() => texts(m, id).length === 1, '답');
+  });
+
+  it('Claude 채팅은 그대로: provider claude, 자식 환경에 PLENUM_APP_DIR', async () => {
+    const s = setup();
+    const m = manager(s);
+    const { chat } = await m.start(s.project, { text: '시작' });
+    expect(chat.provider).toBe('claude');
+    expect(s.acp.argsCalls()).toEqual([]);
+    expect(readPids(s.cfgDir)[0]).toMatchObject({ kind: 'claude' });
+    expect(chatEnv({}).PLENUM_APP_DIR).toBe(APP_DIR);
+  });
+
+  it('틀린 입력은 400 이고 아무것도 안 띄운다', async () => {
+    const s = setup();
+    const m = manager(s);
+    for (const [bad, why] of [[{ provider: '없음' }, '모르는 AI: 없음'], [{ provider: 3 }, '모르는 AI: 3'], [{ provider: '' }, '모르는 AI: '], [{ ...CODEX, text: ' ' }, '비어 있다'], [{ ...CODEX, model: 'a b' }, '모델 이름'],
+      [{ ...CODEX, effort: '' }, '노력도'], [{ ...CODEX, resume: '../x y' }, '세션 ID']] as const) {
+      await expect(m.start(s.project, { text: '가', ...bad } as any)).rejects.toMatchObject({ status: 400, message: expect.stringContaining(why) });
+    }
+    const none = manager({ ...s, env: { ...s.env, PATH: s.root, Path: s.root } });
+    await expect(none.start(s.project, { ...CODEX, text: '가' })).rejects.toMatchObject({ status: 400, message: 'Codex 를 설치하고 다시 확인한다' });
+    expect(s.acp.argsCalls()).toEqual([]);
+  });
+});
+
+describe('시작 실패', () => {
+  it.each(['initialize', 'session/new'])('%s 중에 프로세스가 끝나면 알리고 ended', async (method) => {
+    const s = setup({ FAKE_ACP_EXIT: method });
+    const m = manager(s);
+    const { chat: { chatId: id } } = await m.start(s.project, { ...CODEX, text: '안녕' });
+    await ended(m, id);
+    expect(notices(m, id)).toEqual([['error', 'Codex 가 끝났다 (종료 코드 1)']]);
+    expect(() => m.send(id, '또')).toThrow('채팅이 끝났다');
+    expect(readPids(s.cfgDir)).toEqual([]);
+  });
+
+  it('로그인 필요: 무엇을 하면 되는지 알리고 프로세스까지 끝낸다', async () => {
+    const s = setup({ FAKE_ACP_LOGIN: 'needed' });
+    const m = manager(s);
+    const { chat: { chatId: id } } = await m.start(s.project, { ...CODEX, text: '안녕' });
+    await ended(m, id);
+    expect(notices(m, id)).toEqual([['error', 'Codex 로그인이 필요하다 — 터미널에서 codex login 을 하고 다시 시작한다']]);
+    expect(states(m, id)).not.toContain('idle');
+  });
+
+  it('시간 초과: 무엇을 기다렸는지 알리고 끝낸다. 시간 안에 시작하면 아무 일 없다', async () => {
+    const s = setup({ FAKE_ACP_STUCK: 'session/new' });
+    const m = manager(s, { startTimeoutMs: 700 });
+    const { chat: { chatId: id } } = await m.start(s.project, { ...CODEX, text: '안녕' });
+    await ended(m, id);
+    expect(notices(m, id)).toEqual([['error', 'Codex 가 0.7초 안에 시작하지 못했다 — session/new 의 답이 오지 않았다']]);
+    const ok = setup();
+    const m2 = manager(ok, { startTimeoutMs: 1500 });
+    const { chat } = await m2.start(ok.project, { ...CODEX, text: steps('오래', [{ wait: 2000 }]) });
+    await idle(m2, chat.chatId);
+    expect(notices(m2, chat.chatId)).toEqual([]);
+  });
+
+  it('없는 세션을 이어하면 이유를 알리고 끝낸다', async () => {
+    const s = setup();
+    const m = manager(s);
+    const { chat: { chatId: id } } = await m.start(s.project, { ...CODEX, text: '이어서', resume: 'fake-none' });
+    await ended(m, id);
+    expect(notices(m, id)[0][1]).toContain('Session not found');
+  });
+});
+
+describe('승인', () => {
+  it('허용·세션 허용(같은 명령은 안 묻고 다른 명령은 묻는다)·거부, 카드와 도구가 이어진다', async () => {
+    const s = setup();
+    const m = manager(s);
+    const { chat: { chatId: id } } = await m.start(s.project, { ...CODEX, text: steps('해', [{ cmd: 'touch a' }, { cmd: 'touch a' }, { cmd: 'touch b' }]) });
+    const a = await card(m, id);
+    expect(a).toMatchObject({ toolName: 'execute', input: { command: 'touch a' }, sessionAllow: true, remembers: true, cwd: s.project.path });
+    expect(a.toolUseId).toBe(of(m, id, 'tool')[0].toolUseId);
+    expect(state(m, id)).toBe('waiting');
+    m.respond(id, { requestId: a.requestId, action: 'allow-session' });
+    expect(state(m, id)).toBe('running');
+    const b = await card(m, id, 1);
+    expect(b.input).toMatchObject({ command: 'touch b' });
+    expect(of(m, id, 'autoAllowed')).toMatchObject([{ summary: 'execute touch a', toolUseId: of(m, id, 'tool')[1].toolUseId }]);
+    m.respond(id, { requestId: b.requestId, action: 'deny', reason: '하지 마' });
+    expect(() => m.respond(id, { requestId: b.requestId, action: 'allow' })).toThrow('이미 답한 카드');
+    await idle(m, id);
+    expect(resolved(m, id)).toEqual(['allow-session', 'deny']);
+    expect(of(m, id, 'tool-result').map((e) => e.isError)).toEqual([false, false, true]);
+  });
+
+  it('승인 대기 중 중단: 카드가 취소되고 idle, 다음 글이 된다. 중단 뒤 늦은 답은 409 card-answered', async () => {
+    const s = setup();
+    const m = manager(s);
+    const { chat: { chatId: id } } = await m.start(s.project, { ...CODEX, text: steps('해', [{ cmd: 'touch a' }]) });
+    const a = await card(m, id);
+    m.interrupt(id);
+    let err: any;
+    try { m.respond(id, { requestId: a.requestId, action: 'allow' }); } catch (e) { err = e; }
+    expect(err).toMatchObject({ status: 409, reason: 'card-answered' });
+    await idle(m, id);
+    expect(resolved(m, id)).toEqual(['cancelled']);
+    m.send(id, '이어서');
+    await until(() => texts(m, id).length === 1, '답');
+  });
+
+  it('승인 대기 중 닫기: 카드가 취소되고 프로세스가 끝난다', async () => {
+    const s = setup();
+    const m = manager(s);
+    const { chat: { chatId: id } } = await m.start(s.project, { ...CODEX, text: steps('해', [{ cmd: 'touch a' }]) });
+    await card(m, id);
+    await m.close(id);
+    expect(resolved(m, id)).toEqual(['cancelled']);
+    expect(state(m, id)).toBe('ended');
+  });
+
+  it('어댑터가 거둬들인 요청의 카드는 취소된다', async () => {
+    const s = setup();
+    const m = manager(s);
+    const { chat: { chatId: id } } = await m.start(s.project, { ...CODEX, text: steps('해', [{ cmd: 'touch a', withdraw: true }]) });
+    await idle(m, id);
+    expect(resolved(m, id)).toEqual(['cancelled']);
+    expect(states(m, id)).toEqual(['starting', 'running', 'waiting', 'running', 'idle']);
+  });
+
+  it('선택지 표: 앱의 것만 읽는다. 세션 허용은 보이고 영구 허용은 숨긴다. 모르는 허용은 경고, 한 번 허용이 없으면 허용은 400', async () => {
+    const s = setup();
+    fs.mkdirSync(path.join(s.cfgDir, 'providers'), { recursive: true });
+    fs.writeFileSync(path.join(s.cfgDir, 'providers', 'codex.options.json'), JSON.stringify({ options: [{ optionId: 'forever', kind: 'allow_always', scope: 'session' }] }));
+    expect(loadOptionTable('codex')!.options.length).toBeGreaterThan(5);
+    expect([loadOptionTable('claude'), loadOptionTable('../providers/codex'), loadOptionTable('codex', s.root)]).toEqual([null, null, null]);
+    const m = manager(s);
+    const no = { optionId: 'cancel', name: 'No', kind: 'reject_once' };
+    const { chat: { chatId: id } } = await m.start(s.project, { ...CODEX, text: steps('고쳐', [
+      { edit: [{ path: path.join(s.project.path, 'a.txt'), old: 'ㄱ', new: 'ㄴ' }] },
+      { cmd: 'x', options: [{ optionId: 'forever', name: 'F', kind: 'allow_always' }, no] }]) });
+    const a = await card(m, id);
+    expect(a).toMatchObject({ toolName: 'edit', sessionAllow: true, remembers: false, diff: { old: 'ㄱ', new: 'ㄴ' } });
+    m.respond(id, { requestId: a.requestId, action: 'allow' });
+    const b = await card(m, id, 1);
+    expect(b.sessionAllow).toBe(false);
+    expect(notices(m, id)).toEqual([['warn', expect.stringContaining('모르는 허용 선택지(forever)')]]);
+    expect(() => m.respond(id, { requestId: b.requestId, action: 'allow' })).toThrow('허용할 수 없다');
+    m.respond(id, { requestId: b.requestId, action: 'deny' });
+    await idle(m, id);
+  });
+
+  it('질문 카드에 답한다. 거부하면 decline', async () => {
+    const s = setup();
+    const m = manager(s);
+    const ask = { mode: 'form', message: '무엇?', requestedSchema: { type: 'object', properties: { q: { type: 'string', title: '이름' } } } };
+    const { chat: { chatId: id } } = await m.start(s.project, { ...CODEX, text: steps('물어', [{ ask }, { ask }]) });
+    const q = await card(m, id) as unknown as Extract<Card, { kind: 'question' }>;
+    expect(() => m.respond(id, { requestId: q.requestId, action: 'allow' })).toThrow('승인 카드가 아니다');
+    m.respond(id, { requestId: q.requestId, action: 'answer', answers: { [q.questions[0].question]: '길동' } });
+    const q2 = await card(m, id, 1);
+    m.respond(id, { requestId: q2.requestId, action: 'deny' });
+    await idle(m, id);
+    expect(texts(m, id)).toEqual(['답: {"action":"accept","content":{"q":"길동"}}', '답: {"action":"decline"}']);
+  });
+
+  it('다루지 않는 요청은 거절하고 카드로 알린다(터미널 안내는 없다)', async () => {
+    const s = setup();
+    const m = manager(s);
+    const { chat: { chatId: id } } = await m.start(s.project, { ...CODEX, text: steps('해', [{ request: 'fs/read_text_file' }]) });
+    await idle(m, id);
+    expect(of(m, id, 'card')[0].card).toMatchObject({ kind: 'unknown', subtype: 'fs/read_text_file' });
+    expect(notices(m, id)).toEqual([['warn', '처리하지 못하는 요청(fs/read_text_file)이 와서 거절했다']]);
+    expect(texts(m, id)).toEqual(['답: -32601']);
+  });
+});
+
+describe('이어하기', () => {
+  it('같은 세션을 두 번 이어하면 두 번째는 살아 있는 채팅으로 간다. 닫는 중이면 끝난 뒤 새로 띄운다', async () => {
+    const s = setup();
+    const m = manager(s);
+    const first = (await m.start(s.project, { ...CODEX, text: '처음' })).chat.chatId;
+    await idle(m, first);
+    const sid = m.get(first)!.sessionId!;
+    await m.close(first);
+    const [a, b] = await Promise.all([m.start(s.project, { ...CODEX, text: '둘', resume: sid }), m.start(s.project, { ...CODEX, text: '셋', resume: sid })]);
+    expect(b).toMatchObject({ forwarded: true, chat: { chatId: a.chat.chatId, title: null } });
+    const id = a.chat.chatId;
+    await until(() => of(m, id, 'result').length === 2, '두 턴');
+    expect(texts(m, id)).toEqual(['끝났다', '끝났다']);     // 재생된 지난 글은 이벤트로 안 나온다
+    expect((await m.pastOf(sid))!.map((x) => x.type)).toEqual(['user', 'assistant-text']);
+    expect(s.acp.argsCalls()).toHaveLength(2);
+    void m.close(id);
+    const again = await m.start(s.project, { ...CODEX, text: '넷', resume: sid });
+    expect(again.forwarded).toBeUndefined();
+    await idle(m, again.chat.chatId);
+    expect(notices(m, again.chat.chatId)).toEqual([]);
+  });
+
+  it('다른 곳에서 열린 세션이면 이유를 알린다', async () => {
+    const s = setup();
+    const [m, other] = [manager(s), manager(s)];
+    const { chat } = await other.start(s.project, { ...CODEX, text: '처음' });
+    await idle(other, chat.chatId);
+    const { chat: { chatId: id } } = await m.start(s.project, { ...CODEX, text: '이어서', resume: other.get(chat.chatId)!.sessionId! });
+    await ended(m, id);
+    expect(notices(m, id)).toEqual([['error', '이 세션은 다른 곳(터미널의 Codex 등)에서 열려 있다. 그쪽을 닫고 다시 시작한다']]);
+  });
+});
+
+describe('지난 세션 API', () => {
+  type Srv = Awaited<ReturnType<typeof server>>;
+  const start = async (srv: Srv, text: string) => {
+    const r = await srv.call('POST', '/api/projects/p1/chats', { ...CODEX, text });
+    expect(r.status).toBe(201);
+    const id: string = r.body.chat.chatId;
+    await until(() => srv.chats.get(id)!.sessionId !== null, '세션');
+    return { id, sid: srv.chats.get(id)!.sessionId! };
+  };
+  const find = async (srv: Srv, sid: string) => (await srv.get('/api/sessions')).projects[0].sessions.find((x: any) => x.id === sid);
+
+  it('Claude 세션과 섞여 나오고, 기록을 보여 준 뒤 바로 이어할 수 있다. 한도도 받아 둔다', async () => {
+    const s = setup();
+    const file = path.join(s.claudeHome, 'projects', 'x', `${randomUUID()}.jsonl`);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `${JSON.stringify({ type: 'user', cwd: s.project.path, timestamp: '2026-11-13T01:00:00.000Z', message: { role: 'user', content: '클로드 질문' } })}\n`);
+    const srv = await server(s);
+    const first = await srv.get('/api/sessions');   // 기다리지 않고 바로 답한다
+    expect(first.loading).toEqual(['codex']);
+    expect(first.projects[0].sessions.map((x: any) => x.title)).toEqual(['클로드 질문']);
+
+    const { id, sid } = await start(srv, `첫 글\n${steps('', [{ say: '하겠다' }, { cmd: 'ls' }])}`);
+    srv.chats.respond(id, { requestId: (await card(srv.chats, id)).requestId, action: 'allow' });
+    await idle(srv.chats, id);
+    await until(async () => !!(await find(srv, sid)), '목록에 나옴');
+    expect(await find(srv, sid)).toMatchObject({ provider: 'codex', title: '첫 글', running: 'chat', messages: 0, startedAt: null });
+    expect((await srv.get('/api/projects/p1/sessions')).map((x: any) => x.provider)).toEqual(['codex', undefined]); // 최근 것이 위
+    expect(await srv.get(`/api/projects/p1/sessions/${sid}/transcript`)).toEqual([]); // 살아 있는 채팅: 시작 전 기록은 없다
+
+    // 터미널로 열기는 막고 채팅은 그대로 둔다
+    const t = await srv.call('POST', `/api/projects/p1/sessions/${sid}/terminal`);
+    expect([t.status, t.body.error, state(srv.chats, id)]).toEqual([400, '지금은 Claude Code 세션만 터미널로 열 수 있다', 'idle']);
+    await srv.chats.close(id);
+    expect((await srv.call('POST', `/api/projects/p1/sessions/${sid}/terminal`)).status).toBe(400);
+
+    const url = `/api/projects/p1/sessions/${sid}/transcript`;
+    const past = await srv.get(`${url}?provider=codex`);
+    expect(past.map((x: any) => x.type)).toEqual(['user', 'assistant-text', 'tools']);
+    expect(past[2]).toMatchObject({ labels: ['execute ls'], states: ['done'] });
+    // 두 창이 같이 불러도, provider 를 안 적어도 같다. 읽는 중에 이어해도 거절되지 않는다
+    const [p1, p2, resumed] = await Promise.all([srv.get(url), srv.get(url), srv.call('POST', '/api/projects/p1/chats', { ...CODEX, text: '이어서', resume: sid })]);
+    expect([p1, p2]).toEqual([past, past]);
+    expect(resumed.status).toBe(201);
+    const id2 = resumed.body.chat.chatId;
+    await idle(srv.chats, id2);
+    expect(notices(srv.chats, id2)).toEqual([]);
+    expect(await srv.get(url)).toEqual(past);        // 이어한 채팅: 시작 전 기록만
+
+    const lim = await srv.get('/api/limits');
+    expect(lim.limits).toBeNull();
+    expect(lim.providers.codex.meters).toEqual([{ id: 'codex/primary', label: '5시간', usedPct: 12, resetsAt: null, status: 'ok' }]);
+    // 목록 도우미는 하나, 기록은 읽을 때마다 하나(같이 부른 둘은 하나로)
+    expect(s.acp.argsCalls().filter((c) => c.args[0].startsWith('--plenum-chat=helper-'))).toHaveLength(1);
+    expect(s.acp.argsCalls().filter((c) => c.args[0].startsWith('--plenum-chat=read-')).length).toBeLessThanOrEqual(2);
+  });
+
+  it('기록을 읽은 프로세스가 세션을 놓은 뒤에 이어한다', async () => {
+    const s = setup({ FAKE_ACP_LINGER: '700' });
+    const srv = await server(s);
+    const { id, sid } = await start(srv, '첫 글');
+    await idle(srv.chats, id);
+    await srv.chats.close(id);
+    expect(await srv.get(`/api/projects/p1/sessions/${sid}/transcript?provider=codex`)).toHaveLength(2);
+    const r = await srv.call('POST', '/api/projects/p1/chats', { ...CODEX, text: '이어서', resume: sid });
+    await idle(srv.chats, r.body.chat.chatId);
+    expect(notices(srv.chats, r.body.chat.chatId)).toEqual([]);
+  });
+
+  it('없는 세션·다른 폴더의 세션은 404, 헤더 없는 요청은 도우미를 띄우지 않는다', async () => {
+    const s = setup();
+    const srv = await server(s);
+    const sid = 'fake-other';
+    fs.writeFileSync(path.join(s.acp.stateDir, `${sid}.json`), JSON.stringify({ sessionId: sid, cwd: s.root, title: '남의 것', model: 'fake-1', effort: 'low', log: [], updatedAt: new Date().toISOString() }));
+    expect((await srv.call('GET', '/api/sessions')).body).toEqual({ projects: [{ projectId: 'p1', sessions: [], chats: [] }] });
+    await srv.call('GET', '/api/limits');
+    expect((await srv.call('GET', `/api/projects/p1/sessions/${sid}/transcript?provider=codex`)).status).toBe(403);
+    expect(s.acp.argsCalls()).toEqual([]);
+    for (const q of ['?provider=codex', '?provider=none']) expect((await srv.call('GET', `/api/projects/p1/sessions/${sid}/transcript${q}`, undefined, X)).status).toBe(404);
+    expect((await srv.call('GET', `/api/projects/p1/sessions/${randomUUID()}/transcript`, undefined, X)).status).toBe(404);
+    expect((await srv.call('GET', '/api/projects/p1/sessions/xx/transcript', undefined, X)).status).toBe(400);
+  });
+
+  it('터미널에서 열린 세션의 기록은 409 로 이유를 알린다', async () => {
+    const s = setup();
+    const outside = manager(s);                      // 이 서버가 모르는 다른 프로세스
+    const { chat } = await outside.start(s.project, { ...CODEX, text: '밖' });
+    await idle(outside, chat.chatId);
+    const srv = await server(s);
+    const r = await srv.call('GET', `/api/projects/p1/sessions/${outside.get(chat.chatId)!.sessionId}/transcript?provider=codex`, undefined, X);
+    expect([r.status, r.body.error]).toEqual([409, '이 세션은 다른 곳(터미널의 Codex 등)에서 열려 있다. 그쪽을 닫고 다시 연다']);
+  });
+
+  it('도우미는 안 쓰면 꺼지고 PID 기록도 지워진다. 다음에 다시 뜬다', async () => {
+    const s = setup();
+    const srv = await server(s, { helperOptions: { idleMs: 200, refreshMs: 0 } });
+    await srv.get('/api/sessions');
+    await until(() => s.acp.argsCalls().length === 1, '뜸');
+    const { pid } = s.acp.argsCalls()[0];
+    expect(readPids(s.cfgDir)).toMatchObject([{ pid, kind: 'acp', match: expect.stringMatching(/^--plenum-chat=helper-/) }]);
+    await until(() => !isAlive(pid), '꺼짐');
+    await until(() => readPids(s.cfgDir).length === 0, '기록 지움');
+    await srv.get('/api/sessions');
+    await until(() => s.acp.argsCalls().length === 2, '다시 뜸');
+  });
+
+  it.each([['로그인 안 함', { FAKE_ACP_LOGIN: 'needed' }], ['답이 없음', { FAKE_ACP_STUCK: 'initialize' }], ['바로 죽음', { FAKE_ACP_EXIT: 'initialize' }]] as const)('도우미 실패(%s): 목록은 Claude 것만 바로 나오고 되풀이해 띄우지 않는다', async (_n, extra) => {
+    const s = setup(extra);
+    const srv = await server(s, { helperOptions: { callMs: 300, refreshMs: 0 } });
+    for (let i = 0; i < 5; i++) {
+      const t0 = Date.now();
+      expect((await srv.get('/api/sessions')).projects[0].sessions).toEqual([]);
+      expect(Date.now() - t0).toBeLessThan(1000);
+      await sleep(150);
+    }
+    expect(s.acp.argsCalls()).toHaveLength(1);
+    expect((await srv.get('/api/sessions')).loading).toBeUndefined();
+  });
+});
+
+describe('한도', () => {
+  const later = Math.floor(Date.now() / 1000) + 3600;
+  const meter = (id: string, status: ProviderMeter['status'], resetsAt: number | null = null): ProviderMeter => ({ id, label: id, usedPct: null, resetsAt, status });
+  const codexFull = { codex: { receivedAt: Date.now(), meters: [meter('codex/primary', 'rejected', later)] } };
+
+  it('Claude 가 막혀도 Codex 는 시작되고, 그 반대도 된다. 각자는 429', async () => {
+    const a = setup();
+    saveLimits(a.cfgDir, { receivedAt: Date.now(), rejected: { window: 'five_hour', resetsAt: later } });
+    const m = manager(a);
+    const { chat } = await m.start(a.project, { ...CODEX, text: '안녕' });
+    await idle(m, chat.chatId);
+    m.send(chat.chatId, '또');
+    await expect(m.start(a.project, { text: '안녕' })).rejects.toMatchObject({ status: 429, message: expect.stringMatching(/^사용 한도에/) });
+
+    const b = setup();
+    saveProviderLimits(b.cfgDir, codexFull);
+    const m2 = manager(b);
+    expect((await m2.start(b.project, { text: '안녕' })).chat.provider).toBe('claude');
+    await expect(m2.start(b.project, { ...CODEX, text: '안녕' })).rejects.toMatchObject({ status: 429, message: expect.stringMatching(/^Codex 사용 한도에/) });
+  });
+
+  it('채팅 중 온 Codex 한도는 provider-limits 로 가고 Claude 한도를 안 건드린다. 막히면 알리고 다음 글은 429', async () => {
+    const pools = [{ poolId: 'codex', meters: [{ meterId: 'primary', window: 'PT5H', usedPercent: 100, status: 'exceeded', resetsAt: new Date(later * 1000).toISOString() }] }];
+    const s = setup({ FAKE_ACP_QUOTA: JSON.stringify(pools) });
+    const claude = { receivedAt: 1, rejected: null, fiveHour: { pct: 3, resetsAt: later, status: 'allowed' } };
+    saveLimits(s.cfgDir, claude);
+    const m = manager(s);
+    const { chat: { chatId: id } } = await m.start(s.project, { ...CODEX, text: '안녕' });
+    await idle(m, id);
+    const want = [{ id: 'codex/primary', label: '5시간', usedPct: 100, resetsAt: later, status: 'rejected' }];
+    expect(of(m, id, 'provider-limits')).toMatchObject([{ provider: 'codex', limits: { meters: want } }]);
+    expect(of(m, id, 'limits')).toEqual([]);
+    expect(notices(m, id)).toEqual([['warn', 'Codex 사용 한도에 걸렸다 (5시간)']]);
+    expect([m.getLimits(), readLimits(s.cfgDir)]).toEqual([claude, claude]);
+    expect(readProviderLimits(s.cfgDir).codex.meters).toEqual(want);
+    expect(() => m.send(id, '또')).toThrow('Codex 사용 한도에 걸렸다');
+  });
+
+  it('providerGate: 묶음이 하나라도 남으면 안 막는다', () => {
+    const now = 1_000_000;
+    const gate = (...meters: ProviderMeter[]) => providerGate({ meters, receivedAt: 0 }, now);
+    expect(providerGate(undefined)).toEqual({ kind: 'open' });
+    expect(gate()).toEqual({ kind: 'open' });
+    expect(gate(meter('codex/primary', 'ok'), meter('credits/balance', 'rejected'))).toEqual({ kind: 'open' }); // 크레딧이 0 인 보통 요금제
+    expect(gate(meter('codex/primary', 'rejected', 2000), meter('credits/', 'ok'))).toEqual({ kind: 'open' });
+    expect(gate(meter('codex/primary', 'rejected', 2000), meter('credits/balance', 'rejected'))).toEqual({ kind: 'blocked', window: 'codex/primary', resetsAt: 2000 });
+    expect(gate(meter('codex/primary', 'rejected', 2000), meter('codex/secondary', 'rejected', 3000))).toMatchObject({ kind: 'blocked', resetsAt: 3000 });
+    expect(gate(meter('codex/primary', 'rejected', 2000), meter('mini/primary', 'rejected', 1500))).toMatchObject({ kind: 'blocked', resetsAt: 1500 });
+    expect(gate(meter('codex/primary', 'rejected', 1000))).toEqual({ kind: 'open' });  // 리셋 시각이 지났다(같음 포함)
+    expect(gate(meter('codex/primary', 'rejected'))).toEqual({ kind: 'warn', window: 'codex/primary' });
+    expect(gate(meter('x', 'rejected', 2000))).toMatchObject({ kind: 'blocked' });
+  });
+});
+
+describe('고아 정리', () => {
+  const dead = 2 ** 22 + 12345;                      // 없는 소유 서버 pid
+  // 어댑터처럼 새 그룹으로 띄운 node. 아무것도 안 하고 살아 있다
+  function run(dir: string, args: string[]): ChildProcess {
+    const f = path.join(dir, 'other-acp.js');
+    fs.writeFileSync(f, 'setInterval(() => {}, 1000);');
+    const c = spawn(process.execPath, [f, ...args], { stdio: 'ignore', detached: process.platform !== 'win32' });
+    cleanups.push(async () => { c.kill('SIGKILL'); });
+    return c;
+  }
+
+  it('표시가 있는 것만 끝낸다. 표시 없는 같은 프로그램·다른 채팅의 표시는 안 건드린다', async () => {
+    const dir = tmpDir('홍길동 고아-');
+    const mark = (id: string) => `--plenum-chat=${id}`;
+    const [x, y, z] = [randomUUID(), randomUUID(), randomUUID()];
+    const ours = run(dir, [mark(x)]), noStart = run(dir, [mark(y)]), users = run(dir, []), others = run(dir, [mark(z)]);
+    await addPid(dir, ours.pid!, { ownerPid: dead, kind: 'acp', match: mark(x) });
+    await addPid(dir, users.pid!, { ownerPid: dead, kind: 'acp', match: mark(randomUUID()) });
+    await addPid(dir, others.pid!, { ownerPid: dead, kind: 'acp', match: mark(randomUUID()) });
+    // 시작 시각을 못 적었어도 표시가 있으면 우리 것이다
+    const file = path.join(dir, 'chat-pids.json');
+    fs.writeFileSync(file, JSON.stringify([...readPids(dir), { pid: noStart.pid, kind: 'acp', match: mark(y), startedAt: 1, ownerPid: dead }]));
+    expect(await cleanupOrphans(dir)).toBe(2);
+    expect([ours, noStart, users, others].map((c) => isAlive(c.pid!))).toEqual([false, false, true, true]);
+    expect(readPids(dir)).toEqual([]);
+  });
+
+  it('표시를 못 붙이는 것은 시작 시각이 같을 때만. 못 적었거나 다르면 기록만 지운다', async () => {
+    const dir = tmpDir('홍길동 고아-');
+    const file = path.join(dir, 'chat-pids.json');
+    const c = run(dir, []);
+    const at = await procStartTime(c.pid!);
+    expect(at).not.toBeNull();
+    const entry = (e: object) => fs.writeFileSync(file, JSON.stringify([{ pid: c.pid, kind: 'acp', match: 'other-acp', startedAt: 1, ownerPid: dead, procStart: at, ...e }]));
+    for (const e of [{ procStart: null }, { procStart: at! - 60000 }, { match: 'opencode' }, { match: undefined }, { match: '' }]) {
+      entry(e);
+      expect(await cleanupOrphans(dir)).toBe(0);
+      expect(isAlive(c.pid!)).toBe(true);
+      expect(readPids(dir)).toEqual([]);
+    }
+    // 종류가 없는 옛 항목은 claude 로 본다: 이름이 맞아도 채팅 claude 명령줄이 아니면 안 죽인다
+    entry({ kind: undefined });
+    expect(await cleanupOrphans(dir)).toBe(0);
+    expect(isAlive(c.pid!)).toBe(true);
+    entry({});
+    expect(await cleanupOrphans(dir)).toBe(1);
+    expect(isAlive(c.pid!)).toBe(false);
+  });
+});

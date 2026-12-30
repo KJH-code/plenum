@@ -33,7 +33,7 @@ export async function handleChat(ctx: RouteCtx, mgr: ChatManager): Promise<boole
   const { method, parts } = ctx;
   const [a, b, c, d] = parts;
 
-  if (a === 'limits' && !b && method === 'GET') { ctx.send(200, { limits: mgr.getLimits() }); return true; }
+  if (a === 'limits' && !b && method === 'GET') { ctx.send(200, { limits: mgr.getLimits(), providers: mgr.getProviderLimits() }); return true; }
   if (a === 'claude' && b === 'capabilities' && !c && method === 'GET') { ctx.send(200, await claudeCaps(ctx.env)); return true; }
 
   if (a === 'projects' && b && c === 'chats' && !d) {
@@ -41,7 +41,7 @@ export async function handleChat(ctx: RouteCtx, mgr: ChatManager): Promise<boole
     if (method === 'POST') {
       const p = findProject(ctx.cfg, b);
       const body = await ctx.body();
-      const r = await mgr.start({ id: p.id, path: p.path }, { text: body.text, model: body.model ?? undefined, effort: body.effort ?? undefined, resume: body.resume ?? undefined });
+      const r = await mgr.start({ id: p.id, path: p.path }, { text: body.text, provider: body.provider ?? undefined, model: body.model ?? undefined, effort: body.effort ?? undefined, resume: body.resume ?? undefined });
       ctx.send(201, r);
       return true;
     }

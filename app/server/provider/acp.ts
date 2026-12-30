@@ -32,6 +32,8 @@ export type AcpDriver = Driver & {
   drain(): unknown[];
   /** 시작 단계에서 답을 기다리는 요청 이름. 시작이 끝났거나 실패했으면 null */
   waiting(): string | null;
+  /** 턴이 도는 중(session/prompt 의 답을 기다린다). 밀린 글을 이어 보냈는지 매니저가 본다 */
+  busy(): boolean;
   models(): AcpModel[];
   /** session/load 가 다시 보내 준 지난 기록 */
   history(): TranscriptItem[];
@@ -45,6 +47,8 @@ const text = (v: unknown): string | null => (typeof v === 'string' && v.trim() ?
 const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const own = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
 
+// codex 는 한 세션을 한 프로세스만 쓸 수 있다(진짜 codex-acp 2.18.0 의 session/load 답으로 확인)
+export const inUse = (e: { data?: unknown }): boolean => isObj(e.data) && e.data.reason === 'thread_active_writer';
 const AUTH_REQUIRED = -32000;
 const NOT_FOUND = -32601;
 const REQUEST_CANCELLED = -32800;
@@ -70,6 +74,9 @@ export function windowsFromQuota(q: unknown): LimitWindow[] {
   const out: LimitWindow[] = [];
   for (const pool of arr(isObj(q) ? q.pools : null)) {
     if (!isObj(pool)) continue;
+    const available = pool.state === 'available'; // 어댑터가 "이 묶음은 쓸 수 있다"고 한 것. 칸이 100% 여도 막힌 것이 아니다
+    // 칸이 없어도 쓸 수 있는 묶음(무제한 크레딧)은 남긴다 — 빠지면 나머지 묶음만 보고 막혔다고 본다(chatTypes.ts providerGate)
+    if (available && !arr(pool.meters).length && str(pool.poolId)) out.push({ id: `${pool.poolId}/`, label: text(pool.label) ?? pool.poolId, usedPct: null, resetsAt: null, status: 'ok', rawStatus: null });
     for (const m of arr(pool.meters)) {
       if (!isObj(m) || typeof m.meterId !== 'string') continue;
       const at = typeof m.resetsAt === 'string' ? Date.parse(m.resetsAt) : NaN;
@@ -79,7 +86,7 @@ export function windowsFromQuota(q: unknown): LimitWindow[] {
         id: `${str(pool.poolId) ?? ''}/${m.meterId}`, label: text(pool.label) ? `${pool.label} ${label}` : label,
         usedPct: typeof m.usedPercent === 'number' && Number.isFinite(m.usedPercent) ? m.usedPercent : null,
         resetsAt: Number.isFinite(at) ? Math.floor(at / 1000) : null,
-        status: rawStatus === 'exceeded' ? 'rejected' : rawStatus === 'warning' || rawStatus === 'ok' ? rawStatus : null, rawStatus,
+        status: rawStatus === 'exceeded' ? (available ? 'warning' : 'rejected') : rawStatus === 'warning' || rawStatus === 'ok' ? rawStatus : null, rawStatus,
       });
     }
   }
@@ -263,6 +270,48 @@ function contentFrom(fields: Field[], answers: Record<string, string>): Obj | nu
   return out;
 }
 
+// ── 지난 기록(재생) ───────────────────────────────────────
+// session/load 가 다시 보내 주는 session/update 를 화면용 기록으로 바꾼다. 드라이버(이어하기)와 도우미(기록 보기, helper.ts)가 같이 쓴다
+export function createPast(): { items: TranscriptItem[]; add(update: Record<string, unknown>): void } {
+  const items: TranscriptItem[] = [];
+  let open: { key: string; item: Extract<TranscriptItem, { text: string }> } | null = null;
+  const tools = new Map<string, { tool: Tool; group: Extract<TranscriptItem, { type: 'tools' }>; at: number }>();
+  function message(type: 'user' | 'assistant-text', u: Obj) {
+    const c = isObj(u.content) ? u.content : {};
+    const t = str(c.text) ?? `[${str(c.type) ?? '모름'}]`;
+    const key = `${type}/${str(u.messageId) ?? ''}`;
+    if (open?.key === key) { open.item.text += t; return; }
+    const item = { type, text: t, at: null };
+    items.push(item);
+    open = { key, item };
+  }
+  function tool(u: Obj, id: string) {
+    open = null;
+    let e = tools.get(id);
+    if (!e) {
+      const last = items[items.length - 1];
+      const group = last?.type === 'tools' ? last : { type: 'tools' as const, names: [], count: 0, labels: [], states: [] };
+      if (group !== last) items.push(group);
+      e = { tool: newTool(id), group, at: group.count++ };
+      e.group.states![e.at] = 'stopped';
+      tools.set(id, e);
+    }
+    mergeTool(e.tool, u);
+    e.group.names[e.at] = nameOf(e.tool);
+    e.group.labels![e.at] = toolLabel(nameOf(e.tool), inputOf(e.tool));
+    const state: PastToolState | null = u.status === 'completed' ? 'done' : u.status === 'failed' ? 'failed' : null;
+    if (state) e.group.states![e.at] = state;
+  }
+  return {
+    items,
+    add(u) {
+      if (u.sessionUpdate === 'user_message_chunk') message('user', u);
+      else if (u.sessionUpdate === 'agent_message_chunk') message('assistant-text', u);
+      else if (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') { const id = text(u.toolCallId); if (id) tool(u, id); }
+    },
+  };
+}
+
 // ── 드라이버 ────────────────────────────────────────────
 type Pending =
   | { kind: 'permission'; rpcId: RpcId; label: string; allow: string | null; session: string | null; reject: string | null; key: string | null; ambiguous: boolean }
@@ -299,9 +348,7 @@ export function createAcpDriver(o: AcpDriverOptions): AcpDriver {
   let message: { id: string; from: string | null; text: string } | null = null;
   const usedMessageIds = new Set<string>();
 
-  const past: TranscriptItem[] = [];
-  let pastText: { key: string; item: Extract<TranscriptItem, { text: string }> } | null = null;
-  const pastTools = new Map<string, { tool: Tool; group: Extract<TranscriptItem, { type: 'tools' }>; at: number }>();
+  const past = createPast();
 
   const base = () => ({ seq: 0, at: 0, sessionId });
   const unknown = (raw: Raw, reason: UnknownEvent['reason'], hint: string | null, extra: Partial<UnknownEvent> = {}): UnknownEvent =>
@@ -323,6 +370,7 @@ export function createAcpDriver(o: AcpDriverOptions): AcpDriver {
 
   // 사람이 읽을 오류 글
   function errorText(e: Obj): string {
+    if (inUse(e)) return `이 세션은 다른 곳(터미널의 ${o.provider} 등)에서 열려 있다. 그쪽을 닫고 다시 시작한다`;
     if (e.code === AUTH_REQUIRED) return `${o.provider} 로그인이 필요하다. 터미널에서 ${o.provider} 에 로그인한 뒤 다시 시작한다`;
     const data = isObj(e.data) ? text(e.data.message) ?? text(e.data.details) : text(e.data);
     // 어댑터가 턴 오류의 자세한 글을 session_info_update 로 따로 보낸다. 답에는 "Internal error" 만 온다
@@ -362,7 +410,7 @@ export function createAcpDriver(o: AcpDriverOptions): AcpDriver {
       if (!sid) return fail('error', `${o.provider} 어댑터가 세션 id 를 주지 않았다`, 'error/no-session-id');
       sessionId = sid;
     }
-    if (replaying) { replaying = false; pastText = null; }
+    replaying = false;
     config = arr(res.configOptions);
     firstModel = str(modelOption(config)?.currentValue);
     mode = isObj(res.modes) ? str(res.modes.currentModeId) : null;
@@ -500,34 +548,6 @@ export function createAcpDriver(o: AcpDriverOptions): AcpDriver {
     return evs;
   }
 
-  // ── 지난 기록(재생) ──
-  function pastMessage(type: 'user' | 'assistant-text', u: Obj) {
-    const c = isObj(u.content) ? u.content : {};
-    const t = str(c.text) ?? `[${str(c.type) ?? '모름'}]`;
-    const key = `${type}/${str(u.messageId) ?? ''}`;
-    if (pastText?.key === key) { pastText.item.text += t; return; }
-    const item = { type, text: t, at: null };
-    past.push(item);
-    pastText = { key, item };
-  }
-  function pastTool(u: Obj, id: string) {
-    pastText = null;
-    let e = pastTools.get(id);
-    if (!e) {
-      const last = past[past.length - 1];
-      const group = last?.type === 'tools' ? last : { type: 'tools' as const, names: [], count: 0, labels: [], states: [] };
-      if (group !== last) past.push(group);
-      e = { tool: newTool(id), group, at: group.count++ };
-      e.group.states![e.at] = 'stopped';
-      pastTools.set(id, e);
-    }
-    mergeTool(e.tool, u);
-    e.group.names[e.at] = nameOf(e.tool);
-    e.group.labels![e.at] = toolLabel(nameOf(e.tool), inputOf(e.tool));
-    const state: PastToolState | null = u.status === 'completed' ? 'done' : u.status === 'failed' ? 'failed' : null;
-    if (state) e.group.states![e.at] = state;
-  }
-
   // ── 알림 ──
   function onUpdate(raw: Raw, p: unknown): ProviderEvent[] {
     if (!isObj(p) || !isObj(p.update)) return [unknown(raw, 'field', 'session/update')];
@@ -536,10 +556,10 @@ export function createAcpDriver(o: AcpDriverOptions): AcpDriver {
     if (sessionId === null || p.sessionId !== sessionId) return [unknown(raw, 'field', `session/update/${kind ?? ''}/other-session`)];
     switch (kind) {
       case 'user_message_chunk':
-        if (replaying) pastMessage('user', u);
+        if (replaying) past.add(u);
         return [];
       case 'agent_message_chunk': {
-        if (replaying) { pastMessage('assistant-text', u); return []; }
+        if (replaying) { past.add(u); return []; }
         const c = u.content;
         if (!isObj(c) || c.type !== 'text' || typeof c.text !== 'string') return [unknown(raw, 'field', 'session/update/agent_message_chunk')];
         return c.text ? onText(str(u.messageId), c.text) : [];
@@ -548,7 +568,7 @@ export function createAcpDriver(o: AcpDriverOptions): AcpDriver {
       case 'tool_call_update': {
         const id = text(u.toolCallId);
         if (!id) return [unknown(raw, 'field', `session/update/${kind}`)];
-        if (replaying) { pastTool(u, id); return []; }
+        if (replaying) { past.add(u); return []; }
         return onTool(u, id);
       }
       case 'config_option_update':
@@ -742,7 +762,8 @@ export function createAcpDriver(o: AcpDriverOptions): AcpDriver {
     },
     drain() { const x = out; out = []; return x; },
     waiting: () => waitingFor,
-    history: () => past,
+    busy: () => turn,
+    history: () => past.items,
     models() {
       const opt = modelOption(config);
       if (!opt) return [];

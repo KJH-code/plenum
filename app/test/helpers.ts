@@ -28,7 +28,8 @@ export function git(cwd: string, ...args: string[]) {
 
 // 같은 프로세스 안 서버 (빠른 테스트용). launcher를 갈아 끼우면 실제로 프로그램을 띄우지 않는다
 export async function inProcess(opts: Parameters<typeof createHandler>[0] = {}) {
-  const { server, port } = await listen(createHandler(opts), 0);
+  const handler = createHandler(opts);
+  const { server, port } = await listen(handler, 0);
   const base = `http://127.0.0.1:${port}`;
   const call = async (method: string, url: string, body?: unknown, headers: Record<string, string> = {}) => {
     const res = await fetch(base + url, {
@@ -38,7 +39,7 @@ export async function inProcess(opts: Parameters<typeof createHandler>[0] = {}) 
     });
     return { status: res.status, body: await res.json() as any };
   };
-  return { base, call, close: () => new Promise<void>((r) => server.close(() => r())) };
+  return { base, call, handler, close: async () => { await handler.helpers.shutdown(); await new Promise<void>((r) => server.close(() => r())); } };
 }
 
 // 실제 서버 프로세스 (tsx server/main.ts). 표준출력의 "Plenum: http://127.0.0.1:<port>" 줄에서 포트를 읽는다
