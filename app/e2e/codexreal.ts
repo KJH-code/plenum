@@ -1,6 +1,6 @@
 // 진짜 codex-acp(앱에 넣은 것) + 진짜 Codex 본체를 가짜 모델 서버에 붙여, 서버 API 만으로 채팅 흐름을 본다. 진짜 OpenAI 서버에는 요청하지 않고 로그인도 없다.
 // 쓰는 법: CODEX_PATH=<codex 실행 파일> npm run e2e:codex   (없으면 PATH 의 codex. 버전은 0.166.0 이상)
-// 본 것: 대화 → 명령 승인 허용·거부·세션 허용 → 중단 → 새 서버에서 이어하기 → 지난 세션 목록·기록 → 서버를 끈 뒤 남는 프로세스 0
+// 본 것: 대화 → 명령 승인 허용·거부·세션 허용 → 중단 → 파일 고치기 거부·허용(한글 이름·내용) → 새 서버에서 이어하기 → 지난 세션 목록·기록 → 서버를 끈 뒤 남는 프로세스 0
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -27,7 +27,7 @@ async function until<T>(f: () => T | Promise<T>, what: string, ms = 60000): Prom
 
 // ── 가짜 Responses 서버 ──
 // 마지막 사용자 글의 "@[...]" 가 할 일이다. 도구 결과가 돌아온 수만큼 앞으로 간다. 다 했으면 "끝났다"
-type Step = { say?: string; cmd?: string; wait?: number };
+type Step = { say?: string; cmd?: string; patch?: string; wait?: number };
 const seen: string[] = [];                         // 모델이 받은 사용자 글
 function fakeModel(): Promise<{ port: number; close(): void }> {
   let n = 0;
@@ -66,6 +66,7 @@ function fakeModel(): Promise<{ port: number; close(): void }> {
         const command = name === 'exec_command' ? { cmd: step.cmd } : { command: step.cmd };
         send({ type: 'response.output_item.done', item: { type: 'function_call', call_id: `c${n}`, name, arguments: JSON.stringify({ ...command, sandbox_permissions: 'require_escalated', justification: '파일을 만들려고' }) } });
       }
+      if (step?.patch) send({ type: 'response.output_item.done', item: { type: 'custom_tool_call', call_id: `c${n}`, name: 'apply_patch', input: step.patch } });
       send({ type: 'response.completed', response: { id, usage: { input_tokens: 1, input_tokens_details: null, output_tokens: 1, output_tokens_details: null, total_tokens: 2 } } });
       res.end();
     });
@@ -222,6 +223,22 @@ try {
   await chat.turn(6);
   check(chat.texts().at(-1) === '끝났다', '중단 뒤에도 이어진다');
 
+  console.log('파일 고치기');
+  const file = path.join(project, '할 일.txt');
+  const was = '우유 사기\n숙제 하기\n';
+  fs.writeFileSync(file, was);
+  const patch = ['*** Begin Patch', '*** Update File: 할 일.txt', '@@', ' 우유 사기', '-숙제 하기', '+숙제 다 했다', '*** End Patch', ''].join('\n');
+  await chat.send(task('고쳐', [{ patch }]));
+  const no = await chat.card(4);
+  check(no.diff?.old.includes('숙제 하기') && no.diff.new.includes('숙제 다 했다') && path.basename(no.diff.path) === '할 일.txt', '카드에 무엇이 어떻게 바뀌는지 보인다');
+  await chat.reply(no.requestId, 'deny');
+  await chat.turn(7);
+  check(fs.readFileSync(file, 'utf8') === was, '거부하면 파일이 그대로다');
+  await chat.send(task('다시 고쳐', [{ patch }]));
+  await chat.reply((await chat.card(5)).requestId, 'allow');
+  await chat.turn(8);
+  check(fs.readFileSync(file, 'utf8') === '우유 사기\n숙제 다 했다\n', '허용하면 그 줄만 바뀐다');
+
   console.log('새 서버');
   const sid = list[0].sessionId!;
   chat.done();
@@ -234,7 +251,7 @@ try {
   const row = await until(async () => (await api.call('GET', '/api/sessions')).projects[0].sessions.find((s: any) => s.id === sid), '목록에 나옴');
   check(row.provider === 'codex' && row.title === '안녕 하나' && row.running === null, '지난 세션 목록에 나온다');
   const past: any[] = await api.call('GET', `/api/projects/p1/sessions/${sid}/transcript?provider=codex`);
-  check(past[0]?.text === '안녕 하나' && past.filter((x) => x.type === 'user').length === 6 && past.some((x) => x.type === 'tools'), '지난 기록이 보인다');
+  check(past[0]?.text === '안녕 하나' && past.filter((x) => x.type === 'user').length === 8 && past.some((x) => x.type === 'tools'), '지난 기록이 보인다');
   check((await api.call('GET', '/api/sessions')).projects[0].sessions[0].lastAt === row.lastAt, '기록을 봐도 마지막 시각은 그대로다');
   const n = seen.length;
   const again = await api.chat({ text: '다시 왔다', resume: sid });
