@@ -1,0 +1,133 @@
+{
+ "scene": "06-interrupt",
+ "events": [
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-2b72-7502-9f91-98609e4819d4",
+   "type": "sessionStarted",
+   "model": "gpt-6.2-sol",
+   "mode": "read-only",
+   "resumed": false,
+   "version": "2.18.0",
+   "permissionMode": "read-only"
+  },
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-2b72-7502-9f91-98609e4819d4",
+   "type": "toolCall",
+   "toolCallId": "c35",
+   "title": "sleep 60",
+   "kind": "execute",
+   "status": "pending",
+   "toolName": "execute",
+   "rawInput": {
+    "command": "/bin/bash -lc 'sleep 60'",
+    "cwd": "/tmp/홍길동/프로젝트"
+   },
+   "parentToolCallId": null
+  },
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-2b72-7502-9f91-98609e4819d4",
+   "type": "requestPermission",
+   "requestId": "acp-1",
+   "toolCall": {
+    "toolCallId": "c35",
+    "title": "sleep 60",
+    "kind": "execute",
+    "toolName": "execute",
+    "rawInput": {
+     "command": "/bin/bash -lc 'sleep 60'",
+     "cwd": "/tmp/홍길동/프로젝트"
+    }
+   },
+   "options": [
+    {
+     "optionId": "allow_once",
+     "name": "허용",
+     "kind": "allow_once",
+     "scope": "once"
+    },
+    {
+     "optionId": "allow_session",
+     "name": "이 세션 동안 허용",
+     "kind": "allow_always",
+     "scope": "session"
+    },
+    {
+     "optionId": "reject_once",
+     "name": "거부",
+     "kind": "reject_once",
+     "scope": "once"
+    }
+   ],
+   "ext": {
+    "acp": {
+     "cwd": "/tmp/홍길동/프로젝트",
+     "remembers": true
+    }
+   }
+  },
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-2b72-7502-9f91-98609e4819d4",
+   "type": "toolCall",
+   "toolCallId": "c35",
+   "title": "sleep 60",
+   "kind": "execute",
+   "status": "failed",
+   "output": {
+    "text": "",
+    "isError": true
+   }
+  },
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-2b72-7502-9f91-98609e4819d4",
+   "type": "turnEnd",
+   "deniedCount": 0,
+   "stopReason": "cancelled",
+   "text": null,
+   "rawSubtype": "cancelled",
+   "isError": false
+  },
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-2b72-7502-9f91-98609e4819d4",
+   "type": "message",
+   "role": "agent",
+   "phase": "chunk",
+   "messageId": "m37",
+   "index": 0,
+   "text": "끝났다"
+  },
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-2b72-7502-9f91-98609e4819d4",
+   "type": "message",
+   "role": "agent",
+   "phase": "final",
+   "messageId": "m37",
+   "text": "끝났다"
+  },
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-2b72-7502-9f91-98609e4819d4",
+   "type": "turnEnd",
+   "deniedCount": 0,
+   "stopReason": "end_turn",
+   "text": null,
+   "rawSubtype": "end_turn",
+   "isError": false
+  }
+ ],
+ "history": []
+}

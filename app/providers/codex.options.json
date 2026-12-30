@@ -1,0 +1,20 @@
+{
+  "adapter": "@agentclientprotocol/codex-acp",
+  "version": "2.18.0",
+  "options": [
+    { "optionId": "allow_once", "kind": "allow_once", "scope": "once" },
+    { "optionId": "accept", "kind": "allow_once", "scope": "once" },
+    { "optionId": "allow_permissions_turn", "kind": "allow_once", "scope": "once", "note": "허용하면 이번 턴이 끝날 때까지 이 권한이 유지된다" },
+    { "optionId": "allow_permissions_turn_strict_auto_review", "kind": "allow_once", "scope": "once", "note": "허용하면 이번 턴이 끝날 때까지 이 권한이 유지된다" },
+    { "optionId": "allow_for_session", "kind": "allow_always", "scope": "session" },
+    { "optionId": "allow_session", "kind": "allow_always", "scope": "session" },
+    { "optionId": "allow_permissions_session", "kind": "allow_always", "scope": "session" },
+    { "optionId": "allow_always", "kind": "allow_always", "scope": "persistent" },
+    { "optionId": "accept_execpolicy_amendment", "kind": "allow_always", "scope": "persistent" },
+    { "optionId": "apply_network_policy_amendment", "numbered": true, "kind": "allow_always", "scope": "persistent" },
+    { "optionId": "apply_network_policy_amendment", "numbered": true, "kind": "reject_always", "scope": "persistent" },
+    { "optionId": "decline", "kind": "reject_once", "scope": "once" },
+    { "optionId": "reject_permissions", "kind": "reject_once", "scope": "once" },
+    { "optionId": "cancel", "kind": "reject_once", "scope": "once" }
+  ]
+}
