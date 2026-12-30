@@ -1,0 +1,19 @@
+{
+  "provider": "codex",
+  "version": "2.18.0",
+  "os": "linux",
+  "recordedAt": "2026-12-30",
+  "command": [
+    "codex-acp"
+  ],
+  "scenes": [
+    "01-chat",
+    "02-allow",
+    "03-deny",
+    "04-session",
+    "05-edit",
+    "06-interrupt",
+    "07-resume",
+    "08-login"
+  ]
+}

@@ -139,6 +139,8 @@ export type TurnEndEvent = Base & {
   type: 'turnEnd'; stopReason: StopReason; text: string | null; deniedCount?: number;
   rawSubtype: string;                         // P1: 동작 보존 — result.subtype 원값
   isError: boolean;                           // P1: 동작 보존 — result.is_error
+  /** ACP: 세션을 시작하지 못했다. 이 프로세스로는 채팅할 수 없다(text 가 사람이 읽을 이유). 'login' = 로그인 필요 */
+  startFailed?: 'login' | 'error';
 };
 export type ExitEvent = Base & { type: 'exit'; code: number | null; signal: string | null };
 
@@ -153,6 +155,8 @@ export type UnknownEvent = Base & {
   answeredWithDefault: boolean;
   reply?: unknown;                            // P1: 동작 보존 — 앱이 하네스에 쓸 기본 답 원문(answeredWithDefault 일 때)
   requestId?: string;                         // P1: 동작 보존 — 그 요청의 id(unknown 카드의 requestId)
+  notice?: string;                            // ACP: 사람에게 한 번 보일 경고 글(모델 설정 거절, 모르는 허용 선택지를 숨김 등)
+  withdrawnRequestId?: string;                // ACP: 하네스가 이 카드의 요청을 거둬들였다. 앱은 카드를 취소로 바꾼다(답은 드라이버가 했다)
   thrown?: true;                              // decode 가 이 줄에서 예외를 잡았음(reason 은 'field'). 드라이버 버그 신호
 };
 
@@ -189,7 +193,7 @@ export interface Driver {
   interrupt(): unknown | null;
   initialize(): unknown;                      // P1: 동작 보존 — 시작 때 쓰는 첫 요청 원문
   prompt(text: string): unknown;              // P1: 동작 보존 — 사용자 글 원문
-  /** 드라이버가 스스로 이어서 보낼 원문들(JSON-RPC 핸드셰이크·밀린 글). 매니저가 initialize·prompt·decode 뒤에 불러 차례로 쓴다. 부르면 비워진다.
+  /** 드라이버가 스스로 이어서 보낼 원문들(JSON-RPC 핸드셰이크·밀린 글). 매니저가 initialize·prompt·decode·interrupt 뒤에 불러 차례로 쓴다. 부르면 비워진다.
    *  이 메서드가 있는 드라이버의 initialize()·prompt() 는 지금 바로 보낼 것이 없으면 null 을 돌려준다(매니저는 null 을 쓰지 않는다) */
   drain?(): unknown[];
 }

@@ -237,31 +237,34 @@ item `type`: `agent_message`, `reasoning`, `command_execution{command, aggregate
 3. 도구 입력을 고쳐서 허용하는 것(`updatedInput`)은 Codex 에 없다.
 4. 남은 한도 %는 app-server 로만 읽힌다. ACP 경로에서는 표준 칸이 없다.
 
-### D.4 codex-acp 2.6.0 optionId → 범위 표
+### D.4 codex-acp 2.18.0 optionId → 범위 표
 
-ACP `PermissionOption.kind` 만으로는 범위를 알 수 없으므로 드라이버는 이 표로 `scope` 를 정한다(G절). 이 표는 P3 에서 `app/providers/codex.options.json` 으로 만들고, drift 감시(H.4 `codex-acp`)와 P5 드라이버가 같이 쓴다. 근거: codex-acp `src/permissions/option-ids.ts`·`options.ts`·`mcp.ts`(태그 2.6.0 소스), 번들 `dist/index.js` 에 같은 문자열이 있는 것을 확인(npm `@agentclientprotocol/codex-acp@2.6.0`).
+ACP `PermissionOption.kind` 만으로는 범위를 알 수 없으므로 드라이버는 이 표로 `scope` 를 정한다(G절). 표의 파일은 `app/providers/codex.options.json` 이고, 드라이버(`app/server/provider/acp.ts`)와 drift 감시(H.4 `codex-acp`)가 같이 쓴다. 근거: codex-acp 2.18.0 `dist/index.js` 의 `src/permissions/option-ids.ts`·`options.ts`·`mcp.ts` 부분, 그리고 진짜 어댑터 + 가짜 모델 녹화(`app/test/fixtures/providers/codex/2.18.0/`, 2026-12-30, Linux). "녹화" 칸이 `소스` 인 줄은 코드에서만 봤다.
 
-| 요청 종류 | optionId | kind | scope | Plenum 버튼 |
-|---|---|---|---|---|
-| 명령 실행 | `allow_once` | allow_once | once | 보임 |
-| 명령 실행 | `allow_for_session` (← `acceptForSession`) | allow_always | session | 보임 ("이 세션 동안") |
-| 명령 실행 | `accept_execpolicy_amendment` | allow_always | persistent | 숨김 |
-| 명령 실행 | `apply_network_policy_amendment:<n>` (허용) | allow_always | persistent | 숨김 |
-| 명령 실행 | `apply_network_policy_amendment:<n>` (차단) | reject_always | persistent | 보임 (한 번 거절로 보냄 — 영구 차단 규칙은 만들지 않음) |
-| 명령 실행 | `decline` | reject_once | once | 보임 |
-| 명령 실행 | `cancel` | reject_once | once | 보임 (턴도 멈춤) |
-| 파일 변경 | `allow_once` | allow_once | once | 보임 |
-| 파일 변경 | `allow_for_session` | allow_always | session (**같은 파일**) | 보임 |
-| 파일 변경 | `cancel` | reject_once | once | 보임 — 파일 변경에는 `decline` 이 없다(`options.ts`) |
-| 권한 요청 | `allow_permissions_turn`, `allow_permissions_turn_strict_auto_review` | allow_once | once(턴) | 보임 |
-| 권한 요청 | `allow_permissions_session` | allow_always | session | 보임 |
-| 권한 요청 | `reject_permissions` | reject_once | once | 보임 |
-| MCP 도구 | `allow_once`(도구) / `accept`(도구 아닌 요청) | allow_once | once | 보임 |
-| MCP 도구 | `allow_session` | allow_always | session | 보임 |
-| MCP 도구 | `allow_always` | allow_always | persistent | 숨김 |
-| MCP 도구 | `decline`, `cancel` | reject_once | once | 보임 |
+| 요청 종류 | optionId | kind | scope | Plenum 버튼 | 녹화 |
+|---|---|---|---|---|---|
+| 명령 실행 | `allow_once` | allow_once | once | 보임 | 봄 |
+| 명령 실행 | `accept_execpolicy_amendment` | allow_always | persistent | 숨김 | 봄 |
+| 명령 실행 | `cancel` | reject_once | once | 보임 (턴도 멈춤) | 봄 |
+| 명령 실행 | `allow_for_session` (← `acceptForSession`) | allow_always | session | 보임 ("이 세션 동안"). Codex 가 선택지를 정해 보내면 빠진다 — 녹화에서는 온 적이 없다 | 소스 |
+| 명령 실행 | `decline` | reject_once | once | 보임. 위와 같다 | 소스 |
+| 명령 실행 | `apply_network_policy_amendment:<n>` (허용) | allow_always | persistent | 숨김 | 소스 |
+| 명령 실행 | `apply_network_policy_amendment:<n>` (차단) | reject_always | persistent | 거부 버튼은 보이지만 이것을 보내지 않는다(한 번 거부를 보낸다 — 영구 차단 규칙은 만들지 않음) | 소스 |
+| 파일 변경 | `allow_once` | allow_once | once | 보임 | 봄 |
+| 파일 변경 | `allow_for_session` | allow_always | session (**같은 파일**) | 보임 | 봄 |
+| 파일 변경 | `cancel` | reject_once | once | 보임 (턴도 멈춤). 파일 변경에는 `decline` 이 없다 | 봄 |
+| 권한 요청 | `allow_permissions_turn`, `allow_permissions_turn_strict_auto_review` | allow_once | once(턴) | 보임. 턴이 끝날 때까지라고 카드에 적는다. 둘 다 오면 앞의 것을 보낸다 | 소스 |
+| 권한 요청 | `allow_permissions_session` | allow_always | session | 보임 | 소스 |
+| 권한 요청 | `reject_permissions` | reject_once | once | 보임 | 소스 |
+| MCP 도구 | `allow_once`(도구) / `accept`(도구 아닌 요청) | allow_once | once | 보임 | 소스 |
+| MCP 도구 | `allow_session` | allow_always | session | 보임 | 소스 |
+| MCP 도구 | `allow_always` | allow_always | persistent | 숨김 | 소스 |
+| MCP 도구 | `cancel`(도구) / `decline`, `cancel`(도구 아닌 요청) | reject_once | once | 보임 | 소스 |
 
-표에 없는 optionId 가 오면 scope `unknown` → 허용이면 숨기고 경고 1줄, 거부면 보인다(G절 규칙).
+- 표에 없는 optionId 나 표와 kind 가 다른 것은 scope `unknown` → 허용이면 숨기고 경고 1줄(같은 id 는 채팅마다 한 번), 거부면 보인다(G절 규칙).
+- 거부가 여럿이면 턴을 잇는 것(`decline`·`reject_permissions`)을 `cancel` 보다 먼저 보낸다.
+- 명령 실행에 세션 선택지가 없으므로 **"이 세션 동안 허용"은 Plenum 이 기억한다**: 종류·명령 원문·작업 폴더(와 함께 온 나머지 입력)가 모두 같을 때만 `allow_once` 로 대신 답한다. 기억은 채팅 프로세스 동안만.
+- 파일 변경 승인 요청에는 경로만 있고 바뀌는 내용은 앞서 온 `tool_call` 에 있다.
 
 ## E. 노트북 탐침
 

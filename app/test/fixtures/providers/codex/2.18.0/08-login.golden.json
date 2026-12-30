@@ -1,0 +1,18 @@
+{
+ "scene": "08-login",
+ "events": [
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": null,
+   "type": "turnEnd",
+   "stopReason": "error",
+   "text": "codex 로그인이 필요하다. 터미널에서 codex 에 로그인한 뒤 다시 시작한다",
+   "deniedCount": 0,
+   "rawSubtype": "error/-32000",
+   "isError": true,
+   "startFailed": "login"
+  }
+ ],
+ "history": []
+}
