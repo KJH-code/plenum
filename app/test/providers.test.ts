@@ -9,7 +9,7 @@ import { APP_DIR, loadProviders } from '../server/provider/config.ts';
 import { createProviders, rememberModels } from '../server/provider/detect.ts';
 import { codexExe, launchFor, type Launch, type LaunchOptions } from '../server/provider/launch.ts';
 import { isAlive } from '../server/proc.ts';
-import { makeFakeCodex } from './fakeacp.ts';
+import { makeFakeCodex } from './fakecodex.ts';
 import { APP, inProcess, tmpDir } from './helpers.ts';
 
 const X = { 'X-Plenum': '1' };
