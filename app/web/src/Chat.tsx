@@ -445,7 +445,13 @@ export function Chat(props: ChatProps) {
     setAway(!follow.current.stuck);
   };
   const goDown = () => { const el = chatRef.current; if (el) scrollTo(el.scrollHeight); };
-  useLayoutEffect(() => { if (follow.current.stuck) goDown(); }, [v.gen, v.lastSeq, v.items.length, past, pastErr, down, !!rej, empty]);
+  // 스크롤 이벤트는 다음 화면 갱신 때 온다. 그 전에 글이 늘 수 있어서, 따라갈지는 지금 자리로 다시 본다
+  const following = () => {
+    const el = chatRef.current;
+    if (el) { follow.current = afterScroll(follow.current, el); setAway(!follow.current.stuck); }
+    return follow.current.stuck;
+  };
+  useLayoutEffect(() => { if (following()) goDown(); }, [v.gen, v.lastSeq, v.items.length, past, pastErr, down, !!rej, empty]);
   // 새 카드는 위를 읽는 중이어도 보여 준다
   useLayoutEffect(() => {
     const show = pend ?? unknown, el = chatRef.current;
@@ -458,15 +464,14 @@ export function Chat(props: ChatProps) {
   useEffect(() => {
     const el = chatRef.current;
     if (!el) return;
-    const onScroll = () => { follow.current = afterScroll(follow.current, el); setAway(!follow.current.stuck); };
     // 접힌 것을 펼치면 그것을 읽는 중이다. 끌어내리지 않는다
     const onToggle = () => { follow.current = { stuck: atBottom(el), top: el.scrollTop }; setAway(!follow.current.stuck); };
     // 입력창이 늘거나 창이 줄어서 대화 칸 높이가 바뀔 때
-    const ro = new ResizeObserver(() => { if (follow.current.stuck) goDown(); });
-    el.addEventListener('scroll', onScroll);
+    const ro = new ResizeObserver(() => { if (following()) goDown(); });
+    el.addEventListener('scroll', following);
     el.addEventListener('toggle', onToggle, true);
     ro.observe(el);
-    return () => { el.removeEventListener('scroll', onScroll); el.removeEventListener('toggle', onToggle, true); ro.disconnect(); };
+    return () => { el.removeEventListener('scroll', following); el.removeEventListener('toggle', onToggle, true); ro.disconnect(); };
   }, [empty]);
 
   // 글 칸은 내용만큼 늘어난다(2~10줄, talk.css). 재는 동안 대화 칸이 밀린 것은 되돌린다
@@ -474,10 +479,10 @@ export function Chat(props: ChatProps) {
     const fit = () => {
       const a = areaRef.current, c = chatRef.current;
       if (!a) return;
-      const top = c?.scrollTop ?? 0;
+      const top = c?.scrollTop ?? 0, stuck = following();
       a.style.height = 'auto';
       a.style.height = `${a.scrollHeight}px`;
-      if (c) { if (follow.current.stuck) c.scrollTop = c.scrollHeight; else c.scrollTop = top; }
+      if (stuck) goDown(); else if (c) c.scrollTop = top;
     };
     fit();
     window.addEventListener('resize', fit);

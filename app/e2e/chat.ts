@@ -614,7 +614,17 @@ try {
   assert.equal(h10[1], 240, '10줄인데 안에서 스크롤된다');
   assert.ok(h30[1] > 700, '30줄이 안에서 스크롤되지 않는다');
   assert.ok(await gap() < 2, '입력창이 늘었더니 대화가 맨 아래에서 벗어났다');
-  await setTop(400);
+  // 스크롤 이벤트는 다음 화면 갱신 때 온다. 그 전에 글자가 들어가도 끌어내리지 않는다(느린 컴퓨터에서 드러났다)
+  const early = await ta.evaluate(async (e) => {
+    const c = document.querySelector('.chat')!;
+    c.scrollTop = 400;
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(e, '바로 쓴 글');
+    e.dispatchEvent(new Event('input', { bubbles: true }));
+    for (let i = 0; i < 5; i++) await null;
+    return c.scrollTop;
+  });
+  assert.equal(early, 400, '스크롤하자마자 쓴 글이 읽던 자리를 끌어내렸다');
+  assert.equal(await ta.inputValue(), '바로 쓴 글');
   await ta.press('End');
   await ta.pressSequentially('가');
   assert.equal(await top(), 400, '글을 쓰는 동안 읽던 자리가 움직였다');
