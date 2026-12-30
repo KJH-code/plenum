@@ -67,7 +67,8 @@ export function parseInline(s: string): Inline[] {
   return out;
 }
 
-const FENCE = /^\s*```\s*([^`\s]*)\s*$/;
+// 언어 뒤에 정보 글이 붙을 수 있다(```bash title="x"). 정보 글에는 ` 가 없다
+const FENCE = /^\s*```\s*([^`\s]*)[^`]*$/;
 const HEADING = /^(#{1,6})\s+(.*?)\s*#*\s*$/;
 const LIST = /^(\s*)([-*]|\d+[.)])\s+(.*)$/;
 const TABLE_SEP = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/;

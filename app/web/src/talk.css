@@ -48,7 +48,21 @@
 /* ── 카드 ── */
 .c-card { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 18px; border-radius: var(--r-l); background: var(--bg-surface); }
 .c-title { font-weight: 600; overflow-wrap: anywhere; }
-.c-card .cmd, .c-done-body .cmd { max-height: 300px; overflow: auto; padding: 12px 14px; }
+.c-card .cmd, .c-done-body .cmd { padding: 12px 14px; }
+/* 높이를 제한한 칸(Clip). 넘치면 아래를 흐리고 칸 밑에 안내와 단추를 둔다 */
+.c-clip { position: relative; min-width: 0; }
+.c-clip > * { max-height: 300px; overflow: auto; }
+.c-clip > .diff { max-height: 360px; padding: 8px 0; }
+.c-clip[data-all] > * { max-height: none; }
+.c-clip[data-more]::after { content: ''; position: absolute; inset: auto 0 0; height: 40px; border-radius: 0 0 var(--r-s) var(--r-s); background: linear-gradient(transparent, var(--bg-base)); pointer-events: none; }
+.c-done-body .c-clip[data-more]::after { background: linear-gradient(transparent, var(--bg-side)); }
+.c-more { display: flex; align-items: center; gap: 8px; min-height: 32px; }
+.c-more .btn { margin-left: auto; }
+/* 안 보이는 문자 표시 */
+.c-hid { padding: 0 2px; border-radius: var(--r-s); background: var(--bg-warn); color: var(--fg-warn); font-weight: 600; }
+/* 이름: 값 줄, 규칙 줄. 값이 여러 줄이면 둘째 줄부터 들여 쓴다(다른 칸처럼 보이지 않게) */
+.c-field { padding-left: 2ch; text-indent: -2ch; }
+.c-sec { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .c-desc { font-size: var(--fs-s); color: var(--fg-muted); overflow-wrap: anywhere; }
 .c-meta { font-size: var(--fs-xs); color: var(--fg-faint); overflow-wrap: anywhere; }
 .c-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -56,7 +70,7 @@
 .c-acts .btn > span { min-width: 0; overflow-wrap: anywhere; text-align: left; }
 .c-diff summary { width: fit-content; font-size: var(--fs-s); color: var(--fg-muted); cursor: pointer; }
 .c-card .diff, .c-done .diff { font-family: var(--font-mono); }
-.c-diff .diff { margin-top: 8px; padding: 8px 0; max-height: 360px; overflow: auto; }
+.c-diff .c-clip { margin-top: 8px; }
 .c-grow { flex: 1 1 200px; min-width: 0; }
 .c-q { display: flex; flex-direction: column; gap: 12px; }
 .c-q + .c-q { margin-top: 4px; padding-top: 16px; border-top: 1px solid var(--sep-default); }
@@ -65,6 +79,9 @@
 .c-picks { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 8px; }
 .c-pick { display: flex; flex-direction: column; gap: 2px; min-width: 0; min-height: 44px; padding: 10px 14px; border: 1px solid transparent; border-radius: var(--r-m); background: var(--bg-raised); color: var(--fg-text); text-align: left; overflow-wrap: anywhere; cursor: pointer; transition: filter 120ms; }
 .c-pick:hover:not(:disabled) { filter: brightness(1.18); }
+/* 추천: 테두리 + 굵은 라벨(라벨 글에 "(추천)"도 있다) */
+.c-pick[data-rec] { border-color: var(--line-default); }
+.c-pick[data-rec] .c-pick-label { font-weight: 600; }
 .c-pick[aria-pressed="true"] { border-color: var(--fg-text); }
 .c-pick:disabled { cursor: not-allowed; color: var(--fg-faint); }
 .c-pick-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 500; }
@@ -80,6 +97,9 @@
 summary.c-done-line { width: fit-content; max-width: 100%; list-style: none; cursor: pointer; }
 summary.c-done-line::-webkit-details-marker { display: none; }
 summary.c-done-line:hover { color: var(--fg-text); }
+/* 답은 질문 옆에 들어가면 옆에, 아니면 아래 줄에 */
+.c-qa { display: flex; flex-wrap: wrap; gap: 0 8px; min-width: 0; }
+.c-qa > span { min-width: 0; }
 .c-done-what { flex: 0 1 auto; font-size: var(--fs-xs); line-height: 22px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .c-done-line .c-done-what { min-width: 64px; }
 .c-result { color: var(--fg-muted); }

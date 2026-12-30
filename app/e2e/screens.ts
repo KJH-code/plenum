@@ -40,9 +40,18 @@ await post('/api/projects', { kind: 'local', path: empty });
 
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2, colorScheme: 'dark' });
-const shot = async (name: string, fullPage = false) => {
+// tall: 틀이 화면 높이에 고정돼 fullPage 로는 넘친 내용이 안 찍힌다. 본문 스크롤 칸이 넘친 만큼 창을 늘려 찍고 되돌린다
+const VIEW = { width: 1440, height: 900 };
+const shot = async (name: string, tall = false) => {
   await page.waitForTimeout(150);
-  await page.screenshot({ path: path.join(outDir, name), fullPage });
+  for (let i = 0, height = VIEW.height; tall && i < 3; i++) {
+    const over = await page.locator('.settings main').evaluate((e) => e.scrollHeight - e.clientHeight);
+    if (over <= 0) break;
+    await page.setViewportSize({ ...VIEW, height: height += over });
+    await page.waitForTimeout(100);
+  }
+  await page.screenshot({ path: path.join(outDir, name) });
+  if (tall) await page.setViewportSize(VIEW);
   console.log(path.join(outDir, name));
 };
 

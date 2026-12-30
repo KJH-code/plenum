@@ -1,5 +1,6 @@
-import { useState, type ReactNode } from 'react';
-import type { Card, CardReply, Question } from './api';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import type { Card, CardReply, Question, SessionRule } from './api';
+import { hasHidden, safeParts } from './safetext';
 
 // 카드 답 결과 (card-resolved). null 이면 아직 답하지 않음
 export interface Resolved { outcome: 'allow' | 'allow-session' | 'deny' | 'answered' | 'cancelled'; detail?: string }
@@ -59,8 +60,10 @@ export function QuestionCard({ card, resolved, onReply }: { card: Extract<Card, 
       <div role="group" aria-label="질문" className="c-done" data-testid="question-card">
         <div className="c-done-line">
           <Mark kind={cancelled ? 'dash' : 'ok'} />
-          <span>{qs.map((q) => q.question).join(' / ')}</span>
-          <span className="c-result" data-testid="card-result">{cancelled ? '답하기 전에 턴이 끝났다' : `→ ${resolved.detail ?? ''}`}</span>
+          <div className="c-qa">
+            <span>{qs.map((q) => q.question).join(' / ')}</span>
+            <span className="c-result" data-testid="card-result">{cancelled ? '답하기 전에 턴이 끝났다' : `→ ${resolved.detail ?? ''}`}</span>
+          </div>
         </div>
       </div>
     );
@@ -78,7 +81,7 @@ export function QuestionCard({ card, resolved, onReply }: { card: Extract<Card, 
             {q.options.map((o, k) => {
               const on = !instant && (picked[i] ?? []).includes(o.label);
               return (
-                <button key={k} type="button" className="c-pick" disabled={busy} aria-pressed={instant ? undefined : on}
+                <button key={k} type="button" className="c-pick" data-rec={o.recommended ? '' : undefined} disabled={busy} aria-pressed={instant ? undefined : on}
                   onClick={() => (instant ? submit({ [q.question]: o.label }) : toggle(i, q, o.label))}>
                   <span className="c-pick-label">{o.label}{on && <Mark kind="ok" />}</span>
                   {o.description && <span className="c-pick-desc">{o.description}</span>}
@@ -102,14 +105,15 @@ export function QuestionCard({ card, resolved, onReply }: { card: Extract<Card, 
 }
 
 // ── 승인 카드 ─────────────────────────────────────────
-// 명령 도구: 입력에 문자열 command 가 있는 도구(Bash·PowerShell 등)
-const commandOf = (input: unknown): string | null => (isObj(input) && typeof input.command === 'string' ? input.command : null);
-const EDITS = ['Edit', 'MultiEdit', 'NotebookEdit'];
-const FILE_TOOLS = [...EDITS, 'Write', 'Read'];
-// 파일 도구가 만지는 경로. 다른 도구는 경로만 보이면 나머지 입력이 가려지므로 입력을 통째로 보인다
+// 규칙: 카드가 보여 준 입력 칸을 세고(shown), 남은 칸은 도구가 무엇이든 "그 밖의 입력"에 모두 보인다.
+// 명령으로 보는 것은 이 컴퓨터에서 도는 도구만. command 칸이 있는 MCP 도구는 어디서 도는지 모른다
+const COMMANDS = ['Bash', 'PowerShell'];
+const commandOf = (tool: string, input: unknown): string | null => (COMMANDS.includes(tool) && isObj(input) && typeof input.command === 'string' ? input.command : null);
+const FILE_KEY = new Map([['Edit', 'file_path'], ['MultiEdit', 'file_path'], ['Write', 'file_path'], ['Read', 'file_path'], ['NotebookEdit', 'notebook_path']]);
+// 파일 도구가 만지는 경로. 다른 도구는 입력을 통째로 보인다
 function fileOf(tool: string, input: unknown): string | null {
-  if (!FILE_TOOLS.includes(tool) || !isObj(input)) return null;
-  const p = input.file_path ?? input.notebook_path;
+  const key = FILE_KEY.get(tool);
+  const p = key && isObj(input) ? input[key] : null;
   return typeof p === 'string' && p ? p : null;
 }
 const baseName = (p: string) => p.split(/[\\/]/).pop() || p;
@@ -122,109 +126,267 @@ export function eul(word: string): string {
   return `${word}${closed ? '을' : '를'}`;
 }
 export function permTitle(tool: string, input: unknown): string {
-  if (commandOf(input) !== null) return '이 명령을 실행할까?';
+  if (commandOf(tool, input) !== null) return '이 명령을 실행할까?';
+  if (!FILE_KEY.has(tool)) return `${tool} 도구를 쓸까?`;
   const file = fileOf(tool, input);
-  const name = eul(file ? baseName(file) : '파일');
-  if (EDITS.includes(tool)) return `${name} 고칠까?`;
-  if (tool === 'Write') return `${name} 쓸까?`;
-  if (file) return `${name} 읽을까?`;
-  return `${tool} 도구를 쓸까?`;
+  const base = file ? baseName(file) : '파일';
+  if (tool === 'NotebookEdit' && isObj(input)) {
+    if (input.edit_mode === 'delete') return `${base}에서 셀을 지울까?`;
+    if (input.edit_mode === 'insert') return `${base}에 셀을 새로 넣을까?`;
+    if (input.edit_mode === 'replace') return `${base}의 셀을 바꿀까?`;
+  }
+  if (tool === 'Write') return `${eul(base)} 쓸까?`;
+  if (tool === 'Read') return file ? `${eul(base)} 읽을까?` : `${tool} 도구를 쓸까?`;
+  return `${eul(base)} 고칠까?`;
 }
 const MAX_BODY = 20000;
-function permBody(tool: string, input: unknown): string {
-  const known = commandOf(input) ?? fileOf(tool, input);
-  if (known !== null) return known;
-  const s = JSON.stringify(input ?? null, null, 2) ?? '';
-  return s.length > MAX_BODY ? `${s.slice(0, MAX_BODY)}\n… ${s.length - MAX_BODY}자 더 있다` : s;
+const cut = (s: string) => (s.length > MAX_BODY ? `${s.slice(0, MAX_BODY)}\n… ${s.length - MAX_BODY}자 더 있다` : s);
+// 값 한 개의 글. 글자면 그대로(비면 ""), 아니면 JSON
+const valueText = (v: unknown): string => (typeof v === 'string' && v !== '' ? v : JSON.stringify(v, null, 2) ?? '');
+
+interface Hunk { head: string | null; old: string; new: string }
+interface View {
+  title: string;
+  body: string;                     // 명령·경로·입력 전체
+  cell: string | null;              // 노트북 셀 한 줄
+  source: string | null;            // 노트북 셀에 넣을 내용
+  desc: string | null;
+  notes: string[];                  // 알고 허용해야 하는 것(경고 줄)
+  others: { name: string; value: string }[];
+  hunks: Hunk[];
+  local: boolean;                   // 이 컴퓨터의 작업 폴더에서 도는 도구
 }
-// 명령·경로 말고도 알고 허용해야 하는 것
-function permNotes(input: unknown): string[] {
-  if (!isObj(input)) return [];
-  return [
-    ...(input.dangerouslyDisableSandbox === true ? ['보호 구역(샌드박스) 밖에서 실행한다'] : []),
-    ...(input.run_in_background === true ? ['뒤에서 계속 돈다'] : []),
-    ...(input.replace_all === true ? ['파일에서 같은 글자를 모두 바꾼다'] : []),
-  ];
+const isEdit = (e: unknown): e is Record<string, any> => isObj(e) && typeof e.old_string === 'string' && typeof e.new_string === 'string'
+  && (e.replace_all === undefined || typeof e.replace_all === 'boolean') && Object.keys(e).every((k) => ['old_string', 'new_string', 'replace_all'].includes(k));
+
+function viewOf(card: PermCard): View {
+  const { toolName: tool, input } = card;
+  const command = commandOf(tool, input), file = fileOf(tool, input);
+  const v: View = { title: permTitle(tool, input), body: '', cell: null, source: null, desc: card.description || null, notes: [], others: [], hunks: [], local: COMMANDS.includes(tool) || FILE_KEY.has(tool) };
+  if (!isObj(input) || (command === null && file === null)) {
+    // 모르는 도구·모양: 입력 전체
+    v.body = JSON.stringify(input ?? null, null, 2) ?? '';
+    if (card.diff) v.hunks = [{ head: card.diff.path, old: card.diff.old, new: card.diff.new }];
+    return v;
+  }
+  const shown = new Set<string>();
+  const text = (k: string): string | null => { if (typeof input[k] !== 'string') return null; shown.add(k); return input[k]; };
+  const flag = (k: string, note: string) => { if (input[k] === true) { shown.add(k); v.notes.push(note); } };
+  if (command !== null) {
+    v.body = command;
+    shown.add('command');
+    if (!v.desc && typeof input.description === 'string') v.desc = input.description;
+    if (input.description === v.desc || input.description === command) shown.add('description');
+    flag('dangerouslyDisableSandbox', '보호 구역(샌드박스) 밖에서 실행한다');
+    flag('run_in_background', '뒤에서 계속 돈다');
+  } else {
+    v.body = file!;
+    shown.add(FILE_KEY.get(tool)!);
+  }
+  if (tool === 'Edit') {
+    const o = text('old_string'), n = text('new_string');
+    if (o !== null || n !== null) v.hunks = [{ head: null, old: o ?? '', new: n ?? '' }];
+    flag('replace_all', '파일에서 같은 글자를 모두 바꾼다');
+  } else if (tool === 'Write') {
+    const n = text('content');
+    if (n !== null) v.hunks = [{ head: null, old: '', new: n }];
+  } else if (tool === 'MultiEdit' && Array.isArray(input.edits)) {
+    input.edits.forEach((e: unknown, i: number) => { if (isObj(e) && e.replace_all === true) v.notes.push(`${i + 1}번째 수정: 파일에서 같은 글자를 모두 바꾼다`); });
+    // 하나라도 모르는 모양이면 edits 를 통째로 "그 밖의 입력"에 보인다
+    if (input.edits.length && input.edits.every(isEdit)) {
+      shown.add('edits');
+      v.hunks = input.edits.map((e: Record<string, any>, i: number) => ({ head: `${i + 1}번째 수정${e.replace_all === undefined ? '' : ` · replace_all: ${e.replace_all}`}`, old: e.old_string, new: e.new_string }));
+    }
+  } else if (tool === 'NotebookEdit') {
+    const mode = text('edit_mode'), id = text('cell_id'), type = text('cell_type');
+    v.cell = [`셀 ID ${id || '없음'}`, ...(type ? [`종류 ${type}`] : [])].join(' · ');
+    if (mode === 'replace') v.cell += ' · 원래 내용은 요청에 없다';
+    else if (mode === null && input.edit_mode === undefined) v.cell += ' · edit_mode가 요청에 없다(Claude Code 기본은 셀 바꾸기). 원래 내용은 요청에 없다';
+    else if (mode !== null && mode !== 'insert' && mode !== 'delete') v.notes.push(`모르는 편집 방식이다 — edit_mode: ${valueText(mode)}`);
+    if (mode === 'delete') { if (input.new_source === '') shown.add('new_source'); } // 지울 때는 안 쓰는 칸. 글이 있으면 "그 밖의 입력"으로
+    else v.source = text('new_source');
+  }
+  if (v.desc !== null && [v.body, baseName(v.body)].includes(v.desc.trim())) v.desc = null; // 이미 보이는 글
+  v.others = Object.keys(input).filter((k) => !shown.has(k)).map((name) => ({ name, value: valueText(input[name]) }));
+  return v;
 }
-// remembers: 세션 허용을 Plenum 이 기억하는 카드(Bash·PowerShell). 아니면 Claude Code 규칙(addRules)에 맡긴 것
-export function resolvedText(r: Resolved, remembers = false): string {
+
+// ── 이 세션 동안 허용 ──
+// 드라이버가 실제로 하는 일: sessionRules 를 그대로 addRules(session)로 보내고, remembers 면 같은 요청을 기억해 대신 허용한다
+const RULE_KIND = new Map([['Write', '쓰기'], ['Edit', '쓰기'], ['Read', '읽기'], ['Bash', '명령'], ['PowerShell', '명령']]);
+export function ruleText(r: SessionRule): string {
+  const kind = RULE_KIND.get(r.toolName);
+  if (!r.ruleContent) return `${kind ? `${kind}  ` : ''}${r.toolName} 전부`;
+  return `${kind ?? r.toolName}  ${r.ruleContent}`;
+}
+type PermCard = Extract<Card, { kind: 'permission' }>;
+export function sessionScope(card: PermCard): { button: string; list: string[]; star: boolean } {
+  const rules = card.sessionRules;
+  const [r] = rules;
+  const command = commandOf(card.toolName, card.input);
+  // 규칙이 없는데 세션 허용이 있으면 드라이버가 기억하는 것뿐이다
+  if (!rules.length) return { button: '이 세션 동안 같은 명령 허용', list: [], star: false };
+  if (rules.length === 1 && command && r.toolName === card.toolName && r.ruleContent === command && !command.includes('*')) return { button: '이 세션 동안 이 명령 허용', list: [], star: false };
+  return {
+    button: '이 세션 동안 허용',
+    list: [...rules.map(ruleText), ...(card.remembers ? ['명령  위와 같은 명령(Plenum이 대신 허용)'] : [])],
+    star: rules.some((x) => x.ruleContent?.includes('*')),
+  };
+}
+const RULE_CUT = 80;
+export function resolvedText(r: Resolved, card?: PermCard): string {
   switch (r.outcome) {
     case 'allow': return '허용';
-    case 'allow-session': return remembers ? '허용 · 이 세션 동안 같은 명령은 Plenum이 대신 허용' : '허용 · 이 세션 동안 다시 묻지 않음';
+    case 'allow-session': {
+      // 긴 규칙은 줄이고, 펼친 칸에 전부 보인다
+      const rules = (card?.sessionRules ?? []).map(ruleText).map((t) => (t.length > RULE_CUT ? `${t.slice(0, RULE_CUT)}…` : t)).join(', ');
+      return ['허용', ...(card?.remembers ? ['이 세션 동안 같은 명령은 Plenum이 대신 허용'] : []), ...(rules || !card?.remembers ? [`이 세션 동안 다시 묻지 않음${rules ? `: ${rules}` : ''}`] : [])].join(' · ');
+    }
     case 'deny': return r.detail ? `거부함 · "${r.detail}"를 Claude에게 전달` : '거부함';
     case 'answered': return `→ ${r.detail ?? ''}`;
     case 'cancelled': return '답하기 전에 턴이 끝났다';
   }
 }
 
-// 고정폭 칸. 길면 칸 안에서 스크롤하고, 가려진 줄이 있다는 것을 글로도 알린다
-const LONG = 12;
-function Body({ text }: { text: string }) {
-  const lines = text.split('\n').length;
-  const long = lines > LONG || text.length > 900;
-  return (
-    <>
-      <code className="cmd" tabIndex={long ? 0 : undefined}>{text}</code>
-      {long && <span className="hint">{lines > 1 ? `모두 ${lines}줄이다. ` : ''}칸 안에서 끝까지 내려 볼 수 있다</span>}
-    </>
-  );
+// 안 보이는 문자를 표시로 바꿔 그린다
+function Safe({ text }: { text: string }) {
+  return <>{safeParts(text).map((p, i) => (p.mark ? <span key={i} className="c-hid">{p.v}</span> : p.v))}</>;
 }
-function Diff({ diff, head = false }: { diff: { path: string; old: string; new: string }; head?: boolean }) {
+// 높이를 제한한 칸. 글자 수로 짐작하지 않고 실제로 넘치는지 잰다(창 폭이 바뀌거나 접힌 것을 펼치면 ResizeObserver 가 다시 부른다)
+function Clip({ tag = 'code', className = 'cmd', label, children }: { tag?: 'code' | 'div'; className?: string; label: string; children: ReactNode }) {
+  const Tag = tag as 'div';
+  const ref = useRef<HTMLDivElement>(null);
+  const [over, setOver] = useState(false);
+  const [end, setEnd] = useState(false);
+  const [all, setAll] = useState(false);
+  const measure = () => {
+    const el = ref.current;
+    if (!el) return;
+    setOver(el.scrollHeight > el.clientHeight + 1); // 1px 은 반올림 오차
+    setEnd(el.scrollTop + el.clientHeight >= el.scrollHeight - 2);
+  };
+  useEffect(measure);
+  useEffect(() => {
+    const ro = new ResizeObserver(measure);
+    ro.observe(ref.current!);
+    return () => ro.disconnect();
+  }, []);
+  const clipped = over && !all;
   return (
-    <div className="diff">
-      {head && <div className="dfile">{diff.path}</div>}
-      {diff.old !== '' && diff.old.split('\n').map((l, i) => <div key={`d${i}`} className="del">- {l}</div>)}
-      {diff.new.split('\n').map((l, i) => <div key={`a${i}`} className="add">+ {l}</div>)}
+    <div className="c-sec">
+      <div className="c-clip" data-all={all ? '' : undefined} data-more={clipped && !end ? '' : undefined}>
+        <Tag ref={ref} className={className} tabIndex={clipped ? 0 : all ? -1 : undefined} role={clipped ? 'group' : undefined} aria-label={clipped ? label : undefined} onScroll={measure}>{children}</Tag>
+      </div>
+      {clipped && (
+        <div className="c-more">
+          {!end && <span className="hint">아래에 더 있다</span>}
+          <button type="button" className="btn ghost small" onClick={() => { setAll(true); ref.current?.focus({ preventScroll: true }); }}>전부 펼치기</button>
+        </div>
+      )}
     </div>
   );
 }
 
-export function PermissionCard({ card, resolved, cwd, onReply }: { card: Extract<Card, { kind: 'permission' }>; resolved: Resolved | null; cwd: string; onReply: Reply }) {
+// 바뀌는 줄. 끝의 줄바꿈은 줄로 세지 않는다
+const lineCount = (s: string) => (s === '' ? 0 : s.split(/\r?\n/).length - (s.endsWith('\n') ? 1 : 0));
+const OPEN_LINES = 20;
+function Diff({ hunks }: { hunks: Hunk[] }) {
+  const rows = (s: string, sign: '-' | '+') => (s === '' ? null : s.split(/\r?\n/).map((l, i) => <div key={`${sign}${i}`} className={sign === '-' ? 'del' : 'add'}>{sign} <Safe text={l} /></div>));
+  return (
+    <Clip tag="div" className="diff" label="바뀌는 내용">
+      {hunks.map((h, i) => [
+        h.head !== null && <div key={`h${i}`} className="dfile"><Safe text={h.head} /></div>,
+        rows(h.old, '-'), rows(h.new, '+'),
+        h.old === '' && h.new === '' && <div key={`e${i}`} className="dfile">내용이 비어 있다</div>,
+      ])}
+    </Clip>
+  );
+}
+
+// 무엇을 허용하는지 전부. 묻는 카드와 답한 카드(펼쳤을 때)가 같이 쓴다
+function What({ v, done = false }: { v: View; done?: boolean }) {
+  const plus = v.hunks.reduce((n, h) => n + lineCount(h.new), 0), minus = v.hunks.reduce((n, h) => n + lineCount(h.old), 0);
+  const long = plus + minus > OPEN_LINES;
+  const small = v.others.every((o) => !/[\r\n]/.test(o.value)) && v.others.reduce((n, o) => n + o.name.length + o.value.length, 0) <= 100;
+  return (
+    <>
+      <Clip label="내용"><Safe text={v.local ? v.body : cut(v.body)} /></Clip>
+      {v.cell !== null && <span className="c-desc"><Safe text={v.cell} /></span>}
+      {v.source !== null && <div className="c-sec"><span className="c-desc">{v.source === '' ? '넣을 내용이 비어 있다' : '넣을 내용'}</span>{v.source !== '' && <Clip label="넣을 내용"><Safe text={v.source} /></Clip>}</div>}
+      {v.desc && <span className="c-desc"><Safe text={v.desc} /></span>}
+      {v.notes.map((n) => <p key={n} className="c-line warn"><Mark kind="warn" /><span><Safe text={n} /></span></p>)}
+      {v.others.length > 0 && (small
+        ? <span className="c-meta">그 밖의 입력 — {v.others.map((o, i) => <span key={o.name} className="raw">{i > 0 && ' · '}<Safe text={`${o.name}: ${o.value}`} /></span>)}</span>
+        : (
+          <div className="c-sec">
+            <span className="c-desc">그 밖의 입력</span>
+            <Clip tag="div" className="cmd mono" label="그 밖의 입력">{v.others.map((o) => <div key={o.name} className="c-field"><Safe text={cut(`${o.name}: ${o.value}`)} /></div>)}</Clip>
+          </div>
+        ))}
+      {v.hunks.length > 0 && (done ? <Diff hunks={v.hunks} /> : (
+        <details className="c-diff" open={!long}>
+          <summary>{long ? `바뀌는 내용 보기 ${[plus && `+${plus}줄`, minus && `−${minus}줄`].filter(Boolean).join(' ')}` : '바뀌는 내용'}</summary>
+          <Diff hunks={v.hunks} />
+        </details>
+      ))}
+    </>
+  );
+}
+function Scope({ list, star }: { list: string[]; star: boolean }) {
+  return (
+    <div className="c-sec">
+      <span className="c-desc">이 세션 동안 허용되는 것</span>
+      <Clip tag="div" className="cmd mono" label="이 세션 동안 허용되는 것">{list.map((t, i) => <div key={i} className="c-field"><Safe text={t} /></div>)}</Clip>
+      {star && <span className="hint"><code>*</code> 자리에는 무엇이든 들어간다</span>}
+    </div>
+  );
+}
+
+export function PermissionCard({ card, resolved, cwd, onReply }: { card: PermCard; resolved: Resolved | null; cwd: string; onReply: Reply }) {
   const { busy, err, send } = useSend(onReply);
   const [denyOpen, setDenyOpen] = useState(false);
   const [reason, setReason] = useState('');
-  const rules = card.sessionRules.map((r) => r.ruleContent ?? r.toolName).join(', ');
-  const body = permBody(card.toolName, card.input);
-  const longRules = rules.length > 40 || rules.includes('\n'); // 버튼에 다 못 넣는다
+  const v = viewOf(card);
+  const canSession = card.sessionAllow ?? (card.remembers === true || card.sessionRules.length > 0);
+  const scope = sessionScope(card);
+  const meta = v.local ? `${card.toolName} · 작업 폴더 ${cwd}` : null;
+  const hidden = [v.title, v.body, v.cell, v.source, v.desc, meta, ...v.notes, ...v.others.flatMap((o) => [o.name, o.value]), ...v.hunks.flatMap((h) => [h.head, h.old, h.new]), ...card.sessionRules.map(ruleText)]
+    .some((t) => t !== null && hasHidden(t));
+  const warn = hidden && <p className="c-line warn" data-testid="hidden-warn"><Mark kind="warn" /><span>눈에 안 보이거나 글 방향을 바꾸는 문자가 있다. 표시한 곳을 확인한다</span></p>;
   if (resolved) {
     // 답한 카드는 한 줄. 펼치면 무엇에 답했는지 그대로 있다
     const file = fileOf(card.toolName, card.input);
-    const short = commandOf(card.input) ?? (file ? baseName(file) : card.toolName);
+    const short = commandOf(card.toolName, card.input) ?? (file ? baseName(file) : card.toolName);
     const kind = resolved.outcome === 'deny' ? 'off' : resolved.outcome === 'cancelled' ? 'dash' : 'ok';
     return (
       <div role="group" aria-label="승인 요청" className="c-done" data-testid="permission-card">
         <details>
           <summary className="c-done-line">
             <Mark kind={kind} />
-            <span className="mono c-done-what">{short}</span>
-            <span className="c-result" data-testid="card-result">{resolvedText(resolved, card.remembers === true)}</span>
+            <span className="mono raw c-done-what"><Safe text={short} /></span>
+            <span className="c-result" data-testid="card-result"><Safe text={resolvedText(resolved, card)} /></span>
           </summary>
-          <div className="c-done-body">{card.diff ? <Diff diff={card.diff} head /> : <Body text={body} />}</div>
+          <div className="c-done-body">
+            {warn}
+            <What v={v} done />
+            {resolved.outcome === 'allow-session' && card.sessionRules.length > 0 && <Scope list={card.sessionRules.map(ruleText)} star={scope.star} />}
+          </div>
         </details>
       </div>
     );
   }
-  // 설명 줄: 요청의 description, 없으면 명령 도구 입력의 description
-  const inputDesc = commandOf(card.input) !== null && isObj(card.input) && typeof card.input.description === 'string' ? card.input.description : undefined;
-  const description = card.description || inputDesc;
   const deny = () => send({ requestId: card.requestId, action: 'deny', ...(reason.trim() ? { reason: reason.trim() } : {}) });
   return (
     <div role="group" aria-label="승인 요청" className="c-card" data-open="" data-testid="permission-card">
-      <span className="c-title">{permTitle(card.toolName, card.input)}</span>
-      <Body text={body} />
-      {description && <span className="c-desc">{description}</span>}
-      {permNotes(card.input).map((n) => <p key={n} className="c-line warn"><Mark kind="warn" /><span>{n}</span></p>)}
-      {card.diff && <details className="c-diff"><summary>바뀌는 내용 보기</summary><Diff diff={card.diff} /></details>}
-      {longRules && rules !== body && <><span className="c-desc">이 세션 동안 허용할 수 있는 것</span><Body text={rules} /></>}
-      <span className="c-meta">{card.toolName} · 작업 폴더 {cwd}</span>
+      <span className="c-title"><Safe text={v.title} /></span>
+      {warn}
+      <What v={v} />
+      {canSession && scope.list.length > 0 && <Scope list={scope.list} star={scope.star} />}
+      {meta && <span className="c-meta"><Safe text={meta} /></span>}
       <div className="c-acts">
         <button type="button" className="btn primary" disabled={busy} onClick={() => send({ requestId: card.requestId, action: 'allow' })}>허용</button>
-        {(card.sessionAllow ?? (card.remembers === true || card.sessionRules.length > 0)) && (
-          <button type="button" className="btn" disabled={busy} onClick={() => send({ requestId: card.requestId, action: 'allow-session' })}>
-            {longRules ? (rules === body ? '이 세션 동안 이 명령 허용' : '이 세션 동안 허용') : card.sessionRules.length > 0 ? <span>이 세션 동안 <code>{rules}</code> 허용</span> : '이 세션 동안 같은 명령 허용'}
-          </button>
-        )}
-        <button type="button" className="btn ghost" disabled={busy} aria-expanded={denyOpen} onClick={() => setDenyOpen((v) => !v)}>거부…</button>
+        {canSession && <button type="button" className="btn" disabled={busy} onClick={() => send({ requestId: card.requestId, action: 'allow-session' })}>{scope.button}</button>}
+        <button type="button" className="btn ghost" disabled={busy} aria-expanded={denyOpen} onClick={() => setDenyOpen((o) => !o)}>거부…</button>
       </div>
       {denyOpen && (
         <div className="row-wrap">

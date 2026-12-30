@@ -100,11 +100,9 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .btn.ghost:disabled { background: transparent; color: var(--fg-faint); }
 .btn.small { padding: 4px 10px; font-size: var(--fs-xs); }
 .btn.danger { color: var(--fg-bad); }
-.btn.warn { color: var(--fg-warn); }
 .btn code { font-size: var(--fs-xs); }
 .input { min-height: 40px; padding: 0 12px; border-radius: var(--r-s); border: 1px solid var(--line-default); background: var(--bg-base); color: var(--fg-text); min-width: 0; }
 .input.mono { font-size: var(--fs-s); }
-.input.danger { border-color: var(--fg-bad); }
 .input::placeholder { color: var(--fg-faint); opacity: 1; }
 label.field { display: flex; flex-direction: column; gap: 6px; font-size: var(--fs-s); color: var(--fg-muted); }
 .hint { font-size: var(--fs-xs); color: var(--fg-faint); }
@@ -211,11 +209,13 @@ pre.doc { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 
 .diff { border-radius: var(--r-s); overflow: hidden; font-size: var(--fs-xs); background: var(--bg-base); }
 .diff .dfile { padding: 7px 12px; background: var(--bg-raised); color: var(--fg-muted); }
 .diff .del, .diff .add { padding: 3px 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* 글자 순서를 원문 순서와 같게 (unicode-bidi 는 물려받지 않아 줄마다 건다) */
+.cmd, .cmd > div, .diff > div, .raw { direction: ltr; unicode-bidi: bidi-override; }
 .diff .del { color: var(--fg-bad); }
 .diff .add { color: var(--fg-ok); }
 .commit-box { display: flex; flex-direction: column; gap: 4px; padding: 12px; border-radius: var(--r-s); background: var(--bg-base); font-size: var(--fs-xs); overflow-wrap: anywhere; }
 
-code.cmd, pre.cmd { display: block; margin: 0; padding: 10px 12px; border-radius: var(--r-s); background: var(--bg-base); font-size: var(--fs-s); white-space: pre-wrap; overflow-wrap: anywhere; }
+.cmd { display: block; margin: 0; padding: 10px 12px; border-radius: var(--r-s); background: var(--bg-base); font-size: var(--fs-s); white-space: pre-wrap; overflow-wrap: anywhere; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 @media (max-width: 720px) {

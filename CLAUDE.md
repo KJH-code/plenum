@@ -1,6 +1,6 @@
 # Plenum
 
-Claude Code 세션 런처. 프로젝트를 고르고 그 안에서 채팅 세션을 돌리고(3단계), kit 레포의 워커 정의를 본다. 루트 패키지는 kit 컴파일러이고, 앱은 `app/`에 따로 있다. 공개 레포.
+Claude Code 세션 런처. 왼쪽 목록에 모든 프로젝트의 세션을 모으고 오른쪽에서 채팅 세션을 돌리며(홈 화면 없음), 설정에서 kit 레포의 워커 정의를 본다. 루트 패키지는 kit 컴파일러이고, 앱은 `app/`에 따로 있다. 공개 레포.
 
 DevVault: Projects/jh-kit
 
@@ -16,8 +16,8 @@ DevVault: Projects/jh-kit
 - `compiler/lib/` — `kit.js`(kit 읽기·모델), `claude-code.js`(타깃 컴파일러·검증), `render.js`(토큰), `prose.js`(산문 경고), `variant.js`(판: 빼기·치환·매니페스트·남은 언급 경고)
 - `compiler/test/` — fixture kit(`fixtures/kit`)으로 도는 컴파일러·pack 테스트
 - `app/server/` — `node:http` 서버. config(설정·목록), git(감지·clone), projects, kit(워커: 컴파일러의 `loadKit` 재사용), versions(트리 해시), open(폴더·에디터·외부 명령 실행 `commandFor`·`runCommand`), kitedit(워커 머리말·버전 줄 고치기, 미리보기), kitgit(원격 비교·받아오기·우리 커밋 되돌리기), kitsave(저장 job: 검사→빌드→commit→push), install(설치본 반영). 3단계: chat(`claude -p` stream-json 매니저·카드·SSE `chatRoutes`), proc(트리 종료·`chat-pids.json`), claudecaps(`--effort` 감지), history(지난 세션·기록, `cwd` 대조), activity(작동 중: 훅 + 채팅 이벤트), serverfile(`server.json` 포트), terminal(터미널로 열기), store(`sessions.json`·`limits.json`), pathkey, 공용 타입 `chatTypes.ts`, `provider/`(`events.ts` 내부 이벤트 모델, `claude.ts` Claude 드라이버: stream-json 줄 → 내부 이벤트·stdin 답 원문. chat 이 쓴다). 모듈 연결은 `app.ts` `createHandler`
-- `app/web/src/` — React. 설정 › 워커 편집은 `WorkerEdit.tsx`, 설치본 반영은 `InstallPanel.tsx`. 세션 화면은 `Project.tsx` + `Chat.tsx`·`Cards.tsx`·`SessionSide.tsx`·`Limits.tsx`·`Markdown.tsx`(`mdparse.ts` 파서), 순수 함수 `toolsum.ts`(도구 기록 한 줄)·`follow.ts`(자동 스크롤 판단), 모습은 `talk.css`(새 클래스 접두어 `c-`). `api.ts` `call()`이 서버 꺼짐(`ServerDownError`)을 공통 처리. `theme.css` 색 토큰 접두어 `--bg-*`·`--fg-*`·`--line-*`(대비 테스트가 모든 쌍을 잰다), 해시 라우팅
-- `app/test/` — Vitest, `contract.test.ts`(녹화 재생 = golden 완전 일치, decode 요약 = expect, unknown 수는 래칫) + `contract/replay.ts`(재생기). `app/test/fixtures/` — `providers/claude/<버전>/`(진짜 claude 녹화 jsonl·`*.golden.json`·`*.expect.json`·meta.json. 2.1.323 = 01~06, 2.1.248 = 07 폴더 훅 — 훅 폴더 장면은 `tools/probe/scenes/<장면>.json` 답 규칙으로 재생)·세션 기록(history), 가짜 claude stream 모드 `fakeclaudeStream.ts`. `app/e2e/screens.ts` — Playwright 스크린샷, `e2e/readme.ts` — README 그림(`docs/images/`, 가짜 데이터), `e2e/chat.ts` — 채팅 흐름
+- `app/web/src/` — React. 화면 틀은 `App.tsx`(왼쪽 목록 + 본문, 모습은 `shell.css`), 주소는 `route.ts`, 목록 데이터는 `live.ts`(폴링)·`sessionList.ts`(묶기·정렬), 프로젝트 ⋯ 메뉴는 `ProjectMenu.tsx`, `drafts.ts`는 쓰던 글을 세션마다 기억. 설정 › 워커 편집은 `WorkerEdit.tsx`, 설치본 반영은 `InstallPanel.tsx`. 세션 화면은 `Project.tsx` + `Chat.tsx`·`Cards.tsx`·`SessionSide.tsx`·`Limits.tsx`·`Markdown.tsx`(`mdparse.ts` 파서), 순수 함수 `toolsum.ts`(도구 기록 한 줄)·`follow.ts`(자동 스크롤 판단)·`safetext.ts`(승인 카드의 안 보이는 문자 표시), 모습은 `talk.css`(새 클래스 접두어 `c-`). `api.ts` `call()`이 서버 꺼짐(`ServerDownError`)을 공통 처리. `theme.css` 색 토큰 접두어 `--bg-*`·`--fg-*`·`--line-*`·`--ai-*`(대비 테스트가 모든 쌍을 잰다)·`--sep-*`(장식용 구분선, 안 잰다), 해시 라우팅
+- `app/test/` — Vitest, `contract.test.ts`(녹화 재생 = golden 완전 일치, decode 요약 = expect, unknown 수는 래칫) + `contract/replay.ts`(재생기). `app/test/fixtures/` — `providers/claude/<버전>/`(진짜 claude 녹화 jsonl·`*.golden.json`·`*.expect.json`·meta.json. 2.1.323 = 01~06, 2.1.248 = 07 폴더 훅 — 훅 폴더 장면은 `tools/probe/scenes/<장면>.json` 답 규칙으로 재생)·세션 기록(history), 가짜 claude stream 모드 `fakeclaudeStream.ts`. `app/e2e/screens.ts` — Playwright 스크린샷, `e2e/readme.ts` — README 그림(`docs/images/`, 가짜 데이터), `e2e/all.ts` — `npm run e2e` 실행기(flows → chat → cards), `e2e/chat.ts` — 채팅 흐름, `e2e/cards.ts` — 승인 카드 흐름
 
 ## 명령
 - 컴파일러 테스트: `npm test` (루트)
