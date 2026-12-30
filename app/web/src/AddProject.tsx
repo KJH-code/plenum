@@ -3,7 +3,7 @@ import { api, type Detection } from './api';
 import { NotGitNotice, ParentRepoNotice } from './common';
 import { Close } from './icons';
 
-const gitText = (d: Detection) => (!d.exists ? '폴더 없음' : d.git === 'none' ? '아님' : d.git === 'empty' ? '커밋 없음' : `있음 · ${d.branch || '[브랜치 없음]'}`);
+const gitText = (d: Detection) => (!d.exists ? '폴더 없음' : d.git === 'none' ? '아님' : d.git === 'empty' ? '커밋 없음' : `있음 · ${d.branch || '브랜치 없음'}`);
 
 export function AddProject({ onClose, onAdded }: { onClose: () => void; onAdded: () => void }) {
   const [tab, setTab] = useState<'github' | 'local'>('local');
@@ -88,7 +88,7 @@ export function AddProject({ onClose, onAdded }: { onClose: () => void; onAdded:
                 <input className="input mono" value={url} onChange={(e) => checkUrl(e.target.value)} placeholder="https://github.com/<owner>/<repo>" />
               </label>
               {target && (
-                <div className="detect" style={{ gridTemplateColumns: '1fr' }}>
+                <div className="detect one">
                   <div><span>clone 위치</span><span className="mono">{target.dest}</span></div>
                   {target.exists && <div className="error">이 폴더가 이미 있다. 로컬 폴더로 추가하거나 설정 › 일반에서 clone 폴더를 바꾼다.</div>}
                 </div>

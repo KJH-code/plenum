@@ -13,7 +13,7 @@ const STEP_LABEL: Record<string, string> = { check: '검사', build: '빌드', c
 const STATE_ICON: Record<StepState, string> = { wait: '○', run: '…', ok: '✓', warn: '!', fail: '✕', skip: '–' };
 const STATE_TEXT: Record<StepState, string> = { wait: '대기', run: '진행 중', ok: '끝', warn: '경고', fail: '실패', skip: '건너뜀' };
 
-const fmtModes = (w: Worker) => w.modes.length === 0 ? <span className="placeholder">[쓰는 모드 없음]</span>
+const fmtModes = (w: Worker) => w.modes.length === 0 ? <span className="placeholder">쓰는 모드 없음</span>
   : w.modes.map((m, i) => <Fragment key={`${m.mode}-${m.fallback}`}>{i > 0 && '·'}<span className={m.fallback ? 'fb' : undefined}>{m.fallback ? `${m.mode}(대체)` : m.mode}</span></Fragment>);
 const modesText = (w: Worker) => w.modes.map((m) => (m.fallback ? `${m.mode}(대체)` : m.mode)).join('·');
 const withCurrent = (opts: string[], cur: string) => (opts.includes(cur) ? opts : [...opts, cur]);
@@ -217,7 +217,7 @@ export function Workers({ kitPath, versions, refreshVersions, drafts, setDrafts 
                         {isDirty(w) && <span className="dirty" data-testid="dirty-mark">● 수정 중</span>}
                       </td>
                       <td className="muted">{w.summary}</td>
-                      <td><span className={`chip ${d.model}`}>{d.model}</span></td>
+                      <td><span className="chip">{d.model}</span></td>
                       <td>{d.effort}</td>
                       <td className="muted">{fmtModes(w)}</td>
                     </tr>
@@ -300,7 +300,7 @@ function Editor({ w, d, kit, locked, setField }: {
         </div>
         <div className="efield">
           <span className="k">도구 · 최대 턴</span>
-          <span className="readonly mono">{w.tools || '[도구 칸 없음]'} · {w.maxTurns ?? '[maxTurns 없음]'}</span>
+          <span className="readonly mono">{w.tools || '도구 칸 없음'} · {w.maxTurns ?? 'maxTurns 없음'}</span>
           <span className="was">외부 에디터에서 고친다</span>
         </div>
         <div className="efield">
@@ -310,7 +310,7 @@ function Editor({ w, d, kit, locked, setField }: {
         </div>
         <div className="efield wide">
           <span className="k">description</span>
-          <span className="readonly">{w.description || '[description 없음]'}</span>
+          <span className="readonly">{w.description || 'description 없음'}</span>
         </div>
       </div>
       {(modelChanged || effortChanged) && (
@@ -363,7 +363,7 @@ function SaveDialog({ preview, onCancel, onConfirm }: {
           <div className="commit-box">
             <span className="hint">커밋 메시지</span>
             <span className="mono" data-testid="commit-message">{p.commitMessage}</span>
-            <span className="hint" data-testid="author-email">작성자 {p.authorEmail ?? '[git user.email 없음]'}</span>
+            <span className="hint" data-testid="author-email">작성자 {p.authorEmail ?? '모름 (git user.email 없음)'}</span>
           </div>
         </div>
         <div className="dfoot">
@@ -392,10 +392,10 @@ function SaveResult({ job, acting, versions, plugin, onOpen, onRetry, onCancel, 
 }) {
   const e = job.error;
   const leftovers = !!e && /되돌린 뒤에도 남은 변경/.test(e.message);
-  const installedLine = !versions ? '[설치본 버전 확인 중]'
+  const installedLine = !versions ? '설치본 버전을 확인하는 중…'
     : versions.status === 'same' && versions.installed ? `설치본도 ${versions.installed.version}로 소스와 같다.`
     : versions.installed ? `설치본은 아직 ${versions.installed.version}이라 Claude Code에는 반영 전이다.`
-    : `설치본: [${versions.installedProblem || '모름'}]`;
+    : `설치본: ${versions.installedProblem || '모름'}`;
   return (
     <div className="run" data-testid="save-run" data-status={job.status} data-job-id={job.id}>
       <span className="hint">{job.worker} · {job.model} {job.effort}</span>
@@ -444,8 +444,8 @@ function SaveResult({ job, acting, versions, plugin, onOpen, onRetry, onCancel, 
       {job.status === 'push-failed' && (
         <div className="result bad" role="alert" data-testid="push-failed">
           <div>
-            push 실패 · {job.pushError?.kind === 'rejected' ? '원격 main이 그사이 앞섰다.' : (job.pushError?.message ?? '[이유 모름]')}{' '}
-            커밋 <span className="mono">{job.commit?.short ?? '[커밋 모름]'}</span>는 로컬에만 있다.
+            push 실패 · {job.pushError?.kind === 'rejected' ? '원격 main이 그사이 앞섰다.' : (job.pushError?.message ?? '이유는 모른다.')}{' '}
+            커밋 <span className="mono">{job.commit?.short ?? '(번호 모름)'}</span>는 로컬에만 있다.
           </div>
           <div className="row-wrap">
             <button type="button" className="btn" disabled={acting} onClick={onRetry}>받아와서 다시 push</button>
@@ -460,7 +460,7 @@ function SaveResult({ job, acting, versions, plugin, onOpen, onRetry, onCancel, 
 
       {job.status === 'done' && (
         <div className="result ok" data-testid="save-done">
-          <div className="ok-text" role="status">저장 끝 · 커밋 <span className="mono">{job.commit?.short ?? '[커밋 모름]'}</span> push됨.</div>
+          <div className="ok-text" role="status">저장 끝 · 커밋 <span className="mono">{job.commit?.short ?? '(번호 모름)'}</span> push됨.</div>
           {job.notice && <div className="muted" data-testid="save-notice">{job.notice}</div>}
           <div className="muted">{installedLine}</div>
           <InstallPanel plugin={plugin} onFinished={onInstalled} />
