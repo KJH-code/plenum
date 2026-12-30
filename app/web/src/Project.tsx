@@ -1,14 +1,13 @@
 // 본문: 새 세션 화면과 대화. 주소가 무엇을 보일지 정하고, 이미 보이는 대화면 다시 그리지 않는다
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { api, ApiError, type ClaudeCaps, type Project, type TerminalResult } from './api';
-import { Chat, type Target } from './Chat';
+import { Chat, effortName, modelName, type Target } from './Chat';
 import { GitBadges, ProjectNotices } from './common';
 import { sidOf, type Live } from './live';
 import { href, planRoute, replaceRoute, type ProjectRoute } from './route';
 
 const MODELS = ['', 'fable', 'opus', 'sonnet', 'haiku'];
 const EFFORTS = ['', 'low', 'medium', 'high', 'xhigh', 'max'];
-const DEFAULT_LABEL = '기본값';
 const store = {
   get(k: string, allowed: string[]): string { try { const v = localStorage.getItem(k) ?? ''; return allowed.includes(v) ? v : ''; } catch { return ''; } },
   set(k: string, v: string) { try { localStorage.setItem(k, v); } catch { /* 저장 못 해도 동작 */ } },
@@ -91,7 +90,7 @@ function alreadyShown(m: Mounted, r: ProjectRoute): boolean {
   return r.view === 'session' && !m.chatId && m.target.kind === 'past' && m.target.sid === r.sid;
 }
 
-export function ProjectPage({ route, projects, live, menu }: { route: ProjectRoute; projects: Project[]; live: Live; menu: ReactNode }) {
+export function ProjectPage({ route, projects, live, hasKit, menu }: { route: ProjectRoute; projects: Project[]; live: Live; hasKit: boolean; menu: ReactNode }) {
   const [m, setM] = useState<Mounted | null>(null);
   const mRef = useRef<Mounted | null>(null);
   const show = (next: Mounted) => { mRef.current = next; setM(next); };
@@ -156,16 +155,16 @@ export function ProjectPage({ route, projects, live, menu }: { route: ProjectRou
   const here = () => mRef.current?.key === m.key;
 
   const options = (
-    <div className="new-opts" data-caps={caps ? (caps.effort ? 'effort' : 'no-effort') : 'loading'}>
-      <label htmlFor="new-model">모델</label>
-      <select id="new-model" className="input" value={model} onChange={(e) => { setModel(e.target.value); store.set('plenum.chat.model', e.target.value); }}>
-        {MODELS.map((x) => <option key={x} value={x}>{x || DEFAULT_LABEL}</option>)}
+    <div className="c-opts" data-caps={caps ? (caps.effort ? 'effort' : 'no-effort') : 'loading'}>
+      <label htmlFor="new-model" className="sr-only">모델</label>
+      <select id="new-model" title="모델" className="c-select" value={model} onChange={(e) => { setModel(e.target.value); store.set('plenum.chat.model', e.target.value); }}>
+        {MODELS.map((x) => <option key={x} value={x}>{x ? modelName(x) : '기본 모델'}</option>)}
       </select>
       {caps?.effort && (
         <>
-          <label htmlFor="new-effort">노력도</label>
-          <select id="new-effort" className="input" value={effort} onChange={(e) => { setEffort(e.target.value); store.set('plenum.chat.effort', e.target.value); }}>
-            {EFFORTS.map((x) => <option key={x} value={x}>{x || DEFAULT_LABEL}</option>)}
+          <label htmlFor="new-effort" className="sr-only">노력도</label>
+          <select id="new-effort" title="노력도" className="c-select" value={effort} onChange={(e) => { setEffort(e.target.value); store.set('plenum.chat.effort', e.target.value); }}>
+            {EFFORTS.map((x) => <option key={x} value={x}>{x ? effortName(x) : '기본 노력도'}</option>)}
           </select>
         </>
       )}
@@ -174,7 +173,7 @@ export function ProjectPage({ route, projects, live, menu }: { route: ProjectRou
 
   return (
     <>
-      <Chat key={m.key} projectId={p.id} projectPath={p.path} target={m.target} sessions={group?.sessions ?? []} chats={chats} limits={live.limits}
+      <Chat key={m.key} projectId={p.id} projectPath={p.path} projectName={p.name} hasKit={hasKit} target={m.target} sessions={group?.sessions ?? []} chats={chats} limits={live.limits}
         newOptions={newOptions} onLimits={live.setLimits} onChanged={live.refresh} onTerminal={(sid) => { void openTerminal(sid); }}
         onStarted={(c) => {
           if (!here()) return;

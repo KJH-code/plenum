@@ -106,3 +106,14 @@ describe('기대 트리', () => {
     expect(k).toContain('i:code');
   });
 });
+
+describe('구분선', () => {
+  it('---·***·___ 는 hr, 앞 단락과 붙어 있어도. 목록·표·짧은 줄은 그대로', () => {
+    expect(parseMarkdown('앞\n---\n뒤').map((b) => b.t)).toEqual(['p', 'hr', 'p']);
+    expect(parseMarkdown('***\n\n___\n\n- - -').map((b) => b.t)).toEqual(['hr', 'hr', 'hr']);
+    expect(parseMarkdown('--').map((b) => b.t)).toEqual(['p']);
+    expect(parseMarkdown('- 하나\n- 둘').map((b) => b.t)).toEqual(['list']);
+    expect(parseMarkdown('| a | b |\n| --- | --- |\n| 1 | 2 |').map((b) => b.t)).toEqual(['table']);
+    expect(parseMarkdown('**굵게**').map((b) => b.t)).toEqual(['p']);
+  });
+});

@@ -10,7 +10,8 @@ import { chromium, type Locator } from 'playwright';
 import { createHandler, listen } from '../server/app.ts';
 import type { Command } from '../server/open.ts';
 import { makeFakeStreamClaude } from '../test/fakeclaudeStream.ts';
-import { cardScript, copyHistory, longScript, DENY_ENTER_ID, denyEnterScript, KIT_WORKER, kitWorkerScript, limitScript, REC, replyScript, twoTurnScript } from './chatfix.ts';
+import { makeKitRepo } from '../test/kitrepo.ts';
+import { ask, cardScript, copyHistory, next, say, stepsScript, turnEnd, use, used, longScript, DENY_ENTER_ID, denyEnterScript, KIT_WORKER, kitWorkerScript, limitScript, REC, replyScript, twoTurnScript } from './chatfix.ts';
 
 const SERVER_DOWN = 'Plenum 서버가 꺼져 있음 — 터미널에서 다시 켜기';
 const root = fs.mkdtempSync(path.join(os.tmpdir(), '홍길동 채팅-'));
@@ -55,7 +56,7 @@ const newSession = async () => { await page.getByRole('link', { name: '새 세�
 // 지난 세션 줄을 누르면 바로 열린다(버튼을 한 번 더 누르지 않는다)
 const expand = async () => { const more = page.getByRole('button', { name: /^더 보기/ }); while (await more.count()) await more.first().click(); };
 const openRow = async (r: Locator) => { await expand(); await r.click(); await page.locator('[data-testid=session-row][aria-current=page]').and(r).waitFor(T); await page.getByTestId('past-transcript').waitFor(T); assert.equal(await page.getByRole('button', { name: '이어하기' }).count(), 0); };
-const liveBubbles = () => page.locator('.chat-inner > .bubble').allInnerTexts(); // 지난 기록(.past) 안의 글은 빼고
+const liveBubbles = () => page.locator('.chat-inner > .c-user .bubble').allInnerTexts(); // 지난 기록(.c-past) 안의 글은 빼고
 const hash = () => page.evaluate(() => window.location.hash);
 const PLACEHOLDER = /\[[^\]]*(n%|이후 단계|브랜치|파일 트리)/;
 async function noPlaceholder(where: string) {
@@ -72,6 +73,12 @@ const waitChat = async (pid: string, chatId: string, state: string) => {
 };
 const startChat = async (pid: string, body: unknown) => (await (await fetch(`${base}/api/projects/${pid}/chats`, { method: 'POST', headers: H, body: JSON.stringify(body) })).json()).chat;
 const status = () => page.getByTestId('chat-status');
+// 위 줄 상태: 글은 "확인 필요"·"작업 중"뿐이고 끝나면 비어 있다. data-state 는 늘 있다
+const needsMe = () => page.locator('[data-testid=chat-status][data-state=waiting]').filter({ hasText: /^확인 필요$/ }).waitFor(T);
+const finished = async () => {
+  await page.locator('[data-testid=chat-status]:is([data-state=idle],[data-state=ended])').waitFor({ state: 'attached', ...T });
+  assert.equal(await status().innerText(), '', '끝났는데 상태 글이 남았다');
+};
 const responses = () => fake.stdin().filter((x) => x.type === 'control_response').map((x) => x.response);
 function closeServer(s: http.Server) { return new Promise<void>((r) => { s.closeAllConnections(); s.close(() => r()); }); }
 
@@ -80,11 +87,11 @@ try {
   await page.goto(projUrl);
   await page.getByRole('link', { name: '새 세션', exact: true }).waitFor(T);
   await page.getByLabel('노력도', { exact: true }).waitFor(T);
-  await page.locator('.new-opts[data-caps=effort]').waitFor(T);
+  await page.locator('.c-opts[data-caps=effort]').waitFor(T);
   assert.equal(await page.getByLabel('모델', { exact: true }).inputValue(), '');
-  assert.equal(await page.getByLabel('모델', { exact: true }).locator('option').first().innerText(), '기본값');
-  assert.equal(await page.getByLabel('노력도', { exact: true }).locator('option').first().innerText(), '기본값');
-  pass('(c) 노력도 드롭다운 보임(--effort 있음), 모델·노력도 기본 글자 "기본값"');
+  assert.equal(await page.getByLabel('모델', { exact: true }).locator('option').first().innerText(), '기본 모델');
+  assert.equal(await page.getByLabel('노력도', { exact: true }).locator('option').first().innerText(), '기본 노력도');
+  pass('(c) 노력도 드롭다운 보임(--effort 있음), 기본 글자 "기본 모델"·"기본 노력도"');
 
   await noPlaceholder('새 세션');
   assert.equal(await hash(), `#/project/${encodeURIComponent(proj.id)}/new`, '돌고 있는 채팅이 없는데 새 세션 주소가 아니다');
@@ -94,7 +101,7 @@ try {
   await sendText('시작');
   const q = page.getByTestId('question-card').last();
   await q.getByRole('button', { name: /^a\.txt/ }).waitFor(T);
-  await status().filter({ hasText: '답을 기다림' }).waitFor(T);
+  await needsMe();
   await noHScroll('질문 카드');
 
   // 새 채팅이 시작되면 주소만 그 채팅으로 바뀐다 (쓴 글은 그대로)
@@ -105,17 +112,17 @@ try {
   await page.reload();
   await page.getByTestId('question-card').last().getByRole('button', { name: /^a\.txt/ }).waitFor(T);
   assert.equal(await page.getByTestId('question-card').last().getByTestId('card-result').count(), 0, '새로고침 뒤 카드가 답한 것으로 보인다');
-  await status().filter({ hasText: '답을 기다림' }).waitFor(T);
+  await needsMe();
   assert.equal(await hash(), chatHash, '새로고침 뒤 다른 세션이 나왔다');
   assert.deepEqual(await page.locator('.bubble').allInnerTexts(), ['시작']);
-  pass('(7) 응답 중 새로고침 → 대기 질문 카드 복원·상태 "답을 기다림"');
+  pass('(7) 응답 중 새로고침 → 대기 질문 카드 복원·상태 "확인 필요"');
 
   await page.getByTestId('question-card').last().getByRole('button', { name: /^a\.txt/ }).click();
   await page.getByTestId('question-card').last().getByTestId('card-result').filter({ hasText: '→ a.txt (Recommended)' }).waitFor(T);
   const perm = (cmd: string) => page.getByTestId('permission-card').filter({ hasText: cmd });
   await perm('touch a.txt').getByRole('button', { name: '허용', exact: true }).click(T);
   await perm('touch a.txt').getByTestId('card-result').filter({ hasText: /^허용$/ }).waitFor(T);
-  await status().filter({ hasText: '승인을 기다림' }).waitFor(T);
+  await needsMe();
   const sess = perm('touch c.txt').getByRole('button', { name: /이 세션 동안/ });
   await sess.waitFor(T);
   assert.equal((await sess.innerText()).replace(/\s+/g, ' '), '이 세션 동안 touch c.txt 허용');
@@ -129,7 +136,7 @@ try {
   await perm('rm a.txt').getByTestId('card-result').filter({ hasText: '거부함 · "지우지마"를 Claude에게 전달' }).waitFor(T);
   const shownReason = /"(.*)"를 Claude에게 전달/.exec(await perm('rm a.txt').getByTestId('card-result').innerText())?.[1];
   await page.getByTestId('assistant-text').filter({ hasText: 'Not done: step 5 failed' }).waitFor(T);
-  await status().filter({ hasText: '끝남' }).waitFor(T);
+  await finished();
   const r = responses();
   assert.equal(r.length, 4, JSON.stringify(r));
   assert.deepEqual(r[0].response.updatedInput.answers, { 'Which file name?': 'a.txt (Recommended)' });
@@ -140,7 +147,7 @@ try {
   assert.equal(r[3].response.message.split('이유: ')[1], shownReason, '카드 결과 줄의 이유와 message 의 이유가 다르다');
   const tools = page.getByTestId('tools');
   assert.ok(await tools.count() >= 1);
-  assert.match(await tools.first().locator('summary').innerText(), /^도구 \d+번 · /);
+  assert.match(await tools.first().locator('summary').innerText(), /^명령 \d+개 실행/);
   assert.equal(await tools.first().evaluate((d) => (d as HTMLDetailsElement).open), false, '도구 줄은 기본 접힘');
   // 끝 메시지의 마크다운: 굵게·인라인 코드가 요소로
   const last = page.getByTestId('assistant-text').filter({ hasText: 'Not done' });
@@ -155,16 +162,16 @@ try {
   await newSession();
   await sendText('README.md 첫 줄을 "# fake project" 로 바꿔줘');
   const mq = page.getByTestId('question-card').last();
-  await mq.locator('.tag', { hasText: '모드' }).waitFor(T);
+  await mq.locator('.c-tag', { hasText: '모드' }).waitFor(T);
   await mq.getByRole('button', { name: /^모드 없음/ }).click();
-  await page.getByTestId('mode-badge').filter({ hasText: '모드: 모드 없음' }).waitFor(T);
+  await page.getByTestId('mode-badge').filter({ hasText: /^모드 없음$/ }).waitFor(T);
   const edit = page.getByTestId('permission-card').last();
-  await edit.getByText('파일을 고쳐도 될까?').waitFor(T);
+  await edit.getByText('README.md를 고칠까?').waitFor(T);
   assert.equal(await edit.locator('details').count(), 1, 'Edit 승인 카드에 접힌 diff 가 없다');
   assert.equal(await edit.getByRole('button', { name: /이 세션 동안/ }).count(), 0, 'addRules 가 없는데 이 세션 동안 허용이 보인다');
   await edit.getByRole('button', { name: '허용', exact: true }).click();
   await page.getByTestId('assistant-text').filter({ hasText: '바꿨습니다' }).waitFor(T);
-  pass('(2) 03 녹화: 모드 질문 → "모드 없음" → 헤더 "모드: 모드 없음", Edit 카드(diff 접힘, 이 세션 동안 없음)');
+  pass('(2) 03 녹화: 모드 질문 → "모드 없음" → 헤더 "모드 없음", Edit 카드(diff 접힘, 이 세션 동안 없음)');
 
   // ── (3) 04 녹화: 워커 표 2줄 → 끝남 ──
   env.FAKE_STREAM_SCRIPT = REC('04-agents.jsonl');
@@ -206,7 +213,7 @@ try {
   assert.ok(seen.some((v, i) => i > 0 && v - seen[i - 1] === 1), `왼쪽 작동 중 경과가 1초씩 안 오른다: ${seen.join(' → ')}`);
   assert.equal(await kitRun.getAttribute('data-state'), 'running', '경과를 보는 동안 워커가 끝났다(대본 지연이 짧다)');
   await page.getByTestId('assistant-text').filter({ hasText: '워커가 끝났다' }).waitFor(T);
-  await status().filter({ hasText: '끝남' }).waitFor(T);
+  await finished();
   await actRow.waitFor({ state: 'detached', ...T });
   assert.equal(await kitRun.getAttribute('data-state'), 'done');
   assert.equal(await kitRun.getByTestId('model-chip').innerText(), 'haiku', '끝난 뒤 워커 표 칩이 사라졌다');
@@ -222,7 +229,7 @@ try {
   const ps = page.getByTestId('permission-card').filter({ hasText: 'Remove-Item 메모.txt' });
   await ps.waitFor(T);
   assert.equal(await ps.locator('code.cmd').innerText(), 'Remove-Item 메모.txt');
-  assert.match(await ps.locator('.card-title').innerText(), /명령을 실행해도 될까\?/);
+  assert.match(await ps.locator('.c-title').innerText(), /^이 명령을 실행할까\?$/);
   assert.ok(!(await ps.innerText()).includes('"command"'), 'PowerShell 카드에 입력 JSON 이 보인다');
   await ps.getByRole('button', { name: '거부…' }).click();
   const why = ps.getByLabel('거부 이유');
@@ -259,8 +266,10 @@ try {
   pass('(a) 지난 기록 카드 줄 "답함: a.txt"·"거부함: Bash rm a.txt" (접두어 한 번씩)');
   // 지난 기록 도구 줄: 채팅 화면처럼 명령까지("Bash" 만이 아니라)
   const pastTools = await page.getByTestId('past-tools').locator('summary').allInnerTexts();
-  assert.deepEqual(pastTools, ['도구 4번 · Bash touch a.txt, Bash touch c.txt, Bash touch c.txt, Bash rm a.txt', '도구 1번 · Bash ls -la a.txt c.txt']);
-  pass('(a2) 지난 기록 도구 줄에 명령: "Bash touch a.txt…"·"Bash ls -la a.txt c.txt"');
+  assert.deepEqual(pastTools, ['명령 3개 실행', '명령 1개 실행'], '거부한 rm 은 실행으로 세지 않는다');
+  await page.getByTestId('past-tools').first().locator('summary').click();
+  assert.deepEqual((await page.getByTestId('past-tools').first().locator('.c-tools-body').innerText()).split('\n').filter(Boolean), ['Bash touch a.txt', 'Bash touch c.txt', 'Bash touch c.txt', 'Bash rm a.txt']);
+  pass('(a2) 지난 기록 도구 줄 "명령 3개 실행"(거부한 것은 뺌), 펼치면 명령 하나하나');
   await openRow(row);
   await pastBox.waitFor(T);
 
@@ -319,13 +328,13 @@ try {
   await newSession();
   await sendText('터미널 전');
   await page.getByTestId('assistant-text').filter({ hasText: '첫 답이다' }).waitFor(T);
-  await status().filter({ hasText: '끝남' }).waitFor(T);
+  await finished();
   await page.locator('.bar-top').getByRole('button', { name: '터미널로 열기' }).click();
   const dlg2 = page.getByRole('dialog', { name: '터미널로 열기' });
   await dlg2.getByRole('button', { name: '채팅 끝내고 터미널로' }).click(T);
   await dlg2.getByTestId('terminal-lines').waitFor(T);
   await page.keyboard.press('Escape');
-  await page.locator('[data-testid=chat-status][data-state=ended]').waitFor(T);
+  await page.locator('[data-testid=chat-status][data-state=ended]').waitFor({ state: 'attached', ...T });
   const hook = await fetch(`${base}/api/hook`, { method: 'POST', headers: H, body: JSON.stringify({ event: 'SessionStart', session_id: D, cwd: projDir }) });
   assert.deepEqual(await hook.json(), { ok: true });
   replyScript(dScript, D, '다시 시작했다');
@@ -541,11 +550,132 @@ try {
   assert.ok(fs.existsSync(projDir2), '목록에서 빼기가 폴더를 지웠다');
   pass('(m) ⋯ 메뉴: 방향키·End·Esc·바깥 클릭, 꺼진 항목 이유, CLAUDE.md 창, 폴더 열기 알림, 목록에서 빼기 → 남은 프로젝트의 새 세션');
 
+  // ── (n) 스크롤: 위를 읽는 중이면 새 글이 와도 그대로, "아래로", 내가 보내면 내려감, 새 카드가 오면 카드까지 ──
+  const nScript = path.join(root, 'scroll.jsonl');
+  const lines200 = Array.from({ length: 200 }, (_, i) => `줄 ${i + 1}`).join('\n\n');
+  stepsScript(nScript, '44444444-1111-4222-8333-444444444444', [
+    say('n1', lines200), turnEnd(), next, use('t1', 'Bash', { command: 'npm test' }), used('t1', '통과', 1500), say('n2', `${lines200}\n\n둘째 답 끝`), turnEnd(),
+    next, use('t2', 'Bash', { command: 'touch 카드.txt' }), ...ask('t2', 'Bash', { command: 'touch 카드.txt' }, undefined, 1500), used('t2', ''), say('n3', '셋째 답 끝'), turnEnd()]);
+  env.FAKE_STREAM_SCRIPT = nScript;
+  await newSession();
+  await sendText('하나');
+  await page.getByText('줄 200', { exact: true }).waitFor(T);
+  const chatBox = page.locator('.chat'), down = page.getByRole('button', { name: '아래로' });
+  const gap = () => chatBox.evaluate((e) => e.scrollHeight - e.clientHeight - e.scrollTop);
+  const setTop = (n: number) => chatBox.evaluate((e, v) => { e.scrollTop = v; }, n);
+  const top = () => chatBox.evaluate((e) => e.scrollTop);
+  assert.ok(await gap() < 2, '긴 답이 왔는데 맨 아래가 아니다');
+  assert.equal(await down.count(), 0);
+  await setTop(500);
+  await down.waitFor(T);
+  await sendText('둘');
+  await page.waitForFunction(() => { const e = document.querySelector('.chat')!; return e.scrollHeight - e.clientHeight - e.scrollTop < 2; }, null, T);
+  await page.getByTestId('tools').filter({ hasText: '실행 중: npm test' }).waitFor(T);
+  // 도는 중: 모델 고르기 대신 지금 모델, 보내기 대신 중단(글이 있으면 둘 다)
+  assert.equal(await page.getByLabel('모델', { exact: true }).count() + await page.getByLabel('노력도', { exact: true }).count(), 0, '도는 중인데 모델 고르기가 있다');
+  assert.equal(await page.getByTestId('chat-model').innerText(), 'Haiku 5.5');
+  assert.equal(await status().innerText(), '작업 중');
+  const sendBtn = composer().getByRole('button', { name: '보내기' }), stopBtn = composer().getByRole('button', { name: '중단' });
+  assert.deepEqual([await stopBtn.count(), await sendBtn.count()], [1, 0]);
+  await page.getByLabel('메시지', { exact: true }).fill('도는 중에 쓴 글');
+  assert.deepEqual([await stopBtn.count(), await sendBtn.count(), await sendBtn.isEnabled()], [1, 1, true]);
+  await page.getByLabel('메시지', { exact: true }).fill('');
+  await setTop(700);
+  await down.waitFor(T);
+  await page.getByText('둘째 답 끝', { exact: true }).waitFor({ state: 'attached', ...T });
+  await finished();
+  assert.match(await page.getByTestId('tools').last().locator('summary').innerText(), /^명령 1개 실행 · 1초$/);
+  assert.equal(await top(), 700, '위를 읽는 중인데 스크롤이 움직였다');
+  await down.click();
+  assert.ok(await gap() < 2, '"아래로"를 눌렀는데 맨 아래가 아니다');
+  await down.waitFor({ state: 'detached', ...T });
+  await sendText('셋');
+  await page.locator('.bubble', { hasText: /^셋$/ }).waitFor(T);
+  await setTop(300);
+  const nCard = page.getByTestId('permission-card');
+  await nCard.waitFor(T);
+  await page.waitForFunction(() => { const c = document.querySelector('[data-testid=permission-card]')!.getBoundingClientRect(), b = document.querySelector('.chat')!.getBoundingClientRect(); return c.top >= b.top && c.bottom <= b.bottom; }, null, T);
+  assert.equal(await page.getByTestId('card-live').textContent(), '확인 필요: 이 명령을 실행할까?');
+  await nCard.getByRole('button', { name: '허용', exact: true }).click();
+  await page.getByText('셋째 답 끝', { exact: true }).waitFor(T);
+  assert.equal(await page.getByTestId('card-live').textContent(), '');
+  assert.ok((await nCard.boundingBox())!.height < 40, '답한 카드가 한 줄이 아니다');
+  assert.ok(await gap() < 2);
+  pass('(n) 위를 읽는 중 새 글 → 자리 그대로·"아래로", 보내면 내려감, 새 카드가 오면 카드가 다 보임·화면 읽기에 알림, 도는 중 모델 고르기 없음·중단/보내기');
+
+  // ── (o) 입력창: 2줄 → 10줄까지 늘고 멈춤, 대화는 맨 아래 유지, 한글 조합 중 Enter 는 보내지 않는다 ──
+  const ta = page.getByLabel('메시지', { exact: true });
+  const size = async (n: number) => { await ta.fill(Array.from({ length: n }, (_, i) => `${i + 1}`).join('\n')); return ta.evaluate((e) => [e.clientHeight, e.scrollHeight]); };
+  const [h1, h2, h5, h10, h11, h30] = [await size(1), await size(2), await size(5), await size(10), await size(11), await size(30)];
+  assert.deepEqual([h1[0], h2[0], h5[0], h10[0], h11[0], h30[0]], [48, 48, 120, 240, 240, 240]);
+  assert.equal(h10[1], 240, '10줄인데 안에서 스크롤된다');
+  assert.ok(h30[1] > 700, '30줄이 안에서 스크롤되지 않는다');
+  assert.ok(await gap() < 2, '입력창이 늘었더니 대화가 맨 아래에서 벗어났다');
+  await setTop(400);
+  await ta.press('End');
+  await ta.pressSequentially('가');
+  assert.equal(await top(), 400, '글을 쓰는 동안 읽던 자리가 움직였다');
+  const nBubble = await page.locator('.bubble').count();
+  await ta.evaluate((e) => e.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, isComposing: true })));
+  await page.waitForTimeout(200);
+  assert.notEqual(await ta.inputValue(), '', '한글 조합 중 Enter 로 보내졌다');
+  assert.equal(await page.locator('.bubble').count(), nBubble);
+  await size(1);
+  assert.equal((await ta.boundingBox())!.height, 48, '지워도 입력창이 줄지 않는다');
+  await ta.fill('');
+  pass('(o) 입력창 2줄 → 10줄까지 늘고 그 뒤는 안에서 스크롤, 지우면 줄어듦, 조합 중 Enter 는 보내지 않음');
+
+  // ── (p) /jh-kit:start 는 kit 레포가 있을 때만 ──
+  const startBtn = page.getByRole('button', { name: '/jh-kit:start' });
+  await newSession();
+  assert.equal(await startBtn.count(), 0, 'kit 레포가 없는데 /jh-kit:start 단추가 있다');
+  const kit = makeKitRepo();
+  const putKit = async (v: string | null) => { const res = await fetch(`${base}/api/settings`, { method: 'PUT', headers: H, body: JSON.stringify({ kitRepoPath: v }) }); assert.equal(res.status, 200, await res.text()); };
+  await putKit(kit.repo);
+  await page.reload();
+  await startBtn.waitFor(T);
+  await ta.fill('할 일');
+  await startBtn.click();
+  await startBtn.click();
+  assert.equal(await ta.inputValue(), '/jh-kit:start 할 일');
+  await putKit(null);
+  await page.reload();
+  await page.locator('.c-opts[data-caps=effort]').waitFor(T);
+  assert.equal(await startBtn.count(), 0);
+  pass('(p) /jh-kit:start 단추는 kit 레포가 있을 때만, 누르면 글 앞에 한 번만 붙음');
+
+  // ── (q) 코드 복사 단추, 긴 줄·넓은 표는 칸 안에서만 스크롤 ──
+  const qScript = path.join(root, 'code.jsonl');
+  const longLine = `const a = '${'x'.repeat(400)}';`;
+  const wide = Array.from({ length: 20 }, (_, i) => `머리${i}`);
+  stepsScript(qScript, '55555555-1111-4222-8333-444444444444', [say('q1', `\`\`\`ts\n${longLine}\n\`\`\`\n\n| ${wide.join(' | ')} |\n| ${wide.map(() => '---').join(' | ')} |\n| ${wide.join(' | ')} |`), turnEnd()]);
+  env.FAKE_STREAM_SCRIPT = qScript;
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base });
+  await sendText('코드');
+  const pre = page.locator('.md-pre');
+  await pre.waitFor(T);
+  for (const w of [1024, 720, 400]) {
+    await page.setViewportSize({ width: w, height: 860 });
+    await noHScroll(`코드·표 ${w}`);
+    assert.deepEqual(await page.evaluate(() => ['.chat', '.md-pre pre', '.md-table'].map((q) => { const e = document.querySelector(q)!; return e.scrollWidth > e.clientWidth; })), [false, true, true], `${w}: 코드·표가 칸 안에서 스크롤되지 않는다`);
+  }
+  await page.setViewportSize({ width: 1024, height: 860 });
+  const copyBtn = pre.getByRole('button');
+  await page.mouse.move(5, 5);
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('.md-copy')!).opacity === '0', null, T);
+  await copyBtn.focus();
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('.md-copy')!).opacity === '1', null, T);
+  await copyBtn.click();
+  await copyBtn.filter({ hasText: '복사함' }).waitFor(T);
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), longLine);
+  pass('(q) 코드 칸 복사(초점이 가면 보임), 긴 줄·넓은 표는 1024·720·400px 에서 칸 안에서만 스크롤');
+
   // ── 노력도: --effort 없는 claude → 드롭다운 없음 ──
+  await newSession();
   env.FAKE_CLAUDE_HELP_EFFORT = '0';
   env.FAKE_CLAUDE_VERSION = '2.1.248'; // 기능 캐시는 버전별
   await page.reload();
-  await page.locator('.new-opts[data-caps=no-effort]').waitFor(T); // 기능을 다 읽은 뒤에 본다(읽기 전에도 드롭다운은 없다)
+  await page.locator('.c-opts[data-caps=no-effort]').waitFor(T); // 기능을 다 읽은 뒤에 본다(읽기 전에도 드롭다운은 없다)
   assert.equal(await page.getByLabel('노력도', { exact: true }).count(), 0, '--effort 가 없는데 노력도 드롭다운이 보인다');
   delete env.FAKE_CLAUDE_HELP_EFFORT;
   delete env.FAKE_CLAUDE_VERSION;
@@ -565,7 +695,7 @@ try {
   assert.equal(await composer().getByRole('button', { name: '보내기' }).isDisabled(), false, '리셋 시각을 모르는데 보내기가 꺼졌다');
   await composer().getByRole('button', { name: '보내기' }).click();
   await page.locator('.bubble', { hasText: /^또$/ }).waitFor(T);
-  assert.equal(await page.locator('.composer-wrap .warn-line', { hasText: '리셋 시각을 모른다' }).count(), 1, '경고 줄이 겹친다');
+  assert.equal(await page.locator('.composer-wrap .c-line.warn', { hasText: '리셋 시각을 모른다' }).count(), 1, '경고 줄이 겹친다');
   assert.equal(await status().filter({ hasText: '한도 초과' }).count(), 0);
   pass('(b) resetsAt 없는 rejected → 보내기 켜짐·보내짐, 입력창 위 경고 한 줄, 막힘 안내 없음');
 
@@ -582,9 +712,9 @@ try {
   assert.equal(await alert.innerText(), `5시간 한도를 다 썼다. ${hhmm}에 다시 열린다. 채팅·터미널 둘 다 같은 한도라 기다려야 한다.`);
   await page.getByLabel('메시지', { exact: true }).fill('또');
   assert.equal(await composer().getByRole('button', { name: '보내기' }).isDisabled(), true, '한도 초과인데 보내기가 켜져 있다');
-  await status().filter({ hasText: '한도 초과' }).waitFor(T);
+  await finished();
   assert.equal(await page.getByTestId('limit-5시간').locator('b').innerText(), '100%');
-  pass(`(6) 한도 rejected → 보내기 비활성, "${hhmm}에 다시 열린다", 상태 "한도 초과"`);
+  pass(`(6) 한도 rejected → 보내기 비활성, "${hhmm}에 다시 열린다", 목록 아래 막대 100%`);
 
   // ── 서버 꺼짐: 채팅 화면 → 같은 문구 한 줄, 다시 켜면 사라짐 ──
   await closeServer(server);
