@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
-import { APP, inProcess, tmpDir } from './helpers.ts';
+import { APP, copyDir, inProcess, tmpDir } from './helpers.ts';
 import { FIXTURE_KIT } from './kitrepo.ts';
 
 const require = createRequire(import.meta.url);
@@ -100,7 +100,7 @@ test('kit 레포가 없으면 워커 대신 이유를 돌려준다', async () =>
 describe('옛 kit 의 providers.yaml', () => {
   async function workersOf(providers: string) {
     const repo = path.join(tmpDir(), '홍길동 kit');
-    fs.cpSync(FIXTURE_KIT, path.join(repo, 'kit'), { recursive: true });
+    copyDir(FIXTURE_KIT, path.join(repo, 'kit'));
     fs.writeFileSync(path.join(repo, 'kit', 'providers.yaml'), providers);
     fs.mkdirSync(path.join(repo, 'build', 'claude-code'), { recursive: true });
     const srv = await inProcess({ cfgDir: path.join(tmpDir(), 'cfg') });
