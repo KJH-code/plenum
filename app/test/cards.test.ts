@@ -98,7 +98,9 @@ it('세션 허용 규칙이 길면 버튼에 다 넣지 않는다: 위의 명령
 it('카드에 안 나온 입력 칸은 그 밖의 입력에 모두 나온다', () => {
   const t = textOf(render('Bash', { command: 'ls', timeout: 600000, 새칸: { a: [1] }, dangerouslyDisableSandbox: false, run_in_background: 'true' }));
   expect(t).toContain('이 명령을 실행할까?');
-  for (const x of ['그 밖의 입력', 'timeout: 600000', '새칸: {', 'dangerouslyDisableSandbox: false', 'run_in_background: true']) expect(t).toContain(x);
+  for (const x of ['그 밖의 입력', 'timeout: 600000', '새칸: {', 'run_in_background: true']) expect(t).toContain(x);
+  expect(t).not.toContain('dangerouslyDisableSandbox');   // 꺼져 있으면(false) 기본값이라 말하지 않는다
+  expect(textOf(render('Edit', { file_path: '/p/a', old_string: 'a', new_string: 'b', replace_all: false }))).not.toMatch(/그 밖의 입력|모두 바꾼다/); // 진짜 claude 는 늘 false 를 보낸다
   expect(textOf(render('Read', { file_path: '/p/a', offset: 0, pages: '' }))).toMatch(/offset: 0.*pages: ""/);
   expect(textOf(render('Edit', { file_path: '/p/a', old_string: { x: 1 }, new_string: 'b' }))).toMatch(/old_string: \{\s+"x": 1/);
   expect(textOf(render('Bash', { command: 'ls', description: '목록' }))).not.toContain('그 밖의 입력');
@@ -142,7 +144,7 @@ it('MultiEdit: 몇 번째 수정이 모두 바꾸는지, 모르는 칸이 있는
   const t = e([{ old_string: 'a', new_string: 'b' }, { old_string: 'c', new_string: 'd', replace_all: true }]);
   expect(t).toContain('2번째 수정: 파일에서 같은 글자를 모두 바꾼다');
   expect(t).not.toContain('1번째 수정: ');
-  expect(t).toMatch(/1번째 수정\|- \|?a\|\+ \|?b\|2번째 수정 · replace_all: true\|- \|?c\|\+ \|?d/);
+  expect(t).toMatch(/1번째 수정\|- \|?a\|\+ \|?b\|2번째 수정 · 모두 바꿈\|- \|?c\|\+ \|?d/);
   expect(e([{ old_string: 'a', new_string: 'b', 몰래: 1 }])).toContain('"몰래": 1');
   expect(e([])).toContain('edits: []');
   expect(e('x')).toContain('edits: x');
@@ -185,6 +187,7 @@ it('세션 허용: 명령과 완전히 같을 때만 "이 명령", 아니면 무
 });
 it('답한 뒤 한 줄: 추가된 규칙과 기억을 둘 다 말한다', () => {
   const r = { outcome: 'allow-session' } as const;
+  for (const rem of [true, false]) expect(resolvedText(r, perm('Bash', 'touch 가.txt', [{ toolName: 'Bash', ruleContent: 'touch 가.txt' }], rem))).toBe('허용 · 이 세션 동안 같은 명령은 다시 묻지 않음');
   expect(resolvedText(r, perm('Bash', 'cat /etc/hosts', [{ toolName: 'Read', ruleContent: '//etc/**' }], true))).toBe('허용 · 이 세션 동안 같은 명령은 Plenum이 대신 허용 · 이 세션 동안 다시 묻지 않음: 읽기  //etc/**');
   expect(resolvedText(r, perm('Bash', 'x', [{ toolName: 'Write', ruleContent: '//srv/**' }]))).toBe('허용 · 이 세션 동안 다시 묻지 않음: 쓰기  //srv/**');
 });

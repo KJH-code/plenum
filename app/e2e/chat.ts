@@ -128,9 +128,9 @@ try {
   await needsMe();
   const sess = perm('touch c.txt').getByRole('button', { name: /이 세션 동안/ });
   await sess.waitFor(T);
-  assert.equal((await sess.innerText()).replace(/\s+/g, ' '), '이 세션 동안 touch c.txt 허용');
+  assert.equal((await sess.innerText()).replace(/\s+/g, ' '), '이 세션 동안 이 명령 허용');
   await sess.click();
-  await perm('touch c.txt').getByTestId('card-result').filter({ hasText: '허용 · 이 세션 동안 다시 묻지 않음' }).waitFor(T);
+  await perm('touch c.txt').getByTestId('card-result').filter({ hasText: '허용 · 이 세션 동안 같은 명령은 다시 묻지 않음' }).waitFor(T);
   await perm('rm a.txt').getByRole('button', { name: '거부…' }).click(T);
   // 이유는 한 글자씩 타이핑(fill 아님) → "거부 보내기" 클릭
   await page.getByLabel('거부 이유').pressSequentially('지우지마', { delay: 40 });
@@ -947,10 +947,18 @@ try {
   await sideDown.waitFor({ state: 'detached', ...T });
   await zRow.filter({ hasText: '작업 중' }).waitFor(T);
   await g3.getByTestId('activity-row').waitFor(T);
+  // 도는 채팅 화면에서 꺼져도 위 줄에 "작업 중"이 남지 않는다
+  await zRow.click();
+  await status().filter({ hasText: '작업 중' }).waitFor(T);
+  await closeServer(server);
+  await page.getByTestId('server-down').waitFor(T);
+  assert.equal(await status().innerText(), '', '서버가 꺼졌는데 위 줄에 상태가 남았다');
+  ({ server } = await listen(handler, port));
+  await status().filter({ hasText: '작업 중' }).waitFor(T);
   await fetch(`${base}/api/chats/${zChat.chatId}/interrupt`, { method: 'POST', headers: H });
   await zRow.waitFor({ state: 'detached', ...T });   // 끝난 채팅이고 기록 파일도 없다
   await page.goto(`${base}/#/project/${proj.id}/new`);
-  pass('(z) 새 세션 화면에서 서버 끔 → 목록 위 안내, 작업 중·워커 시계 지움, 다시 켜면 돌아옴');
+  pass('(z) 새 세션 화면에서 서버 끔 → 목록 위 안내, 작업 중·워커 시계 지움, 다시 켜면 돌아옴. 도는 채팅 화면의 위 줄도 같다');
 
   // ── 노력도: --effort 없는 claude → 드롭다운 없음 ──
   await newSession();

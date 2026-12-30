@@ -171,7 +171,8 @@ function viewOf(card: PermCard): View {
   }
   const shown = new Set<string>();
   const text = (k: string): string | null => { if (typeof input[k] !== 'string') return null; shown.add(k); return input[k]; };
-  const flag = (k: string, note: string) => { if (input[k] === true) { shown.add(k); v.notes.push(note); } };
+  // 켜졌으면 경고, 꺼졌으면(false) 기본값이라 말하지 않는다. 참·거짓이 아니면 그 밖의 입력에 그대로
+  const flag = (k: string, note: string) => { if (typeof input[k] !== 'boolean') return; shown.add(k); if (input[k]) v.notes.push(note); };
   if (command !== null) {
     v.body = command;
     shown.add('command');
@@ -195,7 +196,7 @@ function viewOf(card: PermCard): View {
     // 하나라도 모르는 모양이면 edits 를 통째로 "그 밖의 입력"에 보인다
     if (input.edits.length && input.edits.every(isEdit)) {
       shown.add('edits');
-      v.hunks = input.edits.map((e: Record<string, any>, i: number) => ({ head: `${i + 1}번째 수정${e.replace_all === undefined ? '' : ` · replace_all: ${e.replace_all}`}`, old: e.old_string, new: e.new_string }));
+      v.hunks = input.edits.map((e: Record<string, any>, i: number) => ({ head: `${i + 1}번째 수정${e.replace_all ? ' · 모두 바꿈' : ''}`, old: e.old_string, new: e.new_string }));
     }
   } else if (tool === 'NotebookEdit') {
     const mode = text('edit_mode'), id = text('cell_id'), type = text('cell_type');
@@ -238,6 +239,7 @@ export function resolvedText(r: Resolved, card?: PermCard): string {
   switch (r.outcome) {
     case 'allow': return '허용';
     case 'allow-session': {
+      if (card?.sessionRules.length && !sessionScope(card).list.length) return '허용 · 이 세션 동안 같은 명령은 다시 묻지 않음'; // 규칙이 곧 이 명령
       // 긴 규칙은 줄이고, 펼친 칸에 전부 보인다
       const rules = (card?.sessionRules ?? []).map(ruleText).map((t) => (t.length > RULE_CUT ? `${t.slice(0, RULE_CUT)}…` : t)).join(', ');
       return ['허용', ...(card?.remembers ? ['이 세션 동안 같은 명령은 Plenum이 대신 허용'] : []), ...(rules || !card?.remembers ? [`이 세션 동안 다시 묻지 않음${rules ? `: ${rules}` : ''}`] : [])].join(' · ');

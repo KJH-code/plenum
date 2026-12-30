@@ -553,8 +553,8 @@ export function Chat(props: ChatProps) {
   const reply = async (r: CardReply) => { if (chatId) await api.respond(chatId, r); };
   const openTerm = sessionId ? () => props.onTerminal(sessionId) : null;
 
-  // 위 줄 상태: 왼쪽 목록과 같은 말. 끝났으면 비운다(한도는 막힘 안내와 목록 아래 막대가 말한다)
-  const status = v.state === 'waiting' ? { text: '확인 필요', cls: 's-ask' } : running ? { text: '작업 중', cls: 's-run' } : { text: '', cls: '' };
+  // 위 줄 상태: 왼쪽 목록과 같은 말. 끝났거나 서버가 꺼져 지금 상태를 모르면 비운다(한도는 막힘 안내와 목록 아래 막대가 말한다)
+  const status = down ? { text: '', cls: '' } : v.state === 'waiting' ? { text: '확인 필요', cls: 's-ask' } : running ? { text: '작업 중', cls: 's-run' } : { text: '', cls: '' };
   const said = new Set(v.items.flatMap((x) => (x.k === 'notice' ? [x.message] : []))); // 대화에 이미 나온 경고는 입력창 위에 또 쓰지 않는다
 
   // 메시지 줄
