@@ -138,7 +138,7 @@ export interface SessionSummary {
   titleSource: 'ai' | 'first';
   startedAt: string | null;  // ISO
   lastAt: string | null;
-  messages: number;
+  messages: number;          // provider 가 claude 가 아니면 늘 0(어댑터가 수를 알려 주지 않는다)
   mode: ModeName | null;     // sessions.json
   running: 'chat' | 'terminal' | null;
   provider?: string;         // 없으면 'claude'
@@ -180,7 +180,7 @@ export interface ChatInfo {
   mode: ModeName | null;
   model: string | null;
   effort: string | null;
-  version: string | null;
+  version: string | null;    // claude 는 CLI 버전, 그 밖은 어댑터 버전
   lastSeq: number;
   title: string | null;      // 첫 사용자 글 한 줄(앞 80자). 이어하기로 시작했으면 null — 제목은 지난 세션 목록에서 온다
   startedAt: number;         // ms
@@ -188,7 +188,8 @@ export interface ChatInfo {
   turnAt: number;            // 마지막으로 글을 보낸 시각 ms (시작할 때의 글, 이어하기로 전달된 글 포함)
 }
 
-// GET /api/sessions → { projects: ProjectSessions[] } (설정의 프로젝트 순서)
+// GET /api/sessions → { projects: ProjectSessions[], loading?: string[] } (설정의 프로젝트 순서)
+// loading: 지금 세션 목록을 받고 있는 AI 의 id. 있으면 그 AI 의 세션이 빠졌거나 옛것이다 → 잠깐 뒤 다시 부른다
 export interface ProjectSessions {
   projectId: string;
   sessions: SessionSummary[];
@@ -218,4 +219,23 @@ export function limitGate(l: Limits | null | undefined, nowMs: number = Date.now
   if (!r) return { kind: 'open' };
   if (r.resetsAt == null) return { kind: 'warn', window: r.window };
   return r.resetsAt * 1000 > nowMs ? { kind: 'blocked', window: r.window, resetsAt: r.resetsAt } : { kind: 'open' };
+}
+// Claude 가 아닌 AI 의 한도 막기. 칸 id 는 "<묶음>/<칸>"이고, 묶음(요금제·크레딧·모델별) 하나라도 남아 있으면 막지 않는다 —
+// 어느 묶음을 쓸지는 AI 가 고른다. 다 막혔으면 가장 먼저 풀리는 묶음까지 막고, 풀리는 시각을 하나도 모르면 경고만
+export function providerGate(l: ProviderLimits | null | undefined, nowMs: number = Date.now()): LimitGate {
+  const pools = new Map<string, ProviderMeter[]>();
+  for (const m of l?.meters ?? []) {
+    const id = m.id.slice(0, Math.max(0, m.id.lastIndexOf('/')));
+    pools.set(id, [...(pools.get(id) ?? []), m]);
+  }
+  let first: { window: string; resetsAt: number } | null = null;
+  let unknown: string | null = null;
+  for (const meters of pools.values()) {
+    const stuck = meters.filter((m) => m.status === 'rejected' && (m.resetsAt === null || m.resetsAt * 1000 > nowMs));
+    if (!stuck.length) return { kind: 'open' };
+    const last = stuck.reduce((a, b) => (a.resetsAt === null || (b.resetsAt !== null && b.resetsAt <= a.resetsAt) ? a : b));
+    if (last.resetsAt === null) unknown ??= last.label;
+    else if (!first || last.resetsAt < first.resetsAt) first = { window: last.label, resetsAt: last.resetsAt };
+  }
+  return first ? { kind: 'blocked', ...first } : unknown !== null ? { kind: 'warn', window: unknown } : { kind: 'open' };
 }

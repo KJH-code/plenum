@@ -17,10 +17,12 @@ export interface ActivityDeps {
   activity: Activity;
   chats?: ChatRegistry;
   launcher: Launcher;
+  providerOf?(projectPath: string, sessionId: string): Promise<string>; // 이 세션의 AI. 없으면 살아 있는 채팅만 보고 정한다
   platform?: NodeJS.Platform;
   isFile?: (f: string) => boolean;
 }
 
+export const TERMINAL_CLAUDE_ONLY = '지금은 Claude Code 세션만 터미널로 열 수 있다';
 export const TRUST_HINT = '처음 여는 폴더면 터미널에 "이 폴더를 믿나요(trust)" 창이 먼저 뜬다 — 믿는다고 고르면 세션이 이어진다';
 
 export async function handleActivity(ctx: RouteCtx, deps: ActivityDeps): Promise<boolean> {
@@ -55,6 +57,8 @@ export async function handleActivity(ctx: RouteCtx, deps: ActivityDeps): Promise
     }
     if (e === 'terminal') {
       const p = findProject(ctx.cfg, b);
+      const provider = await deps.providerOf?.(p.path, d) ?? deps.chats?.findBySession(d)?.provider ?? 'claude';
+      if (provider !== 'claude') throw new UserError(400, TERMINAL_CLAUDE_ONLY);
       // 명령부터 만든다 — 못 만들면(400) 채팅은 그대로 둔다
       let t;
       try { t = terminalCommand({ cwd: p.path, sessionId: d, platform: deps.platform, env: ctx.env, isFile: deps.isFile }); }

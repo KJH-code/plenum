@@ -2,6 +2,7 @@
 // 다른 사이트가 브라우저를 통해 이 서버를 부르지 못하게: Host가 127.0.0.1/localhost가 아니면 거부(DNS rebinding),
 // 바꾸는 요청(POST·PUT·DELETE)은 X-Plenum 헤더가 있어야 한다(사용자 정의 헤더는 CORS preflight가 필요한데 응답하지 않는다).
 // GET 이어도 부작용이 있는 것(/api/kit/remote 는 git fetch, /api/claude/capabilities 는 claude --version 실행, /api/providers 는 AI 마다 감지 실행)은 같은 헤더가 있어야 한다.
+// /api/sessions·/api/limits 는 헤더가 없으면 가진 값만 답하고 ACP 도우미를 띄우지 않는다.
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -15,7 +16,7 @@ import { pullFastForward, remoteStatus } from './kitgit.ts';
 import { cancelSave, getSave, isSaving, retrySave, startSave } from './kitsave.ts';
 import { folderCommand, editorCommand, launch, type Launcher } from './open.ts';
 import { addGitHub, addLocal, cloneTarget, findProject, listProjects, readClaudeMd, removeProject, UserError } from './projects.ts';
-import { compareVersions } from './versions.ts';
+import { claudeHome, compareVersions } from './versions.ts';
 import { handleHistory } from './historyRoutes.ts';
 import { absolutePath, checkCloneDir, checkKitRepo } from './paths.ts';
 import { createActivity } from './activity.ts';
@@ -24,6 +25,8 @@ import type { ChatRegistry } from './chatTypes.ts';
 import { createChatManager, type ChatDeps, type ChatManager } from './chat.ts';
 import { handleChat } from './chatRoutes.ts';
 import { createProviders } from './provider/detect.ts';
+import { createHelpers, type HelperOptions } from './provider/helper.ts';
+import { findSessionFile } from './history.ts';
 
 const DIST = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist');
 const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json', '.woff2': 'font/woff2', '.png': 'image/png' };
@@ -35,6 +38,7 @@ export interface ServerOptions {
   workerModel?: (agentType: string) => string | null;  // 훅 agent_type → 모델. 없으면 kit 레포 워커 정의에서 읽는다
   chats?: ChatManager;                 // 채팅 매니저(main.ts 가 만들어 넣어 종료 때 정리). 없으면 여기서 만든다
   chatDeps?: Partial<ChatDeps>;        // chats 를 여기서 만들 때 쓸 연결(테스트·다른 단위)
+  helperOptions?: Partial<Omit<HelperOptions, 'cfgDir' | 'env' | 'onQuota'>>; // ACP 도우미의 시간(테스트)
 }
 
 // 3단계 라우트 모듈이 받는 것. 각 모듈은 `async function handleXxx(ctx: RouteCtx): Promise<boolean>`(처리했으면 true)
@@ -106,11 +110,14 @@ export function createHandler(opts: ServerOptions = {}) {
   // 모듈 연결: 채팅 ↔ 작동 중(터미널에서 열린 세션은 채팅 이어하기를 막고, 채팅 세션 훅은 작동 중이 무시) ↔ 지난 세션(running)
   const kitModel = opts.workerModel ?? ((t: string) => workerModel(cfgDir, t));
   let activityRef: ReturnType<typeof createActivity> | null = null;
-  const chats = opts.chats ?? createChatManager({ cfgDir, env, deps: { workerModel: kitModel, terminalAlive: (sid) => activityRef?.terminalAlive(sid) ?? false, ...opts.chatDeps } });
+  // ACP(Codex 등)의 지난 세션·한도를 물어보는 도우미. 한도는 채팅 매니저가 한곳에 둔다
+  const helpers = createHelpers({ cfgDir, env, ...opts.helperOptions, onQuota: (id, windows) => chats.setProviderLimits(id, windows) });
+  const chats: ChatManager = opts.chats ?? createChatManager({ cfgDir, env, deps: { released: helpers.released, workerModel: kitModel, terminalAlive: (sid) => activityRef?.terminalAlive(sid) ?? false, ...opts.chatDeps } });
   const activity = createActivity({ cfgDir, chats, workerModel: kitModel });
   activityRef = activity;
   // 작동 중 칸은 채팅을 프로젝트 경로로 묶는다 — 채팅 init 때 그 채팅의 프로젝트 경로를 알려 준다
   chats.onEvent((chat, ev) => {
+    if (ev.type === 'result' && chat.provider !== undefined && chat.provider !== 'claude') helpers.stale(chat.provider); // 새 세션이 생겼거나 시각이 바뀌었다
     if (ev.type !== 'init') return;
     try { activity.registerChatProject(chat.chatId, findProject(loadConfig(cfgDir), chat.projectId).path); } catch { /* 지워진 프로젝트 */ }
   });
@@ -119,6 +126,15 @@ export function createHandler(opts: ServerOptions = {}) {
     const c = chats.findBySession(sid);
     return c && c.state !== 'ended' ? 'chat' as const : activity.terminalAlive(sid) ? 'terminal' as const : null;
   });
+
+  const historyHome = () => opts.claudeHome ?? claudeHome(env);
+  // 이 세션이 어느 AI 의 것인가: 살아 있는 채팅 → Claude 기록 → 도우미의 목록. 어디에도 없으면 claude
+  async function sessionProvider(projectPath: string, sid: string): Promise<string> {
+    const live = chats.findBySession(sid);
+    if (live) return live.provider ?? 'claude';
+    if (await findSessionFile(projectPath, sid, { claudeHome: historyHome(), cfgDir })) return 'claude';
+    return (await helpers.find(projectPath, sid))?.provider ?? 'claude';
+  }
 
   async function api(req: http.IncomingMessage, res: http.ServerResponse, parts: string[]) {
     const method = req.method || 'GET';
@@ -238,8 +254,9 @@ export function createHandler(opts: ServerOptions = {}) {
     }
     // ── 3단계 라우트 (단위마다 한 줄: if (await handleXxx(ctx)) return;) ──
     const ctx: RouteCtx = { req, res, method, parts, cfg, cfgDir, env, body: () => readBody(req), send: (status, body) => send(res, status, body) };
-    if (await handleHistory(ctx, { claudeHome: opts.claudeHome, runningOf, chatsOf: (id) => chats.list(id) })) return;
-    if (await handleActivity(ctx, { activity, chats, launcher })) return;
+    if (await handleHistory(ctx, { claudeHome: opts.claudeHome, runningOf, chatsOf: (id) => chats.list(id), helpers, pastOf: chats.pastOf })) return;
+    if (await handleActivity(ctx, { activity, chats, launcher, providerOf: sessionProvider })) return;
+    if (a === 'limits' && !b && method === 'GET' && req.headers['x-plenum'] === '1') helpers.refresh(); // 답은 가진 값. 새 값은 다음에 부를 때
     if (await handleChat(ctx, chats)) return;
     // ── 3단계 라우트 끝 ──
     throw new UserError(404, `없는 API: ${method} /api/${parts.join('/')}`);
@@ -260,8 +277,8 @@ export function createHandler(opts: ServerOptions = {}) {
       else send(res, 500, { error: `서버 오류: ${e && e.message ? e.message : String(e)}` });
     }
   };
-  // main.ts 가 끌 때 채팅을 정리하려고 매니저를 꺼내 쓴다
-  return Object.assign(handler, { chats, activity });
+  // main.ts 가 끌 때 채팅·도우미를 정리하려고 꺼내 쓴다
+  return Object.assign(handler, { chats, activity, helpers });
 }
 
 // 4317부터 빈 포트를 찾는다 (최대 20칸).

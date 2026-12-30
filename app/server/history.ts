@@ -165,7 +165,7 @@ function summarize(sid: string, p: Parsed, firstQuestion: string, savedMode: Mod
 }
 
 // lastAt 내림차순(없으면 맨 뒤), 같으면 id 오름차순
-function byLastAt(a: SessionSummary, b: SessionSummary): number {
+export function byLastAt(a: SessionSummary, b: SessionSummary): number {
   const ta = a.lastAt ? Date.parse(a.lastAt) : -Infinity;
   const tb = b.lastAt ? Date.parse(b.lastAt) : -Infinity;
   if (ta !== tb) return tb - ta;

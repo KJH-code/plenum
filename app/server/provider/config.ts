@@ -4,10 +4,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { OptionTable } from './acp.ts';
 import type { Capabilities, DriverKind, ProviderId } from './events.ts';
 
 // app/ 의 절대 경로. 띄우는 자식 프로세스에 PLENUM_APP_DIR 로 넘긴다
 export const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+export const APP_VERSION: string = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'package.json'), 'utf8')).version;
 
 export interface ProviderConfig {
   id: ProviderId;
@@ -171,4 +174,14 @@ export function loadProviders(cfgDir: string, appDir = APP_DIR): LoadedProviders
   const providers = [...found.values()].map((t) => finish(t.value, t.warnings));
   providers.sort((a, b) => Number(b.id === 'claude') - Number(a.id === 'claude')); // 안정 정렬: 나머지 순서는 그대로
   return { providers, warnings: loose };
+}
+
+// 승인 선택지 표 app/providers/<id>.options.json. 어댑터 버전에 묶인 앱의 것이라 사용자 폴더의 같은 이름 파일은 읽지 않는다.
+// 없거나 못 읽으면 null — 드라이버가 ACP 의 종류만 보고 "한 번 허용"만 보여 준다
+export function loadOptionTable(id: string, appDir = APP_DIR): OptionTable | null {
+  if (!PROVIDER_ID.test(id)) return null;
+  try {
+    const t = JSON.parse(fs.readFileSync(path.join(appDir, 'providers', `${id}.options.json`), 'utf8'));
+    return isObj(t) && Array.isArray(t.options) ? t as unknown as OptionTable : null;
+  } catch { return null; }
 }

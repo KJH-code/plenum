@@ -478,6 +478,10 @@ it('한도: 창 이름과 리셋 시각을 바꾸고, 모르는 값은 null', ()
     { id: 'codex/secondary', label: '7일', usedPct: 100, resetsAt: null, status: 'rejected', rawStatus: 'exceeded' },
     { id: 'codex/balance', label: 'balance', usedPct: null, resetsAt: null, status: null, rawStatus: null },
   ]);
+  // 쓸 수 있다고 한 묶음은 100% 여도 막힌 것이 아니고, 칸이 없어도(무제한 크레딧) 남긴다
+  expect(windowsFromQuota({ pools: [{ poolId: 'codex', state: 'available', meters: [{ meterId: 'primary', usedPercent: 100, status: 'exceeded' }] }, { poolId: 'credits', label: 'Credits', state: 'available', meters: [] }, { poolId: 'x', state: 'exhausted', meters: [] }] }).map((w) => [w.id, w.label, w.status])).toEqual([
+    ['codex/primary', 'primary', 'warning'], ['credits/', 'Credits', 'ok'],
+  ]);
   for (const v of [null, {}, { pools: 1 }]) expect(windowsFromQuota(v)).toEqual([]);
   expect(ready().get({ method: 'quota/status_update', params: { pools: [{ poolId: 'codex', meters: [] }] } })).toEqual([]);
 });

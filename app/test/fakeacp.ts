@@ -11,9 +11,13 @@
 //   {request:"메서드"}         모르는 요청을 보내고 오류 코드를 글로 적는다
 //   {update:{...}} {raw:"줄"}  update 나 줄을 그대로 낸다
 //   {wait:ms} {hang:true}      기다린다 / 중단될 때까지 기다린다
+//   {cmd, withdraw:true}       승인 요청을 보냈다가 바로 거둬들인다($/cancel_request)
 //   {error:{code,message}}     턴을 오류로 끝낸다 · {exit:n} 프로세스를 끝낸다
+// 한 세션은 한 프로세스만 연다: 다른 살아 있는 프로세스가 연 세션의 session/load 는 thread_active_writer 로 거절한다(진짜 codex 와 같다). session/close 로는 안 놓고 프로세스가 끝나야 놓는다.
 // 환경 변수: FAKE_ACP_LOG(받은 줄 기록), FAKE_ACP_ARGS({args,cwd,pid} 한 줄), FAKE_ACP_LOGIN=needed(session/new·load 가 -32000),
 //   FAKE_ACP_STUCK=<메서드>(그 요청에 답하지 않음), FAKE_ACP_EXIT=<메서드>(그 요청을 받으면 종료 1), FAKE_ACP_SPLIT=1(출력을 1바이트씩 나눠 씀),
+//   FAKE_ACP_QUOTA=<JSON>(quota/status 의 pools. 턴이 시작될 때 quota/status_update 로도 보낸다),
+//   FAKE_ACP_LINGER=<ms>(stdin 이 닫힌 뒤 이만큼 있다가 끝난다. 진짜는 약 2초),
 //   FAKE_ACP_REJECT_CONFIG=1(session/set_config_option 거절)
 import fs from 'node:fs';
 import path from 'node:path';
@@ -35,12 +39,15 @@ function line(s) {
 const send = (o) => line(JSON.stringify({ jsonrpc: '2.0', ...o }));
 let requestN = 0;
 const waits = new Map();
-const request = (method, params) => new Promise((r) => { const id = requestN++; waits.set(id, r); send({ id, method, params }); });
+const request = (method, params, withdraw) => new Promise((r) => { const id = requestN++; waits.set(id, r); send({ id, method, params }); if (withdraw) send({ method: '$/cancel_request', params: { requestId: id } }); });
 
 // ── 세션 ──
 const fileOf = (sid) => path.join(STATE, sid + '.json');
 const saved = (sid) => (/^[A-Za-z0-9-]+$/.test(sid) && fs.existsSync(fileOf(sid)) ? JSON.parse(fs.readFileSync(fileOf(sid), 'utf8')) : null);
 const save = (s) => fs.writeFileSync(fileOf(s.sessionId), JSON.stringify(s));
+const lockOf = (sid) => path.join(STATE, sid + '.lock');
+const holder = (sid) => { try { const p = Number(fs.readFileSync(lockOf(sid), 'utf8')); process.kill(p, 0); return p; } catch { return null; } };
+const POOLS = env.FAKE_ACP_QUOTA ? JSON.parse(env.FAKE_ACP_QUOTA) : null;
 const live = new Map();       // sid → { model, effort, cancel, log }
 const MODELS = { 'fake-1': ['low', 'high'], 'fake-2': ['low', 'medium'] };
 const configOf = (s) => [
@@ -73,8 +80,8 @@ async function runTurn(s, text) {
   s.log.push({ sessionUpdate: 'user_message_chunk', messageId: 'u-' + process.pid + '-' + (++callN), content: { type: 'text', text } });
   const at = text.indexOf('@[');
   const steps = at < 0 ? [{ say: '끝났다' }] : JSON.parse(text.slice(at + 1));
-  const allowed = async (toolCall, options) => {
-    const r = await Promise.race([request('session/request_permission', { sessionId: s.sessionId, toolCall, options }), cancelled]);
+  const allowed = async (toolCall, options, withdraw) => {
+    const r = await Promise.race([request('session/request_permission', { sessionId: s.sessionId, toolCall, options }, withdraw), cancelled]);
     const o = r === 'cancelled' || r.error ? null : r.result.outcome;
     return !!o && o.outcome === 'selected' && (options.find((x) => x.optionId === o.optionId) || { kind: 'reject_once' }).kind.startsWith('allow');
   };
@@ -102,7 +109,7 @@ async function runTurn(s, text) {
         start = { ...call, sessionUpdate: 'tool_call', status: 'in_progress', content: st.edit.map((e) => ({ type: 'diff', path: e.path, oldText: e.old || null, newText: e.new })) };
       }
       record(start);
-      const ok = await allowed(call, st.options || (st.cmd ? COMMAND_OPTIONS : FILE_OPTIONS));
+      const ok = await allowed(call, st.options || (st.cmd ? COMMAND_OPTIONS : FILE_OPTIONS), st.withdraw);
       record({ sessionUpdate: 'tool_call_update', toolCallId, status: ok ? 'completed' : 'failed', ...(ok && st.cmd ? { _meta: { terminal_output_delta: { data: '실행: ' + st.cmd + '\n', terminal_id: toolCallId } } } : {}) });
       if (!ok) return { stopReason: 'cancelled' };
     }
@@ -121,13 +128,14 @@ function handle(m) {
   switch (m.method) {
     case 'initialize':
       return ok({ protocolVersion: 1, agentInfo: { name: 'fake-acp', title: 'Fake', version: '2.18.0' }, authMethods: [],
-        agentCapabilities: { loadSession: true, auth: { status: {} }, quota: {}, sessionCapabilities: { resume: {}, list: {} } } });
+        agentCapabilities: { loadSession: true, auth: { status: {} }, quota: {}, sessionCapabilities: { resume: {}, list: {}, close: {} } } });
     case 'auth/status': return ok({ state: login ? 'unauthenticated' : 'not_required' });
-    case 'quota/status': return login ? no(AUTH) : ok({ pools: [{ poolId: 'codex', meters: [{ meterId: 'primary', window: 'PT5H', usedPercent: 12, status: 'ok' }] }] });
+    case 'quota/status': return login ? no(AUTH) : ok({ pools: POOLS || [{ poolId: 'codex', meters: [{ meterId: 'primary', window: 'PT5H', usedPercent: 12, status: 'ok' }] }] });
     case 'session/new': {
       if (login) return no(AUTH);
       const s = { sessionId: 'fake-' + process.pid + '-' + Date.now().toString(36) + '-' + live.size, cwd: p.cwd, title: null, model: 'fake-1', effort: 'low', log: [] };
       live.set(s.sessionId, s);
+      fs.writeFileSync(lockOf(s.sessionId), String(process.pid));
       return ok({ sessionId: s.sessionId, ...opened(s) });
     }
     case 'session/list': {
@@ -139,10 +147,14 @@ function handle(m) {
       if (login) return no(AUTH);
       const s = saved(String(p.sessionId));
       if (!s) return no({ code: -32002, message: 'Session not found: ' + p.sessionId });
+      const other = holder(s.sessionId);
+      if (other && other !== process.pid) return no({ code: -32600, message: 'Invalid request: in use', data: { reason: 'thread_active_writer', threadId: s.sessionId } });
       live.set(s.sessionId, s);
+      fs.writeFileSync(lockOf(s.sessionId), String(process.pid));
       if (m.method === 'session/load') for (const u of s.log) update(s.sessionId, u);
       return ok(opened(s));
     }
+    case 'session/close': { live.delete(p.sessionId); return ok({}); }
     case 'session/set_config_option': {
       const s = live.get(p.sessionId);
       const o = s && configOf(s).find((x) => x.id === p.configId);
@@ -156,6 +168,7 @@ function handle(m) {
       if (s.cancel) return no({ code: -32600, message: 'turn already running' });
       const text = p.prompt.map((x) => x.text || '').join('');
       if (s.title === null) s.title = text.split('\n')[0].slice(0, 80);
+      if (POOLS) send({ method: 'quota/status_update', params: { pools: POOLS } });
       runTurn(s, text).then((r) => {
         s.cancel = null;
         const { cancel, stopped, ...keep } = s;
@@ -185,7 +198,7 @@ process.stdin.on('data', (d) => {
     if (w) { waits.delete(m.id); w(m); }
   }
 });
-process.stdin.on('end', () => { writing.then(() => process.exit(0)); });
+process.stdin.on('end', () => { writing.then(() => setTimeout(() => process.exit(0), Number(env.FAKE_ACP_LINGER) || 0)); });
 `;
 
 export interface FakeAcp {

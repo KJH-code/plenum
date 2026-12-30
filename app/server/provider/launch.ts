@@ -61,6 +61,10 @@ export function programFor(file: string, args: string[], platform: NodeJS.Platfo
   return isNodeScript(file) ? { cmd: process.execPath, args: [file, ...args] } : commandFor(file, args, platform);
 }
 
+export const chatMark = (chatId: string) => `--plenum-chat=${chatId}`;
+// PID 기록의 match(proc.ts): 표시를 붙였으면 그 글자, 못 붙였으면 실행 파일 이름
+export const pidMatch = (cfg: ProviderConfig, l: Launch, chatId: string): string => (l.args.includes(chatMark(chatId)) ? chatMark(chatId) : path.basename(cfg.command.bin));
+
 export function launchFor(cfg: ProviderConfig, o: LaunchOptions = {}): Launch | LaunchProblem {
   const { env = process.env, platform = process.platform, isFile = isFileOnDisk, electron = !!process.versions.electron } = o;
   if (cfg.driver !== 'acp') return { problem: 'failed', hint: `${cfg.name} 는 ACP 로 띄우지 않는다` };
@@ -75,7 +79,7 @@ export function launchFor(cfg: ProviderConfig, o: LaunchOptions = {}): Launch | 
   // Electron 안에서 돌 때만. 늘 넣으면 AI 가 실행하는 사용자의 Electron 앱까지 물려받아 안 켜진다
   if (electron && isNodeScript(program)) childEnv.ELECTRON_RUN_AS_NODE = '1';
   // 고아 프로세스를 알아볼 표시. 모르는 인자를 무시하는 codex-acp 에만 붙인다 — opencode 는 모르는 인자가 있으면 도움말만 내고 끝난다
-  const args = [...cfg.command.args, ...(codex && o.chatId ? [`--plenum-chat=${o.chatId}`] : [])];
+  const args = [...cfg.command.args, ...(codex && o.chatId ? [chatMark(o.chatId)] : [])];
   try {
     return { ...programFor(program, args, platform), env: childEnv, cli };
   } catch (e: any) {
