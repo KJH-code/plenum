@@ -6,7 +6,8 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { TranscriptItem } from '../server/chatTypes.ts';
 import { listSessions, readTranscript, type HistoryOptions } from '../server/history.ts';
-import { summary, toolLabel } from '../web/src/Chat.tsx';
+import { toolLabel } from '../server/chatTypes.ts';
+import { pastRuns, toolText } from '../web/src/toolsum.ts';
 import { APP, copyDir, inProcess } from './helpers.ts';
 
 const FIX = path.join(APP, 'test', 'fixtures', 'history');
@@ -218,9 +219,9 @@ describe('readTranscript', () => {
     expect(t.map((x) => x.type)).toEqual(['user', 'answered', 'tools', 'answered', 'tools', 'assistant-text', 'user', 'assistant-text']);
     // 접두어 없이 내용만, outcome 으로 구분(화면이 "답함: "·"거부함: " 을 붙인다)
     expect(t[1]).toEqual({ type: 'answered', kind: 'question', summary: 'a.txt', outcome: 'answered' });
-    expect(t[2]).toEqual({ type: 'tools', names: ['Bash'], count: 4, labels: ['Bash touch a.txt', 'Bash touch c.txt', 'Bash touch c.txt', 'Bash rm a.txt'] });
+    expect(t[2]).toEqual({ type: 'tools', names: ['Bash'], count: 4, labels: ['Bash touch a.txt', 'Bash touch c.txt', 'Bash touch c.txt', 'Bash rm a.txt'], states: ['done', 'done', 'done', 'denied'] });
     expect(t[3]).toEqual({ type: 'answered', kind: 'permission', summary: 'Bash rm a.txt', outcome: 'denied' });
-    expect(t[4]).toEqual({ type: 'tools', names: ['Bash'], count: 1, labels: ['Bash ls -la a.txt c.txt'] });
+    expect(t[4]).toEqual({ type: 'tools', names: ['Bash'], count: 1, labels: ['Bash ls -la a.txt c.txt'], states: ['done'] });
     expect(t[6]).toEqual({ type: 'user', text: 'Which file did I choose earlier? One word.', at: '2026-11-13T02:05:37.477Z' });
     expect(t[7]).toEqual({ type: 'assistant-text', text: 'a.txt', at: '2026-11-13T02:05:38.516Z' });
   });
@@ -237,10 +238,10 @@ describe('readTranscript', () => {
     const t = await readTranscript(F, S2959, opts());
     expect(t.map((x) => x.type)).toEqual(['user', 'assistant-text', 'answered', 'tools', 'assistant-text']);
     expect(t[2]).toEqual({ type: 'answered', kind: 'question', summary: '모드 없음', outcome: 'answered' });
-    expect(t[3]).toEqual({ type: 'tools', names: ['Bash', 'Read', 'Edit'], count: 3, labels: ['Bash head -n 3 README.md && git sta…', 'Read README.md', 'Edit README.md'] });
+    expect(t[3]).toEqual({ type: 'tools', names: ['Bash', 'Read', 'Edit'], count: 3, labels: ['Bash head -n 3 README.md && git sta…', 'Read README.md', 'Edit README.md'], states: ['done', 'done', 'done'] });
   });
 
-  it('도구 줄 labels: Bash 줄에 명령이 들어가고, 채팅 화면 요약(toolLabel·summary)과 같은 글', async () => {
+  it('도구 줄 labels: Bash 줄에 명령이 들어가고, 채팅 화면(toolLabel)과 같은 글', async () => {
     const t = await readTranscript(G, S01, opts());
     const tools = t.filter((x) => x.type === 'tools') as Extract<TranscriptItem, { type: 'tools' }>[];
     expect(tools[1].labels).toEqual(['Bash ls -la a.txt c.txt']);
@@ -249,7 +250,26 @@ describe('readTranscript', () => {
       .filter((l) => l.type === 'assistant' && !l.isSidechain && Array.isArray(l.message?.content))
       .flatMap((l) => l.message.content.filter((b: any) => b.type === 'tool_use' && b.name !== 'AskUserQuestion'));
     expect(tools.flatMap((x) => x.labels!)).toEqual(raw.map((b: any) => toolLabel(b.name, b.input)));
-    expect(summary(tools[1].labels!)).toBe('도구 1번 · Bash ls -la a.txt c.txt');
+    expect(toolText(pastRuns(tools[1].labels!))).toBe('명령 1개 실행');
+  });
+
+  it('도구마다의 끝(states): 여러 줄 명령 거부·Edit 거부·실패·결과 없음·질문이 섞여도 호출 ID 로 찾는다', async () => {
+    const sid = '4b6b568b-0000-4000-8000-0000000000c1';
+    const base = { cwd: F, sessionId: sid, timestamp: '2026-11-13T02:00:00.000Z' };
+    const use = (...us: [string, string, unknown][]) => ({ ...base, type: 'assistant', message: { id: 'm', role: 'assistant', content: us.map(([id, name, input]) => ({ type: 'tool_use', id, name, input })) } });
+    const res = (id: string, isError: boolean, extra = {}) => ({ ...base, type: 'user', toolUseResult: 'x', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, is_error: isError, content: 'x' }] }, ...extra });
+    const no = { permissionDecision: { decision: 'reject', source: 'user_reject' } };
+    writeLines(path.join(home, 'projects', DIR_F, `${sid}.jsonl`), [
+      { ...base, type: 'user', message: { role: 'user', content: '해 줘' } },
+      use(['t1', 'Bash', { command: 'cd /tmp\nrm -rf 자료' }], ['q', 'AskUserQuestion', {}], ['t2', 'Edit', { file_path: '/p/a.txt' }], ['t3', 'Read', { file_path: '/p/b.txt' }], ['t4', 'Bash', { command: 'sleep 9' }]),
+      res('t3', false), res('q', true), res('모름', true), res('t2', true), res('t1', true, no),
+      use(['t5', 'Edit', { file_path: '/p/a.txt' }]), res('t5', true, no),
+    ]);
+    try {
+      const tools = (await readTranscript(F, sid, opts())).filter((x) => x.type === 'tools') as Extract<TranscriptItem, { type: 'tools' }>[];
+      expect(tools.map((x) => x.states)).toEqual([['denied', 'failed', 'done', 'stopped'], ['denied']]);
+      expect(tools.map((x) => toolText(pastRuns(x.labels!, x.states)))).toEqual(['파일 1개 읽음 · 실패 1 · 끝나지 않음 1', '']);
+    } finally { fs.rmSync(path.join(home, 'projects', DIR_F, `${sid}.jsonl`)); }
   });
 
   it('잘못된 sid 400, 다른 프로젝트 세션은 404', async () => {

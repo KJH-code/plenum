@@ -44,6 +44,9 @@ export type Card =
       // 세션 허용을 누르면 Plenum 이 이 요청을 기억해 같은 요청을 대신 허용함(Bash·PowerShell 이고 PreToolUse 훅이 실제 폴더를 알려 줬을 때).
       // 아니면 Claude Code 규칙(addRules)에만 맡김
       remembers?: boolean;
+      // 명령이 실제로 도는 폴더(앞에서 cd 했으면 프로젝트 폴더와 다르다). 훅이 안 알려 줘서 모르면 없음
+      cwd?: string;
+      outside?: boolean;         // cwd 가 프로젝트 폴더 밖
       diff?: { path: string; old: string; new: string } }    // Edit/Write/MultiEdit 접힌 diff
   | { kind: 'unknown'; requestId: string; subtype: string; version: string | null }; // 처리 못 하는 control_request → 터미널로 열기 안내
 
@@ -85,7 +88,7 @@ export interface WorkerRun {
   model: string | null;      // kit 워커 정의에서 읽은 모델(없으면 null)
   description: string | null;
   background: boolean;
-  state: 'running' | 'done' | 'error';
+  state: 'running' | 'done' | 'error' | 'stopped';   // stopped: 화면에서만. 끝나기 전에 채팅이 끝나 결과를 모른다
   startedAt: number;
   endedAt: number | null;
 }
@@ -100,7 +103,7 @@ export interface ActiveSession {
   workers: WorkerRun[];      // 턴 끝(Stop)에 끝난 전경 워커는 지운다. 백그라운드는 자기 결과까지 남김
   since: number;
 }
-// GET /api/projects/:id/activity
+// GET /api/projects/:id/activity, 전체는 GET /api/activity → { projects: ProjectActivity[] }
 export interface ProjectActivity { projectId: string; sessions: ActiveSession[] }
 
 // ── 지난 세션 ─────────────────────────────────────────
@@ -116,11 +119,14 @@ export interface SessionSummary {
   running: 'chat' | 'terminal' | null;
 }
 // GET /api/projects/:id/sessions/:sid/transcript — 이어하기 때 다시 그릴 기록(읽기 전용)
+// 지난 도구 호출의 끝: 됨 · 오류 결과 · 사용자가 거부 · 결과가 기록에 없음
+export type PastToolState = 'done' | 'failed' | 'denied' | 'stopped';
 export type TranscriptItem =
   | { type: 'user'; text: string; at: string | null }
   | { type: 'assistant-text'; text: string; at: string | null }
   | { type: 'tools'; names: string[]; count: number;                           // 연속된 도구 호출을 한 줄로
-      labels?: string[] }                                                       // 호출마다 toolLabel(이름 + 명령·파일 등). 있으면 화면이 names 대신 그린다
+      labels?: string[];                                                        // 호출마다 toolLabel(이름 + 명령·파일 등). 있으면 화면이 names 대신 그린다
+      states?: PastToolState[] }                                                // labels 와 같은 순서·길이
   | { type: 'answered'; kind: 'question' | 'permission'; summary: string;      // 지난 카드: 접두어 없이 내용만("a.txt", "Bash rm a.txt")
       outcome?: 'answered' | 'denied' };                                        // 화면이 "답함: "·"거부함: " 을 고른다
 
@@ -150,6 +156,18 @@ export interface ChatInfo {
   effort: string | null;
   version: string | null;
   lastSeq: number;
+  title: string | null;      // 첫 사용자 글 한 줄(앞 80자). 이어하기로 시작했으면 null — 제목은 지난 세션 목록에서 온다
+  startedAt: number;         // ms
+  lastAt: number;            // 마지막 이벤트 시각 ms
+  turnAt: number;            // 마지막으로 글을 보낸 시각 ms (시작할 때의 글, 이어하기로 전달된 글 포함)
+}
+
+// GET /api/sessions → { projects: ProjectSessions[] } (설정의 프로젝트 순서)
+export interface ProjectSessions {
+  projectId: string;
+  sessions: SessionSummary[];
+  chats: ChatInfo[];         // 살아 있는 채팅(GET /api/projects/:id/chats 와 같음)
+  error?: string;            // 이 프로젝트만 읽지 못했을 때의 문구
 }
 
 // 모듈 사이 연결(app.ts 가 만든다). 단위 테스트는 가짜를 넣는다.

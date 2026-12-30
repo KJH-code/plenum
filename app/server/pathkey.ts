@@ -11,6 +11,13 @@ export function pathKey(p: string, platform: NodeJS.Platform = process.platform)
   return k;
 }
 
+// child 가 parent 이거나 그 안인지
+export function insidePath(parent: string, child: string, platform: NodeJS.Platform = process.platform): boolean {
+  const sep = platform === 'win32' ? '\\' : '/';
+  const p = pathKey(parent, platform), c = pathKey(child, platform);
+  return c === p || c.startsWith(p.endsWith(sep) ? p : p + sep);
+}
+
 export function samePath(a: string, b: string, platform: NodeJS.Platform = process.platform): boolean {
   return pathKey(a, platform) === pathKey(b, platform);
 }

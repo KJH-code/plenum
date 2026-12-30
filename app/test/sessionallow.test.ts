@@ -85,6 +85,7 @@ describe('드라이버: 세션 허용 기억 (훅 cwd)', () => {
     const ev = ask(d, 'r-2', 'PowerShell', { command: PS_A }, {}, `${WORK}\\sub`);
     expect(ev.type).toBe('requestPermission');
     expect(remembers(ev)).toBe(true);
+    expect((ev as any).ext.claude.cwd).toBe(`${WORK}\\sub`);   // 카드가 보일 실제 폴더
     d.answerPermission('r-2', { outcome: 'selected', optionId: 'allow_session' });
     expect(ask(d, 'r-3', 'PowerShell', { command: PS_A }, {}, `${WORK}\\sub`).type).toBe('permissionAutoAllowed');
     expect(ask(d, 'r-4', 'PowerShell', { command: PS_A }, {}, WORK).type).toBe('permissionAutoAllowed');
@@ -376,7 +377,7 @@ describe('채팅 매니저: 자동 허용', () => {
       { dir: 'out', msg: req('r-3', 'PowerShell', { command: PS_A }) },
       { dir: 'in', msg: { type: 'control_response', response: { request_id: 'r-3' } } },
       // 다른 명령
-      { dir: 'out', msg: hookResp(mark('tu-r-4', 'PowerShell', projDir, '__PLENUM_NONCE__')) },
+      { dir: 'out', msg: hookResp(mark('tu-r-4', 'PowerShell', root, '__PLENUM_NONCE__')) },
       { dir: 'out', msg: req('r-4', 'PowerShell', { command: PS_B }) },
       { dir: 'in', msg: { type: 'control_response', response: { request_id: 'r-4' } } },
       { dir: 'out', msg: { type: 'result', subtype: 'success', is_error: false, result: '끝', permission_denials: [] } },
@@ -396,16 +397,19 @@ describe('채팅 매니저: 자동 허용', () => {
     expect(pc1.sessionRules).toEqual([]);
     expect(pc1.sessionAllow).toBe(true);
     expect(pc1.remembers).toBe(true);
+    expect([pc1.cwd, pc1.outside]).toEqual([projDir, undefined]);
     m.respond(id, { requestId: 'r-1', action: 'allow-session' });
 
     const auto = await waitEvent(m, id, 'autoAllowed');
     expect(auto).toMatchObject({ type: 'autoAllowed', toolName: 'PowerShell', summary: `PowerShell ${PS_A}`, requestId: 'r-2', toolUseId: 'tu-r-2' });
     const c3 = await waitEvent(m, id, 'card', (e) => e.card.requestId === 'r-3');
     expect((c3.card as any).input.command).toBe(PS_A);
+    expect([(c3.card as any).cwd, (c3.card as any).outside]).toEqual([path.join(projDir, 'sub'), undefined]);
     expect(m.get(id)!.state).toBe('waiting');
     m.respond(id, { requestId: 'r-3', action: 'allow' });
     const c4 = await waitEvent(m, id, 'card', (e) => e.card.requestId === 'r-4');
     expect((c4.card as any).input.command).toBe(PS_B);
+    expect([(c4.card as any).cwd, (c4.card as any).outside]).toEqual([root, true]);   // 프로젝트 밖
     m.respond(id, { requestId: 'r-4', action: 'allow' });
     await waitEvent(m, id, 'result');
 
@@ -567,7 +571,8 @@ const render = (extra: Partial<Perm>) => renderToStaticMarkup(createElement(Perm
 describe('카드: 세션 허용 버튼', () => {
   it('sessionRules 가 있으면 규칙을 보인다', () => {
     const html = render({ sessionAllow: true, sessionRules: [{ toolName: 'PowerShell', ruleContent: 'Get-Date' }] });
-    expect(html).toContain('이 세션 동안 <code>Get-Date</code> 허용');
+    expect(html).toContain('>명령  Get-Date<');
+    expect(html).toContain('>이 세션 동안 허용</button>');
   });
   it('sessionRules 가 없고 세션 허용 옵션이 있으면 "같은 명령"', () => {
     const html = render({ sessionAllow: true });
@@ -576,11 +581,11 @@ describe('카드: 세션 허용 버튼', () => {
   it('옵션이 없으면 버튼 없음. sessionAllow 가 없는 옛 카드는 sessionRules 유무로', () => {
     expect(render({ sessionAllow: false })).not.toContain('이 세션 동안');
     expect(render({})).not.toContain('이 세션 동안');
-    expect(render({ sessionRules: [{ toolName: 'Bash', ruleContent: 'ls' }] })).toContain('이 세션 동안 <code>ls</code> 허용');
+    expect(render({ sessionRules: [{ toolName: 'Bash', ruleContent: 'ls' }] })).toContain('>명령  ls<');
   });
   it('답한 뒤 문구: remembers 면 "Plenum이 대신 허용", 아니면 예전 문구', () => {
-    expect(resolvedText({ outcome: 'allow-session' }, true)).toBe('허용 · 이 세션 동안 같은 명령은 Plenum이 대신 허용');
-    expect(resolvedText({ outcome: 'allow-session' }, false)).toBe('허용 · 이 세션 동안 다시 묻지 않음');
+    expect(resolvedText({ outcome: 'allow-session' }, { kind: 'permission', requestId: 'r', toolName: 'Bash', input: { command: 'ls' }, sessionRules: [], remembers: true })).toBe('허용 · 이 세션 동안 같은 명령은 Plenum이 대신 허용');
+    expect(resolvedText({ outcome: 'allow-session' }, { kind: 'permission', requestId: 'r', toolName: 'Bash', input: { command: 'ls' }, sessionRules: [], remembers: false })).toBe('허용 · 이 세션 동안 다시 묻지 않음');
     expect(resolvedText({ outcome: 'allow-session' })).toBe('허용 · 이 세션 동안 다시 묻지 않음');
     const done = (extra: Partial<Perm>) => renderToStaticMarkup(createElement(PermissionCard, {
       card: { kind: 'permission', requestId: 'r-1', toolName: 'PowerShell', input: { command: PS_A }, sessionRules: [], ...extra },

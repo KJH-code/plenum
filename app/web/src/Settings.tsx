@@ -1,18 +1,21 @@
-import { useEffect, useState, type Dispatch, type SetStateAction } from 'react';
-import { api, type Settings, type Versions } from './api';
+import { useEffect, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
+import { api, type Project, type Settings, type Versions } from './api';
+import { GitBadges, subtitle, VersionBar } from './common';
 import { href } from './route';
-import { Back } from './icons';
 import { InstallPanel } from './InstallPanel';
+import { ProjectMenu, type ProjectHost } from './ProjectMenu';
 import { Workers, type Drafts } from './WorkerEdit';
 
 const CATS: [id: string, label: string][] = [
-  ['general', '일반'], ['kit', 'kit'], ['workers', '워커'], ['modes', '모드'], ['providers', '모델 · 프로바이더'], ['rules', '규칙'], ['account', '계정 · 한도'],
+  ['general', '일반'], ['projects', '프로젝트'], ['kit', 'kit'], ['workers', '워커'],
 ];
 
-export function SettingsPage({ cat, onChanged, versions, refreshVersions, drafts, setDrafts }: {
+export function SettingsPage({ cat: wanted, onChanged, versions, refreshVersions, drafts, setDrafts, projects, host, onAdd, menu }: {
   cat: string; onChanged: () => void; versions: Versions | null; refreshVersions: () => void;
   drafts: Drafts; setDrafts: Dispatch<SetStateAction<Drafts>>;
+  projects: Project[] | null; host: ProjectHost; onAdd: () => void; menu: ReactNode;
 }) {
+  const cat = CATS.some(([id]) => id === wanted) ? wanted : 'general'; // 모르는 분류 주소면 일반
   const [settings, setSettings] = useState<Settings | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => { api.settings().then(setSettings).catch((e) => setError(e.message)); }, []);
@@ -23,21 +26,19 @@ export function SettingsPage({ cat, onChanged, versions, refreshVersions, drafts
   };
   return (
     <div className="settings">
-      <nav aria-label="설정 분류">
-        <a href={href.home} className="navbtn" style={{ padding: '10px 20px', height: 'auto' }}><Back />홈</a>
-        {CATS.map(([id, label]) => <a key={id} href={href.settings(id)} aria-current={cat === id ? 'page' : undefined}>{label}</a>)}
-      </nav>
+      <header className="set-head">
+        {menu}
+        <nav aria-label="설정 분류">
+          {CATS.map(([id, label]) => <a key={id} href={href.settings(id)} aria-current={cat === id ? 'page' : undefined}>{label}</a>)}
+        </nav>
+        <VersionBar v={versions} />
+      </header>
       <main>
         {error && <p className="error">{error}</p>}
         {cat === 'general' && settings && <General s={settings} save={save} />}
+        {cat === 'projects' && <Projects projects={projects} host={host} onAdd={onAdd} />}
         {cat === 'kit' && settings && <KitSettings s={settings} save={save} v={versions} refreshVersions={refreshVersions} />}
         {cat === 'workers' && settings && <Workers kitPath={settings.kitRepoPath} versions={versions} refreshVersions={refreshVersions} drafts={drafts} setDrafts={setDrafts} />}
-        {!['general', 'kit', 'workers'].includes(cat) && (
-          <>
-            <h1>{CATS.find((c) => c[0] === cat)?.[1] ?? cat}</h1>
-            <p className="placeholder">[이후 단계에서 열린다]</p>
-          </>
-        )}
       </main>
     </div>
   );
@@ -48,7 +49,7 @@ function PathField({ label, value, onSave, hint, mono = true }: { label: string;
   const [msg, setMsg] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
   useEffect(() => setV(value), [value]);
   return (
-    <div>
+    <div className="set-field narrow">
       <div className="form-row">
         <label className="field">{label}
           <input className={`input${mono ? ' mono' : ''}`} value={v} onChange={(e) => { setV(e.target.value); setMsg(null); }} />
@@ -74,6 +75,34 @@ function General({ s, save }: { s: Settings; save: (p: Partial<Settings>) => Pro
   );
 }
 
+function Projects({ projects, host, onAdd }: { projects: Project[] | null; host: ProjectHost; onAdd: () => void }) {
+  return (
+    <>
+      <div className="title-row plist-head">
+        <h1>프로젝트</h1>
+        <button type="button" className="btn" onClick={onAdd}>프로젝트 추가</button>
+      </div>
+      {!projects && <p className="hint">불러오는 중…</p>}
+      {projects?.length === 0 && <p className="muted">아직 프로젝트가 없다.</p>}
+      {!!projects?.length && (
+        <ul className="plist">
+          {projects.map((p) => (
+            <li key={p.id} data-testid="tile">
+              <div className="pinfo">
+                <div className="pname"><b>{p.name}</b><GitBadges p={p} /></div>
+                <div className="hint">{subtitle(p)}</div>
+                <div className="hint mono" data-testid="project-path">{p.path}</div>
+              </div>
+              <a className="btn ghost" href={href.newSession(p.id)}>새 세션</a>
+              <ProjectMenu p={p} host={host} />
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}
+
 function KitSettings({ s, save, v, refreshVersions }: { s: Settings; save: (p: Partial<Settings>) => Promise<void>; v: Versions | null; refreshVersions: () => void }) {
   return (
     <>
@@ -91,14 +120,14 @@ function VersionDetail({ v, refreshVersions }: { v: Versions; refreshVersions: (
   useEffect(() => { if (v.status === 'version-differs') setShowInstall(true); }, [v.status]);
   const row = (label: string, side: Versions['source'], problem: string | null) => (
     <div><span>{label}</span>{side
-      ? <span className="mono">{side.version} · 파일 {side.files} · 해시 {side.hash ? side.hash.slice(0, 12) : '[없음]'}{side.crFiles > 0 ? ` · CRLF 파일 ${side.crFiles}` : ''}<br />{side.path}</span>
-      : <span>[{problem || '모름'}]</span>}</div>
+      ? <span className="mono">{side.version} · 파일 {side.files} · 해시 {side.hash ? side.hash.slice(0, 12) : '없음'}{side.crFiles > 0 ? ` · CRLF 파일 ${side.crFiles}` : ''}<br />{side.path}</span>
+      : <span>{problem || '모름'}</span>}</div>
   );
   const crSide = v.source && v.installed ? (v.source.crFiles > 0 ? 'source' : v.installed.crFiles > 0 ? 'installed' : null) : null;
   return (
-    <section aria-label="소스와 설치본" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-      <h2 style={{ margin: 0, fontSize: 15 }}>소스와 설치본</h2>
-      <div className="detect" style={{ gridTemplateColumns: '1fr' }}>
+    <section aria-label="소스와 설치본" className="stack">
+      <h2>소스와 설치본</h2>
+      <div className="detect one">
         {row('소스', v.source, v.sourceProblem)}
         {row('설치본', v.installed, v.installedProblem)}
       </div>
@@ -117,12 +146,12 @@ function VersionDetail({ v, refreshVersions }: { v: Versions; refreshVersions: (
                 <div>설치본에 CRLF 파일이 {v.installed!.crFiles}개 있다. 설치본을 다시 받는다:</div>
                 <pre className="doc">{`claude plugin marketplace update kjh-code\nclaude plugin update ${v.plugin}@kjh-code`}</pre>
               </>
-            ) : <div>[어느 쪽에 CR이 있는지 모름]</div>}
+            ) : <div>어느 쪽에 CR이 있는지 모른다</div>}
           </div>
         </div>
       )}
       {v.status === 'content-differs' && <p className="hint">버전은 같은데 파일 내용이 다르다. 소스를 고친 뒤 버전을 안 올렸거나, 설치본이 옛 커밋이다.</p>}
-      {v.status === 'version-differs' && <p className="hint">설치본({v.installed?.version ?? '[모름]'})이 소스({v.source?.version ?? '[모름]'})와 다르다. 아래 버튼이 두 명령을 차례로 돌린다.</p>}
+      {v.status === 'version-differs' && <p className="hint">설치본({v.installed?.version ?? '모름'})이 소스({v.source?.version ?? '모름'})와 다르다. 아래 버튼이 두 명령을 차례로 돌린다.</p>}
       {showInstall && <InstallPanel plugin={v.plugin} onFinished={refreshVersions} />}
     </section>
   );

@@ -309,7 +309,7 @@ export function createClaudeDriver(opts: { hookNonce?: string | null } = {}) {
       options,
       ...(diff ? { diff: [diff] } : {}),
       ...(typeof req.description === 'string' ? { reason: req.description } : {}),
-      ext: { claude: { sessionRules, remembers: key !== undefined, ...(toolUseId !== undefined ? { toolUseId } : {}) } },
+      ext: { claude: { sessionRules, remembers: key !== undefined, ...(typeof folder === 'string' ? { cwd: folder } : {}), ...(toolUseId !== undefined ? { toolUseId } : {}) } },
     }];
   }
 

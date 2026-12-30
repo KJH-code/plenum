@@ -40,20 +40,29 @@ await post('/api/projects', { kind: 'local', path: empty });
 
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2, colorScheme: 'dark' });
-const shot = async (name: string, fullPage = false) => {
+// tall: 틀이 화면 높이에 고정돼 fullPage 로는 넘친 내용이 안 찍힌다. 본문 스크롤 칸이 넘친 만큼 창을 늘려 찍고 되돌린다
+const VIEW = { width: 1440, height: 900 };
+const shot = async (name: string, tall = false) => {
   await page.waitForTimeout(150);
-  await page.screenshot({ path: path.join(outDir, name), fullPage });
+  for (let i = 0, height = VIEW.height; tall && i < 3; i++) {
+    const over = await page.locator('.settings main').evaluate((e) => e.scrollHeight - e.clientHeight);
+    if (over <= 0) break;
+    await page.setViewportSize({ ...VIEW, height: height += over });
+    await page.waitForTimeout(100);
+  }
+  await page.screenshot({ path: path.join(outDir, name) });
+  if (tall) await page.setViewportSize(VIEW);
   console.log(path.join(outDir, name));
 };
 
-await page.goto(`${base}/#/`);
+await page.goto(`${base}/#/settings/projects`);
 await page.getByTestId('version').waitFor();
 await page.getByTestId('tile').first().waitFor();
-await shot('1-home.png');
+await shot('1-settings-projects.png');
 
-await page.getByTestId('tile').filter({ hasText: '영상 편집' }).click();
+await page.goto(`${base}/#/project/${encodeURIComponent(ngP.id)}/new`);
 await page.getByText('git이 아니라서 절약~극한 모드는 끝까지 못 간다').first().waitFor();
-await shot('2-home-not-git.png');
+await shot('2-new-not-git.png');
 
 await page.goto(`${base}/#/settings/workers`);
 await page.getByTestId('worker-row').first().waitFor();
@@ -64,10 +73,10 @@ await page.getByTestId('remote-line').filter({ hasNotText: '확인 중' }).waitF
 await shot('3-settings-workers.png', true);
 
 await page.goto(`${base}/#/project/${encodeURIComponent(kitP.id)}`);
-await page.getByRole('button', { name: '새 세션' }).waitFor();
-await shot('4-project.png');
+await page.getByRole('heading', { name: '무엇을 할까?' }).waitFor();
+await shot('4-new.png');
 
-await page.goto(`${base}/#/`);
+await page.goto(`${base}/#/settings/projects`);
 await page.getByRole('button', { name: '프로젝트 추가' }).first().click();
 await page.getByRole('tab', { name: '로컬 폴더에서' }).click();
 await page.getByLabel('폴더 경로').fill(notGit);
@@ -81,7 +90,7 @@ await post('/api/settings', { kitRepoPath: sk.kr.repo, editorCommand: process.ex
 sk.useFakeClaude();
 sk.installAsSource();
 const row = (name: string) => page.getByTestId('worker-row').filter({ has: page.getByRole('button', { name, exact: true }) });
-const model = page.getByLabel('AI', { exact: true });
+const model = page.getByLabel('모델', { exact: true });
 const effort = page.getByLabel('노력도', { exact: true });
 const run = page.getByTestId('save-run');
 const jobId = () => page.evaluate(() => document.querySelector('[data-testid=save-run]')?.getAttribute('data-job-id') ?? null);
@@ -178,10 +187,10 @@ const sendChat = async (t: string) => {
   await page.getByLabel('메시지', { exact: true }).fill(t);
   await page.locator('.composer').getByRole('button', { name: '보내기' }).click();
 };
-const newSession = () => page.getByRole('button', { name: '새 세션' }).click();
+const newSession = () => page.getByRole('link', { name: '새 세션', exact: true }).click();
 const perm = (cmd: string) => page.getByTestId('permission-card').filter({ hasText: cmd });
 await page.goto(`${base}/#/project/${encodeURIComponent(ngP.id)}`);
-await page.getByRole('button', { name: '새 세션' }).waitFor(T);
+await page.getByRole('link', { name: '새 세션', exact: true }).waitFor(T);
 
 useScript(REC('01-cards.jsonl'));
 await newSession();

@@ -87,7 +87,7 @@ function fakeCtx(method: string, parts: string[], projectPath: string) {
   return { ctx, sent };
 }
 function fakeChats(calls: string[], running: boolean): ChatRegistry {
-  const info: ChatInfo = { chatId: 'c1', projectId: 'p1', sessionId: SID, state: 'running', mode: null, model: null, effort: null, version: null, lastSeq: 3 };
+  const info: ChatInfo = { chatId: 'c1', projectId: 'p1', sessionId: SID, state: 'running', mode: null, model: null, effort: null, version: null, lastSeq: 3, title: null, startedAt: 1, lastAt: 1, turnAt: 1 };
   return {
     findBySession: (s) => (running && s === SID ? info : null),
     isPlenumChat: () => running,

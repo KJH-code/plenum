@@ -1,6 +1,7 @@
 // 채팅 e2e·스크린샷 준비: 진짜 녹화 경로, 합성 대본(한도 rejected·모르는 요청·kit 워커), 지난 세션 기록 복사.
 import fs from 'node:fs';
 import path from 'node:path';
+import type { Page } from 'playwright';
 import { APP } from '../test/helpers.ts';
 import { writeScript } from '../test/fakeclaudeStream.ts';
 
@@ -25,6 +26,11 @@ export function limitScript(file: string, resetsAt: number | null) {
 export function replyScript(file: string, sid: string, reply: string) {
   writeScript(file, [...HELLO, { dir: 'out', msg: INIT(sid) },
     { dir: 'out', msg: TEXT(`msg_${reply.length}`, reply) }, { dir: 'out', msg: RESULT(reply) }, { dir: 'exit', code: 0 }]);
+}
+
+// 답이 n 줄인 긴 대화. 틀이 제자리에 있는지 보는 흐름용
+export function longScript(file: string, sid: string, n: number) {
+  replyScript(file, sid, Array.from({ length: n }, (_, i) => `줄 ${i + 1}`).join('\n\n'));
 }
 
 // 두 턴(sid 세션): 첫 글에 답한 뒤 다음 user 를 기다렸다 다시 답한다. 살아 있는 채팅에 이어하기(전달) 흐름용
@@ -90,3 +96,36 @@ export function copyHistory(claudeHome: string, projectPath: string, folder: str
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   fs.writeFileSync(dest, out.join('\n') + '\n');
 }
+
+// ── 합성 대본 조각 (긴 대화·도구 기록·카드·README 그림) ──
+type Step = { dir: 'in' | 'out'; msg: unknown; delayMs?: number } | { dir: 'exit'; code: number };
+export const say = (id: string, text: string, delayMs?: number): Step => ({ dir: 'out', msg: TEXT(id, text), ...(delayMs ? { delayMs } : {}) });
+export const use = (id: string, name: string, input: unknown): Step => ({ dir: 'out', msg: { type: 'assistant', message: { id: `msg_${id}`, role: 'assistant', content: [{ type: 'tool_use', id, name, input }] }, parent_tool_use_id: null } });
+export const used = (id: string, text: string, delayMs?: number, isError = false): Step => ({ dir: 'out', ...(delayMs ? { delayMs } : {}), msg: { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, is_error: isError, content: [{ type: 'text', text }] }] }, parent_tool_use_id: null } });
+// 승인 카드를 내고 답을 기다린다. rule 이 있으면 "이 세션 동안 허용"도 나온다
+export const ask = (id: string, name: string, input: unknown, rule?: string, delayMs?: number): Step[] => [
+  { dir: 'out', ...(delayMs ? { delayMs } : {}), msg: { type: 'control_request', request_id: `ask-${id}`, request: { subtype: 'can_use_tool', tool_name: name, tool_use_id: id, input, permission_suggestions: rule ? [{ type: 'addRules', rules: [{ toolName: name, ruleContent: rule }], behavior: 'allow', destination: 'session' }] : [] } } },
+  { dir: 'in', msg: { type: 'control_response', response: { request_id: `ask-${id}` } } },
+];
+// 승인 카드: 규칙(addRules)을 여러 개·다른 도구 이름으로 줄 때, 요청의 description 까지
+export const askRules = (id: string, name: string, input: unknown, rules: { toolName: string; ruleContent?: string }[], description?: string): Step[] => [
+  { dir: 'out', msg: { type: 'control_request', request_id: `ask-${id}`, request: { subtype: 'can_use_tool', tool_name: name, tool_use_id: id, input, ...(description ? { description } : {}), permission_suggestions: rules.length ? [{ type: 'addRules', rules, behavior: 'allow', destination: 'localSettings' }] : [] } } },
+  { dir: 'in', msg: { type: 'control_response', response: { request_id: `ask-${id}` } } },
+];
+export const next: Step = { dir: 'in', msg: { type: 'user' } };   // 다음 글을 기다린다
+export const turnEnd = (text = '끝'): Step => ({ dir: 'out', msg: RESULT(text) });
+export function stepsScript(file: string, sid: string, steps: Step[]) {
+  writeScript(file, [...HELLO, { dir: 'out', msg: INIT(sid) }, ...steps, { dir: 'exit', code: 0 }] as Parameters<typeof writeScript>[1]);
+}
+
+// 화면 글에 남은 자리표시([…] 꼴)를 모두 찾는다. 대화 내용·사용자 데이터(제목·이름·경로)·카드의 명령에는 대괄호가 있을 수 있어 뺀다
+const NOT_OURS = ['.bubble', '[data-testid=assistant-text]', '.c-past', '.cmd', '.diff', '.c-tools', '.c-q', '.c-done', '.c-worker', '.srow .grow1', '.aname', '.chat-title', '.c-proj',
+  '.sgroup-head h2', '#new-project', '.mono', 'pre', '.pname'].join();
+export const placeholders = (page: Page): Promise<string[]> => page.evaluate((skip) => {
+  const off = [...document.querySelectorAll<HTMLElement>(skip)].map((e) => [e, e.style.display] as const);
+  for (const [e] of off) e.style.display = 'none';
+  const shown = document.body.innerText;
+  for (const [e, d] of off) e.style.display = d;
+  const labels = [...document.querySelectorAll('[placeholder], [aria-label]')].filter((e) => !e.closest(skip)).flatMap((e) => [e.getAttribute('placeholder') ?? '', e.getAttribute('aria-label') ?? '']);
+  return [shown, ...labels].flatMap((t) => t.match(/\[[^[\]\n]*\]/g) ?? []);
+}, NOT_OURS);

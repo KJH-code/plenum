@@ -1,124 +1,110 @@
+// 왼쪽 목록: 모든 프로젝트의 세션, 아래에 한도와 설정
 import { useEffect, useState } from 'react';
-import type { ActiveSession, SessionSummary } from './api';
-import type { ClaudeCaps } from './api';
+import { SERVER_DOWN, type ActiveSession, type Project, type Versions, type WorkerRun } from './api';
+import { Line } from './Cards';
 import { ModelChip, workerState } from './Chat';
+import { AiMark } from './common';
+import { Plus } from './icons';
+import { LimitsBar } from './Limits';
+import type { Live } from './live';
+import { ProjectMenu, type ProjectHost } from './ProjectMenu';
+import { href } from './route';
+import { buildRows, isPicked, visibleRows, withoutState, type Picked } from './sessionList';
 
-export const MODELS = ['', 'fable', 'opus', 'sonnet', 'haiku'];
-export const EFFORTS = ['', 'low', 'medium', 'high', 'xhigh', 'max'];
-export const DEFAULT_LABEL = '기본값';
-
-// ISO → "HH:MM"(오늘) · "어제 HH:MM" · "MM-DD"
-export function when(iso: string | null, now = Date.now()): string {
-  if (!iso) return '';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  const p = (n: number) => String(n).padStart(2, '0');
-  const today = new Date(now);
-  const yest = new Date(now - 86400000);
-  if (d.toDateString() === today.toDateString()) return `${p(d.getHours())}:${p(d.getMinutes())}`;
-  if (d.toDateString() === yest.toDateString()) return `어제 ${p(d.getHours())}:${p(d.getMinutes())}`;
-  return `${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-}
-function meta(s: SessionSummary): string {
-  const parts = [s.mode ?? null, s.running ? (s.running === 'terminal' ? '터미널에서 실행 중' : '실행 중') : when(s.lastAt ?? s.startedAt), `메시지 ${s.messages}`];
-  return parts.filter(Boolean).join(' · ');
-}
-
-export interface SideProps {
-  sessions: SessionSummary[] | null;
-  sessionsErr: string | null;
-  selected: string | null;                  // 고른 세션 줄
-  pastPicked: boolean;                      // 고른 줄이 지난 세션이면 이어하기·터미널로 열기
-  activity: ActiveSession[];
-  caps: ClaudeCaps | null;
-  model: string;
-  effort: string;
-  onModel(m: string): void;
-  onEffort(e: string): void;
-  onNew(): void;
-  onPick(s: SessionSummary): void;
-  onResume(sid: string): void;
-  onTerminal(sid: string): void;
-}
-
-// 작동 중 경과 시계: 활동 폴링(2초)과 따로 1초마다 다시 그린다. 폴링 응답이 오면 그 받은 시각으로 맞춘다
+// 경과 시계: 활동 폴링(2초)과 따로 1초마다 다시 그린다. 폴링 응답이 오면 그 받은 시각으로 맞춘다
 // (요청 전에 잰 시각으로 그리면 방금 시작한 워커가 음수 → 0:00 에 머문다)
-export function useActivityClock(activity: ActiveSession[]): number {
+function WorkerLines({ workers }: { workers: WorkerRun[] }) {
   const [now, setNow] = useState(() => Date.now());
-  const running = activity.some((a) => a.workers.some((w) => w.state === 'running'));
-  useEffect(() => { setNow(Date.now()); }, [activity]);
+  useEffect(() => { setNow(Date.now()); }, [workers]);
   useEffect(() => {
-    if (!running) return;
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
-  }, [running]);
-  return now;
+  }, []);
+  return (
+    <ul className="alist" data-testid="activity" aria-label="작동 중인 워커">
+      {workers.map((w) => (
+        <li key={w.id} className="arow" data-testid="activity-row">
+          <span className="aname ell" title={w.description ?? undefined}>{w.worker.replace(/^[^:]+:/, '') || '이름 모름'}</span>
+          <ModelChip model={w.model} />
+          {/* 이름이 잘리지 않게 도는 동안은 시간만 보인다(글은 화면 읽기용) */}
+          <span className="astate">{w.state === 'running' && <span className="sr-only">실행 중 · </span>}{workerState(w, now).replace(/^실행 중 · /, '')}</span>
+        </li>
+      ))}
+    </ul>
+  );
 }
 
-export function SessionSide(p: SideProps) {
-  const workers = p.activity.flatMap((a) => a.workers.map((w) => ({ w, s: a })));
-  const now = useActivityClock(p.activity);
+// 프로젝트 머리의 짧은 표시 하나. "확인 필요"보다 눈에 띄지 않게 조용히 쓴다(배지는 새 세션 화면·설정 › 프로젝트, 자세한 안내는 새 세션 화면)
+function HeadNote({ p }: { p: Project }) {
+  const d = p.detection;
+  if (!d.exists) return <span className="sgroup-note bad-text">폴더 없음</span>;
+  return d.git === 'none' ? <span className="sgroup-note">{d.parentRepo ? '상위 폴더가 레포' : 'git 아님'}</span> : null;
+}
+
+function Group({ p, live, activity, picked, now, host }: { p: Project; live: Live; activity: ActiveSession[]; picked: Picked | null; now: number; host: ProjectHost }) {
+  const [expanded, setExpanded] = useState(false);
+  const g = live.sessionsOf(p.id);
+  const built = buildRows(g?.sessions ?? [], g?.chats ?? [], activity, now);
+  const rows = live.unsure ? withoutState(built) : built;
+  const { shown, hidden } = visibleRows(rows, picked, expanded);
+  const canFold = expanded && visibleRows(rows, picked, false).hidden > 0;
   return (
-    <aside className="pside" aria-label="세션">
-      <button type="button" className="btn new-session" onClick={p.onNew}>
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>새 세션
-      </button>
-      <div className="new-opts" data-caps={p.caps ? (p.caps.effort ? 'effort' : 'no-effort') : 'loading'}>
-        <div className="field">
-          <label htmlFor="new-model">모델</label>
-          <select id="new-model" className="input" value={p.model} onChange={(e) => p.onModel(e.target.value)}>
-            {MODELS.map((m) => <option key={m} value={m}>{m || DEFAULT_LABEL}</option>)}
-          </select>
-        </div>
-        {p.caps?.effort && (
-          <div className="field">
-            <label htmlFor="new-effort">노력도</label>
-            <select id="new-effort" className="input" value={p.effort} onChange={(e) => p.onEffort(e.target.value)}>
-              {EFFORTS.map((m) => <option key={m} value={m}>{m || DEFAULT_LABEL}</option>)}
-            </select>
-          </div>
-        )}
+    <section className="sgroup" aria-label={p.name} data-testid="project-group" data-project={p.id}>
+      <div className="sgroup-head">
+        <h2 className="ell" title={p.path}>{p.name}</h2>
+        <HeadNote p={p} />
+        <span className="sgroup-acts">
+          <a className="icon-btn" href={href.newSession(p.id)} aria-label={`${p.name}에 새 세션`}><Plus /></a>
+          <ProjectMenu p={p} host={host} />
+        </span>
       </div>
-      {p.caps && !p.caps.found && <p className="error" role="alert">PATH 에서 claude 를 못 찾았다</p>}
-
-      <h2>세션</h2>
-      <div className="slist" data-testid="session-list">
-        {p.sessionsErr && <p className="error" role="alert">{p.sessionsErr}</p>}
-        {!p.sessions && !p.sessionsErr && <p className="hint">불러오는 중…</p>}
-        {p.sessions && p.sessions.length === 0 && <p className="hint">지난 세션이 없다</p>}
-        {p.sessions?.map((s) => {
-          const on = s.id === p.selected;
-          return (
-            <div key={s.id} className={`srow${on ? ' on' : ''}`} data-testid="session-row" data-sid={s.id}>
-              <button type="button" className="spick" aria-pressed={on} onClick={() => p.onPick(s)}>
-                <span className="stitle"><span className={`dot ${s.running ? 'running' : 'idle'}`} aria-hidden="true" /><span className="ell">{s.title}</span></span>
-                <span className="smeta">{meta(s)}</span>
-              </button>
-              {on && p.pastPicked && (
-                <div className="row-wrap sacts">
-                  <button type="button" className="btn small grow" onClick={() => p.onResume(s.id)}>이어하기</button>
-                  <button type="button" className="btn small grow" onClick={() => p.onTerminal(s.id)}>터미널로 열기</button>
-                </div>
-              )}
-            </div>
-          );
-        })}
-        <span className="hint side-note">명령만 친 세션(/usage 등)은 숨김</span>
-      </div>
-
-      <h2>작동 중</h2>
-      <div className="alist" data-testid="activity">
-        {workers.length === 0 && <p className="hint side-note">작동 중인 워커 없음</p>}
-        {workers.map(({ w, s }) => (
-          <div key={`${s.sessionId}:${w.id}`} className="arow" data-testid="activity-row">
-            <span className={`dot ${w.state}`} aria-hidden="true" />
-            <span className="mono aname ell">{w.worker.replace(/^[^:]+:/, '') || '[워커]'}</span>
-            <ModelChip model={w.model} />
-            <span className="astate">{workerState(w, now)}</span>
-          </div>
+      {g?.error && <p className="error side-note" role="alert">{g.error}</p>}
+      {live.ready && !rows.length && !g?.error && <p className="hint side-note">아직 세션이 없다</p>}
+      <ul className="slist">
+        {live.ready && shown.map((r) => (
+          <li key={r.key}>
+            <a className="srow" data-testid="session-row" data-sid={r.sid ?? ''} data-status={r.status.kind} title={r.title}
+              href={r.chatId ? href.chat(p.id, r.chatId) : href.session(p.id, r.sid!)} aria-current={isPicked(r, picked) ? 'page' : undefined}>
+              <AiMark />
+              <span className="ell grow1">{r.title}</span>
+              <span className={`sstate s-${r.status.kind}`}>{r.status.text}</span>
+            </a>
+            {r.workers.length > 0 && <WorkerLines workers={r.workers} />}
+          </li>
         ))}
-        <span className="hint side-note">채팅 세션은 출력에서, 터미널 세션은 jh-kit 훅 알림으로</span>
+      </ul>
+      {(hidden > 0 || canFold) && (
+        <button type="button" className="more" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? '접기' : `더 보기 (${hidden})`}</button>
+      )}
+    </section>
+  );
+}
+
+export function SessionSide({ live, picked, pickedProject, newHref, onNew, inSettings, versions, host }: {
+  live: Live; picked: Picked | null; pickedProject: string | null; newHref: string; onNew: boolean; inSettings: boolean; versions: Versions | null; host: ProjectHost;
+}) {
+  const [, tick] = useState(0);
+  useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 60000); return () => clearInterval(t); }, []); // 날짜 글자
+  return (
+    <>
+      <div className="side-top">
+        <div className="brand">Plenum</div>
+        <a className="side-link" href={newHref} aria-current={onNew ? 'page' : undefined} onClick={() => { if (onNew) document.getElementById('composer')?.focus(); }}><Plus />새 세션</a>
       </div>
-    </aside>
+      <div className="side-scroll" data-testid="session-list">
+        {live.down && <div className="side-warn"><Line level="error" testid="side-down">{SERVER_DOWN}</Line></div>}
+        {live.listError && <div className="side-warn"><Line level="error" testid="side-error">{live.listError}</Line></div>}
+        {live.projects && !live.ready && !live.down && !live.listError && <p className="hint side-note" role="status">불러오는 중…</p>}
+        {!live.projects && !live.down && <p className={live.error ? 'error side-note' : 'hint side-note'} role={live.error ? 'alert' : undefined}>{live.error ?? '불러오는 중…'}</p>}
+        {live.projects?.map((p) => <Group key={p.id} p={p} live={live} activity={live.activityOf(p.id)} picked={p.id === pickedProject ? picked : null} now={Date.now()} host={host} />)}
+      </div>
+      <div className="side-foot">
+        <LimitsBar limits={live.limits} />
+        <div className="side-set">
+          <a className="side-link" href={href.settings('general')} aria-current={inSettings ? 'page' : undefined}>설정</a>
+          {versions?.status === 'version-differs' && <a className="badge warn" href={href.settings('kit')}>버전 다름</a>}
+        </div>
+      </div>
+    </>
   );
 }

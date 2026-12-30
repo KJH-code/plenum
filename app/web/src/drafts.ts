@@ -1,0 +1,59 @@
+// 쓰던 글: 화면을 옮겨 다녀도 남는다. 브라우저 메모리에만 있다(새로고침하면 사라진다).
+//   'new' 새 세션(프로젝트와 상관없이 하나) · 's:<세션 ID>' · 'c:<채팅 ID>'(세션 ID 를 아직 모르는 채팅)
+// 채팅의 세션 ID 를 알게 되면 link 로 잇는다. 그 뒤로 'c:' 로 물어도 그 세션의 글이 나온다.
+import { useSyncExternalStore } from 'react';
+
+export const NEW_DRAFT = 'new';
+export const sessionDraft = (sid: string) => `s:${sid.toLowerCase()}`;
+export const chatDraft = (chatId: string) => `c:${chatId}`;
+
+// 보내기가 성공한 뒤 남길 글: 보낸 글로 시작하면 그 뒤에 더 쓴 것만, 아니면(고쳐 썼으면) 그대로
+export function afterSent(now: string, sent: string): string {
+  const t = sent.trim(), body = now.trimStart();
+  const rest = now.startsWith(sent) ? now.slice(sent.length) : body.startsWith(t) ? body.slice(t.length) : now;
+  return rest.trim() ? rest : '';
+}
+
+export function createDrafts() {
+  const texts = new Map<string, string>();
+  const sessions = new Map<string, string>();   // 'c:…' → 's:…'
+  const sending = new Set<string>();
+  const listeners = new Set<() => void>();
+  const at = (key: string) => sessions.get(key) ?? key;
+  const tell = () => { for (const l of [...listeners]) l(); };
+  const put = (key: string, text: string) => { if (text) texts.set(key, text); else texts.delete(key); };
+  // 두 곳에 다른 글이 있으면 잃지 않게 이어 붙인다
+  const carry = (from: string, to: string) => {
+    if (from === to) return;
+    const a = texts.get(to) ?? '', b = texts.get(from) ?? '';
+    put(to, !a || a === b ? b : !b ? a : `${a}\n${b}`);
+    texts.delete(from);
+  };
+  return {
+    get: (key: string): string => texts.get(at(key)) ?? '',
+    set(key: string, text: string) { put(at(key), text); tell(); },
+    // 보낸 글만 지운다. 그 화면이 이미 사라졌어도 된다
+    sent(key: string, text: string) { const k = at(key); put(k, afterSent(texts.get(k) ?? '', text)); tell(); },
+    move(from: string, to: string) { carry(at(from), at(to)); tell(); },
+    link(chatId: string, sid: string) {
+      const c = chatDraft(chatId), was = at(c), to = sessionDraft(sid);
+      if (was === to) return;
+      sessions.set(c, to);
+      carry(was, to);
+      if (sending.delete(was)) sending.add(to);
+      tell();
+    },
+    // 보내는 중 표시: 다른 화면에 갔다 와도 같은 글을 두 번 보내지 않게 한다
+    begin(key: string) { sending.add(at(key)); tell(); },
+    end(key: string) { sending.delete(at(key)); tell(); },
+    isSending: (key: string): boolean => sending.has(at(key)),
+    subscribe(l: () => void) { listeners.add(l); return () => { listeners.delete(l); }; },
+  };
+}
+export const drafts = createDrafts();
+
+export function useDraft(key: string): { text: string; sending: boolean } {
+  const text = useSyncExternalStore(drafts.subscribe, () => drafts.get(key));
+  const sending = useSyncExternalStore(drafts.subscribe, () => drafts.isSending(key));
+  return { text, sending };
+}
