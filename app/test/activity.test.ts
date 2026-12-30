@@ -26,7 +26,7 @@ const hook = (event: string, extra: Record<string, unknown> = {}) => ({ event, s
 function fakeRegistry(plenumSessions: string[] = []) {
   const listeners = new Set<(c: ChatInfo, e: ChatEvent) => void>();
   let seq = 0;
-  const info = (chatId: string): ChatInfo => ({ chatId, projectId: 'p1', sessionId: SID, state: 'running', mode: null, model: null, effort: null, version: null, lastSeq: seq });
+  const info = (chatId: string): ChatInfo => ({ chatId, projectId: 'p1', sessionId: SID, state: 'running', mode: null, model: null, effort: null, version: null, lastSeq: seq, title: null, startedAt: 5000, lastAt: 5000 + seq });
   const reg: ChatRegistry & { emit(chatId: string, ev: any): void } = {
     findBySession: () => null,
     isPlenumChat: (s) => plenumSessions.includes(s),

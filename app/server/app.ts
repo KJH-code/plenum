@@ -231,7 +231,7 @@ export function createHandler(opts: ServerOptions = {}) {
     }
     // ── 3단계 라우트 (단위마다 한 줄: if (await handleXxx(ctx)) return;) ──
     const ctx: RouteCtx = { req, res, method, parts, cfg, cfgDir, env, body: () => readBody(req), send: (status, body) => send(res, status, body) };
-    if (await handleHistory(ctx, { claudeHome: opts.claudeHome, runningOf })) return;
+    if (await handleHistory(ctx, { claudeHome: opts.claudeHome, runningOf, chatsOf: (id) => chats.list(id) })) return;
     if (await handleActivity(ctx, { activity, chats, launcher })) return;
     if (await handleChat(ctx, chats)) return;
     // ── 3단계 라우트 끝 ──

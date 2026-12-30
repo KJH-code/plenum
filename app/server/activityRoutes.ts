@@ -1,5 +1,6 @@
 // 작동 중·훅·터미널로 열기 라우트.
 //   POST /api/hook                                      훅 알림 (틀린 본문도 200 — 훅은 실패를 무시한다)
+//   GET  /api/activity                                  { projects: ProjectActivity[] } (설정의 프로젝트 순서. 2초마다 불린다 — 파일을 읽지 않는다)
 //   GET  /api/projects/:id/activity                     ProjectActivity
 //   POST /api/projects/:id/sessions/:sid/terminal       (명령을 먼저 만들고, 돌고 있는 채팅을 끝까지 닫고) 외부 터미널에서 claude --resume
 //   POST /api/projects/:id/sessions/:sid/forget-terminal 터미널 세션을 현황에서 바로 뺀다("이미 닫았다")
@@ -8,6 +9,7 @@ import type { Activity } from './activity.ts';
 import type { ChatRegistry, ProjectActivity } from './chatTypes.ts';
 import { UserError } from './errors.ts';
 import type { Launcher } from './open.ts';
+import type { ProjectEntry } from './config.ts';
 import { findProject } from './projects.ts';
 import { terminalCommand } from './terminal.ts';
 
@@ -24,6 +26,7 @@ export const TRUST_HINT = '처음 여는 폴더면 터미널에 "이 폴더를 �
 export async function handleActivity(ctx: RouteCtx, deps: ActivityDeps): Promise<boolean> {
   const { method, parts } = ctx;
   const [a, b, c, d, e] = parts;
+  const activityOf = (p: ProjectEntry): ProjectActivity => ({ projectId: p.id, sessions: deps.activity.forProject(p.path) });
 
   if (a === 'hook' && !b && method === 'POST') {
     let body: unknown;
@@ -32,12 +35,15 @@ export async function handleActivity(ctx: RouteCtx, deps: ActivityDeps): Promise
     return true;
   }
 
+  if (a === 'activity' && !b && method === 'GET') {
+    ctx.send(200, { projects: ctx.cfg.projects.map(activityOf) });
+    return true;
+  }
+
   if (a !== 'projects' || !b) return false;
 
   if (c === 'activity' && !d && method === 'GET') {
-    const p = findProject(ctx.cfg, b);
-    const out: ProjectActivity = { projectId: p.id, sessions: deps.activity.forProject(p.path) };
-    ctx.send(200, out);
+    ctx.send(200, activityOf(findProject(ctx.cfg, b)));
     return true;
   }
 
