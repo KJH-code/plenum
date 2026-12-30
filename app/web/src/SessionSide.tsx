@@ -3,7 +3,7 @@ import type { ActiveSession, SessionSummary } from './api';
 import type { ClaudeCaps } from './api';
 import { ModelChip, workerState } from './Chat';
 
-export const MODELS = ['', 'opus', 'sonnet', 'haiku'];
+export const MODELS = ['', 'fable', 'opus', 'sonnet', 'haiku'];
 export const EFFORTS = ['', 'low', 'medium', 'high', 'xhigh', 'max'];
 export const DEFAULT_LABEL = '기본값';
 

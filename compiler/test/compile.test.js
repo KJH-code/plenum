@@ -16,7 +16,7 @@ test('인자 없이 부르면 <cwd>/kit → <cwd>/build/claude-code', () => {
   assert.strictEqual(r.status, 0, r.stderr);
   const files = listFiles(path.join(tmp, 'build', 'claude-code'));
   assert.deepStrictEqual(files, ['.claude-plugin/plugin.json', 'GENERATED.md', 'README.md', 'agents/impl.md', 'agents/rev.md',
-    'hooks/h.js', 'hooks/hooks.json', 'scripts/s.js', 'skills/demo/SKILL.md']);
+    'hooks/h.js', 'hooks/hooks.json', 'providers.json', 'scripts/s.js', 'skills/demo/SKILL.md']);
 });
 
 test('같은 kit을 두 번 빌드하면 바이트가 같다', () => {
@@ -25,7 +25,7 @@ test('같은 kit을 두 번 빌드하면 바이트가 같다', () => {
   assert.strictEqual(compile(['--kit', kit, '--out', b]).status, 0);
   const d = compareTrees(a, b, { allowExtra: [] });
   assert.deepStrictEqual([d.different, d.missing, d.extra], [[], [], []]);
-  assert.strictEqual(d.compared, 9);
+  assert.strictEqual(d.compared, 10);
 });
 
 test('kit 전용 칸(provider·label·memo·stage·summary)은 빠지고 나머지 머리말 줄은 원문 그대로', () => {
@@ -61,8 +61,28 @@ test('실행 비트는 kit 파일 그대로 (훅 755, 나머지 644)', { skip: p
   assert.strictEqual(fs.statSync(path.join(out, 'README.md')).mode & 0o777, 0o644);
 });
 
+test('providers.json: id 순 정렬, used_by 정렬, 빈 used_by 생략, 키 정렬, 2칸 들여쓰기·끝 줄바꿈', () => {
+  const out = path.join(tmp, 'p');
+  assert.strictEqual(compile(['--kit', kit, '--out', out]).status, 0);
+  const text = fs.readFileSync(path.join(out, 'providers.json'), 'utf8');
+  const want = { providers: [{ id: 'claude' }, { id: 'codex', used_by: ['impl', 'rev'] }], schema: 1 };
+  assert.strictEqual(text, JSON.stringify(want, null, 2) + '\n');
+  assert.ok(!fs.existsSync(path.join(out, 'providers.yaml')), 'providers.yaml 원문은 복사하지 않는다');
+});
+
+test('providers.json: used_by: [] 는 키를 뺀다', () => {
+  const dir = path.join(tmp, 'pe');
+  fs.mkdirSync(dir);
+  const k2 = copyFixture(dir);
+  fs.writeFileSync(path.join(k2, 'providers.yaml'), 'providers:\n  - id: claude\n    used_by: []\n');
+  const out = path.join(dir, 'out');
+  const r = compile(['--kit', k2, '--out', out]);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(fs.readFileSync(path.join(out, 'providers.json'), 'utf8'), '{\n  "providers": [\n    {\n      "id": "claude"\n    }\n  ],\n  "schema": 1\n}\n');
+});
+
 test('--json은 파일 수와 경고를 한 줄로', () => {
   const r = compile(['--kit', kit, '--out', path.join(tmp, 'j'), '--json']);
   assert.strictEqual(r.status, 0, r.stderr);
-  assert.deepStrictEqual(r.json, { files: 9, warnings: [] });
+  assert.deepStrictEqual(r.json, { files: 10, warnings: [] });
 });

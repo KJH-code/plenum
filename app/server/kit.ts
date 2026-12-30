@@ -59,6 +59,17 @@ export interface KitView {
 
 export interface KitProblem { ok: false; repo: string | null; message: string }
 
+// 컴파일러 0.3.2 는 providers.yaml 의 옛 칸 headless 를 ERROR 로 막는다. 앱은 보기만 하고 빌드는 kit 레포가 고정한 컴파일러가 하므로
+// (kitsave.ts compilerBin), 옛 kit(jh-kit 2.8.x)도 워커 화면이 열리게 이 칸만 빼고 검사한다
+function dropOldProviderKeys(kit: any) {
+  if (!Array.isArray(kit.providerList)) return;
+  kit.providerList = kit.providerList.map((p: any) => {
+    if (!p || typeof p !== 'object' || Array.isArray(p)) return p;
+    const { headless: _old, ...rest } = p;
+    return rest;
+  });
+}
+
 const cap = (m: string) => m.charAt(0).toUpperCase() + m.slice(1);
 
 export function readKit(repo: string | null): KitView | KitProblem {
@@ -68,6 +79,7 @@ export function readKit(repo: string | null): KitView | KitProblem {
   let kit: any;
   try {
     kit = loadKitLf(kitDir); // CRLF 체크아웃(core.autocrlf)도 읽는다
+    dropOldProviderKeys(kit);
     validate(kit);
   } catch (e: any) {
     return { ok: false, repo, message: `kit을 읽지 못했다 — ${e.message}` };

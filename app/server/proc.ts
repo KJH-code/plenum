@@ -76,6 +76,16 @@ export function killTree(pid: number, platform = process.platform): Promise<void
   return Promise.resolve();
 }
 
+// pid 가 사라질 때까지 기다린다(최대 ms). 사라졌으면 true. 종료 신호·taskkill 은 실패해도 조용하니 이걸로 확인한다
+export async function waitGone(pid: number, ms = 3000): Promise<boolean> {
+  const end = Date.now() + ms;
+  while (isAlive(pid)) {
+    if (Date.now() >= end) return false;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  return true;
+}
+
 // 두 번째 신호 등 기다릴 수 없을 때. Windows 는 taskkill 을 띄우기만 한다
 export function killTreeNow(pid: number, platform = process.platform) {
   if (platform === 'win32') {
@@ -83,6 +93,12 @@ export function killTreeNow(pid: number, platform = process.platform) {
     return;
   }
   void killTree(pid, platform);
+}
+
+// Windows PowerShell 한 줄 읽기. PC 가 바쁘면 실패(빈 값)할 수 있어, 그 pid 가 살아 있으면 한 번 더 읽는다
+async function readPowerShell(pid: number, command: string): Promise<string> {
+  const read = async () => (await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command])).trim();
+  return (await read()) || (isAlive(pid) ? await read() : '');
 }
 
 function run(cmd: string, args: string[], env?: NodeJS.ProcessEnv): Promise<string> {
@@ -104,7 +120,7 @@ function linuxClkTck(): Promise<number> {
 export async function procStartTime(pid: number, platform = process.platform): Promise<number | null> {
   if (!Number.isInteger(pid) || pid <= 0) return null;
   if (platform === 'win32') {
-    const out = (await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToFileTimeUtc()`])).trim();
+    const out = await readPowerShell(pid, `(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToFileTimeUtc()`);
     if (!/^\d+$/.test(out)) return null;
     return Number(BigInt(out) / 10000n - 11644473600000n);
   }
@@ -137,19 +153,15 @@ export function isPlenumChatCommandLine(cl: string): boolean {
   return /--input-format["'\s=]+stream-json/.test(cl) && /--permission-prompt-tool["'\s=]+stdio/.test(cl);
 }
 
-async function commandLine(pid: number, platform: NodeJS.Platform): Promise<string> {
+// 못 읽으면(명령 실패·빈 값) null — "claude 가 아니다"와 구분한다
+export async function commandLine(pid: number, platform: NodeJS.Platform = process.platform): Promise<string | null> {
   if (platform === 'win32') {
-    return run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine`]);
+    return (await readPowerShell(pid, `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine`)) || null;
   }
   if (platform === 'linux') {
-    try { return fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').join(' '); } catch { return ''; }
+    try { return fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').join(' ').trim() || null; } catch { return null; }
   }
-  return run('ps', ['-p', String(pid), '-o', 'command=']);
-}
-
-// 고아 정리 직전 마지막 확인: 그 pid 가 지금 Plenum 채팅 claude 명령줄인가(npm 설치 claude.cmd 는 cmd.exe 가 감싸지만 명령줄에 인자가 그대로 있다)
-export async function looksLikeClaude(pid: number, platform = process.platform): Promise<boolean> {
-  return isPlenumChatCommandLine(await commandLine(pid, platform));
+  return (await run('ps', ['-p', String(pid), '-o', 'command='])).trim() || null;
 }
 
 // 소유 서버가 살아 있나: pid 가 살아 있고 지금 그 pid 의 시작 시각이 ownerStart 와 같다(±2초).
@@ -164,13 +176,16 @@ async function ownerAlive(e: PidEntry, platform: NodeJS.Platform, startTime: (pi
 // PID 파일의 고아를 정리한다. 정리한 수를 돌려준다.
 // - 소유 서버가 살아 있으면 건너뛰고 항목도 남긴다(그 서버의 채팅)
 // - 소유 서버가 없으면: 지금 시작 시각이 기록과 같고(±2초) claude 일 때만 트리째 종료하고 항목을 지운다
-// - 지금 시작 시각을 못 읽으면 죽이지 않고 항목도 남긴다(다음 정리 때 다시 본다)
+// - 지금 시작 시각이나 명령줄을 못 읽으면 죽이지 않고 항목도 남긴다(다음 정리 때 다시 본다)
+// - 종료를 시켰는데 안 죽었으면(taskkill 실패) 항목을 남기고 정리한 수에도 안 센다
 // - 프로세스가 없거나, 기록이 없거나, 시작 시각이 다르거나(pid 재사용), claude 가 아니면 죽이지 않고 항목만 지운다
 // 마지막에 파일을 다시 읽어 이번에 지우기로 한 항목만 뺀다 — 그사이 다른 서버가 바꾼 것(지움·더함·procStart 채움)은 그대로
-// startTime 은 테스트가 바꾼다(Windows PowerShell 이 시작 시각을 못 읽는 경우 흉내)
+// startTime·cmdLine·kill 은 테스트가 바꾼다(Windows PowerShell 이 못 읽는 경우, taskkill 이 실패하는 경우 흉내)
 export async function cleanupOrphans(
   cfgDir: string, platform = process.platform,
   startTime: (pid: number, platform: NodeJS.Platform) => Promise<number | null> = procStartTime,
+  cmdLine: (pid: number, platform: NodeJS.Platform) => Promise<string | null> = commandLine,
+  kill: (pid: number, platform: NodeJS.Platform) => Promise<void> = killTree,
 ): Promise<number> {
   const list = readPids(cfgDir);
   const key = (e: PidEntry) => `${e.pid}:${e.ownerPid}`;
@@ -183,10 +198,15 @@ export async function cleanupOrphans(
     if (e.procStart === null) continue;
     const now = await startTime(e.pid, platform);
     if (now === null) continue;
+    if (Math.abs(now - e.procStart) > START_SLACK_MS) { drop.add(key(e)); continue; }
+    // 죽이기 직전 마지막 확인: 지금 Plenum 채팅 claude 명령줄인가(npm 설치 claude.cmd 는 cmd.exe 가 감싸지만 명령줄에 인자가 그대로 있다).
+    // 못 읽었으면 항목을 남긴다 — 지우면 살아 있는 고아를 다시는 못 찾는다
+    const cl = await cmdLine(e.pid, platform);
+    if (cl === null) { if (!isAlive(e.pid)) drop.add(key(e)); continue; }
+    if (!isPlenumChatCommandLine(cl)) { drop.add(key(e)); continue; }
+    await kill(e.pid, platform);
+    if (!(await waitGone(e.pid))) continue; // 안 죽었다 → 다음 정리 때 다시
     drop.add(key(e));
-    if (Math.abs(now - e.procStart) > START_SLACK_MS) continue;
-    if (!(await looksLikeClaude(e.pid, platform))) continue;
-    await killTree(e.pid, platform);
     n++;
   }
   if (drop.size) writePids(cfgDir, readPids(cfgDir).filter((e) => !drop.has(key(e))));

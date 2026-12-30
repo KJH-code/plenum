@@ -17,7 +17,7 @@ import type { ProviderEvent } from './provider/events.ts';
 import { claudeCaps, type ClaudeCaps } from './claudecaps.ts';
 import { UserError } from './errors.ts';
 import { commandFor, resolveCommand } from './open.ts';
-import { addPid, killTree, killTreeNow, ownerStartTime, removePid } from './proc.ts';
+import { addPid, isAlive, killTree, killTreeNow, ownerStartTime, removePid } from './proc.ts';
 import { readLimits, saveLimits, updateSession } from './store.ts';
 
 // 드라이버로 옮긴 것. 옛 위치(chat.ts)의 공개 export 를 유지한다 — 지금 저장소 안에서 여기로 import 하는 곳은 없다
@@ -625,24 +625,20 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
     const capped = await Promise.race([all.then(() => false), new Promise<boolean>((r) => { timer = setTimeout(() => r(true), Math.min(capMs, SHUTDOWN_CAP_MS)); })]);
     clearTimeout(timer);
     if (capped) {
-      // 상한을 넘기면 트리째 죽이고 종료를 잠깐(2초) 기다린다. 못 보면 PID 파일에서라도 지운다(죽였으므로)
+      // 상한을 넘기면 트리째 죽이고 종료를 잠깐(2초) 기다린다. 아직 살아 있으면 PID 파일에 남겨 다음 시작 때 정리한다
       await Promise.all(live.filter((c) => c.info.state !== 'ended' && c.child.pid).map(async (c) => {
         await killTree(c.child.pid!, platform);
         let t: NodeJS.Timeout | undefined;
         await Promise.race([c.exited, new Promise<void>((r) => { t = setTimeout(r, 2000); })]);
         clearTimeout(t);
-        try { removePid(cfgDir, c.child.pid!); } catch { /* 무시 */ }
+        if (!isAlive(c.child.pid!)) { try { removePid(cfgDir, c.child.pid!); } catch { /* 무시 */ } }
       }));
     }
   }
 
+  // 바로 꺼지므로 죽었는지 볼 수 없다. PID 파일은 그대로 둔다 — 다음 시작 때 없는 pid 는 지우고, 남았으면 정리한다
   function killAllNow() {
-    for (const c of chats.values()) {
-      if (c.info.state !== 'ended' && c.child.pid) {
-        killTreeNow(c.child.pid, platform);
-        try { removePid(cfgDir, c.child.pid); } catch { /* 무시 */ }
-      }
-    }
+    for (const c of chats.values()) if (c.info.state !== 'ended' && c.child.pid) killTreeNow(c.child.pid, platform);
   }
 
   return {

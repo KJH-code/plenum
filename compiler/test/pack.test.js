@@ -30,7 +30,7 @@ const EXEC = ['hooks/h.js', 'scripts/s.js'];
 test('인자 없이 부르면 <cwd>/dist/<plugin name>-<version>.zip', () => {
   const r = pack([], { cwd: tmp });
   assert.strictEqual(r.status, 0, r.stderr);
-  assert.match(r.stdout, /^dist\/demo-kit-0\.0\.1\.zip \(9 files\)\s*$/);
+  assert.match(r.stdout, /^dist\/demo-kit-0\.0\.1\.zip \(10 files\)\s*$/);
   assert.ok(fs.existsSync(path.join(tmp, 'dist', 'demo-kit-0.0.1.zip')));
 });
 
