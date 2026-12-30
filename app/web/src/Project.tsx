@@ -1,10 +1,10 @@
 // 본문: 새 세션 화면과 대화. 주소가 무엇을 보일지 정하고, 이미 보이는 대화면 다시 그리지 않는다
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { api, ApiError, type ClaudeCaps, type Project, type TerminalResult } from './api';
+import { api, ApiError, type ChatInfo, type ClaudeCaps, type Project, type TerminalResult } from './api';
 import { Chat, effortName, modelName, type Target } from './Chat';
 import { GitBadges, ProjectNotices } from './common';
 import { sidOf, type Live } from './live';
-import { href, planRoute, replaceRoute, type ProjectRoute } from './route';
+import { href, planRoute, replaceRoute, type Plan, type ProjectRoute } from './route';
 
 const MODELS = ['', 'fable', 'opus', 'sonnet', 'haiku'];
 const EFFORTS = ['', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -78,10 +78,11 @@ function TerminalDialog({ projectId, sid, chatLive, onClose, onDone }: { project
   );
 }
 
-// 지금 보이는 대화. 새 채팅이 시작되면 chatId 만 채운다(key 가 그대로라 화면이 이어진다)
-interface Mounted { key: number; pid: string; target: Target; chatId: string | null }
+// 지금 보이는 대화. 새 채팅이 시작되면 chatId 만 채운다(key 가 그대로라 화면이 이어진다).
+// chats: 여는 데 쓴 채팅 목록. 왼쪽 목록이 아직 안 왔을 때만 쓴다
+interface Mounted { key: number; pid: string; target: Target; chatId: string | null; chats: ChatInfo[] }
 let keys = 0;
-const mounted = (pid: string, target: Target): Mounted => ({ key: ++keys, pid, target, chatId: target.kind === 'chat' ? target.chatId : null });
+const mounted = (pid: string, target: Target, chats: ChatInfo[] = []): Mounted => ({ key: ++keys, pid, target, chats, chatId: target.kind === 'chat' ? target.chatId : null });
 
 function alreadyShown(m: Mounted, r: ProjectRoute): boolean {
   if (r.view === 'new') return m.target.kind === 'new' && !m.chatId;   // 프로젝트만 바꾸면 쓰던 글을 그대로 둔다
@@ -103,15 +104,17 @@ export function ProjectPage({ route, projects, live, hasKit, menu }: { route: Pr
   useEffect(() => { api.caps().then(setCaps).catch(() => setCaps(null)); }, []);
 
   useLayoutEffect(() => {
-    if (!live.ready || !known) return;
+    if (!known) return;
     const cur = mRef.current;
     if (cur && alreadyShown(cur, route)) {
       if (cur.pid !== route.id) show({ ...cur, pid: route.id });
       return;
     }
     let stale = false;
-    const open = () => show(mounted(route.id, route.view === 'chat' ? { kind: 'chat', chatId: route.chatId } : route.view === 'session' ? { kind: 'past', sid: route.sid } : { kind: 'new', n: 0 }));
-    const plan = planRoute(route, live.sessionsOf(route.id)?.chats ?? [], sidOf);
+    const open = (chats?: ChatInfo[]) => show(mounted(route.id, route.view === 'chat' ? { kind: 'chat', chatId: route.chatId } : route.view === 'session' ? { kind: 'past', sid: route.sid } : { kind: 'new' }, chats));
+    // 왼쪽 목록은 기록이 많으면 오래 걸린다. 아직 안 왔으면 이 프로젝트의 채팅만 서버에 묻는다(새 세션은 물을 것도 없다)
+    const listed = live.sessionsOf(route.id)?.chats;
+    const plan: Plan = listed || route.view === 'new' ? planRoute(route, listed ?? [], sidOf) : { do: 'check' };
     if (plan.do === 'show') open();
     else if (plan.do === 'go') replaceRoute(plan.hash);
     else {
@@ -119,11 +122,11 @@ export function ProjectPage({ route, projects, live, hasKit, menu }: { route: Pr
       api.chats(route.id).then((chats) => {
         if (stale) return;
         const p2 = planRoute(route, chats, sidOf, true);
-        if (p2.do === 'go') replaceRoute(p2.hash); else open();
+        if (p2.do === 'go') replaceRoute(p2.hash); else open(chats);
       }).catch(() => { if (!stale) open(); });
     }
     return () => { stale = true; };
-  }, [route, live.ready, known]);
+  }, [route, known]);   // 늦게 온 목록으로는 다시 열지 않는다
 
   const newKey = m && m.target.kind === 'new' && !m.chatId ? m.key : null;
   useEffect(() => { if (newKey !== null) document.getElementById('composer')?.focus(); }, [newKey]);
@@ -145,7 +148,7 @@ export function ProjectPage({ route, projects, live, hasKit, menu }: { route: Pr
   if (!m || !p) return <main className="pmain"><div className="bar-top only-menu">{menu}</div><p className="hint side-note">불러오는 중…</p></main>;
 
   const group = live.sessionsOf(p.id);
-  const chats = group?.chats ?? [];
+  const chats = group?.chats ?? m.chats;
   const openTerminal = async (sid: string) => {
     let cs = chats;
     try { cs = await api.chats(p.id); } catch { /* 목록을 못 읽으면 가진 것으로 */ }
@@ -180,9 +183,9 @@ export function ProjectPage({ route, projects, live, hasKit, menu }: { route: Pr
           show({ ...mRef.current!, pid: c.projectId, chatId: c.chatId });
           replaceRoute(href.chat(c.projectId, c.chatId));
         }}
-        onOpenChat={(chatId, draft) => {
+        onOpenChat={(chatId) => {
           if (!here()) return;
-          show(mounted(p.id, { kind: 'chat', chatId, ...(draft ? { draft } : {}) }));
+          show(mounted(p.id, { kind: 'chat', chatId }));
           replaceRoute(href.chat(p.id, chatId));
         }}
         menu={menu} options={options}

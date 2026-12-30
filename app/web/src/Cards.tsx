@@ -243,7 +243,7 @@ export function PermissionCard({ card, resolved, cwd, onReply }: { card: Extract
 // ── 처리 못 하는 요청 ───────────────────────────────────
 export function UnknownCard({ card, onTerminal }: { card: Extract<Card, { kind: 'unknown' }>; onTerminal: (() => void) | null }) {
   return (
-    <div role="alert" className="c-card" data-testid="unknown-card">
+    <div role="alert" className="c-card" data-open="" data-testid="unknown-card">
       <div className="c-line warn"><Mark kind="warn" /><span>채팅에서 다룰 수 없는 요청이 왔다 (Claude Code {card.version ?? '버전 모름'} · 처음 보는 형식). 같은 세션을 터미널에서 이어서 처리한다.</span></div>
       {onTerminal && <div className="c-acts"><button type="button" className="btn" onClick={onTerminal}>터미널로 열기</button></div>}
     </div>

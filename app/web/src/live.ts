@@ -1,9 +1,12 @@
 // 왼쪽 목록이 쓰는 데이터: 프로젝트, 모든 세션(10초마다·채팅이 바뀔 때·창으로 돌아올 때), 작동 중(2초마다), 한도
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, type ActiveSession, type Limits, type Project, type ProjectActivity, type ProjectSessions } from './api';
+import { api, ServerDownError, type ActiveSession, type Limits, type Project, type ProjectActivity, type ProjectSessions } from './api';
+import { drafts } from './drafts';
+import { newerLimits } from './Limits';
 
 export const ACTIVITY_MS = 2000;
 export const SESSIONS_MS = 10000;
+export const DOWN_AFTER = 2;   // 이만큼 잇달아 연결에 실패하면 서버가 꺼진 것으로 본다
 
 // 앞 요청이 끝난 뒤에만 다음을 보낸다. 도는 동안 또 부르면 끝난 뒤 한 번 더
 export function serial(run: () => Promise<void>): () => Promise<void> {
@@ -30,7 +33,11 @@ const sids = new Map<string, string>((() => {
 export const sidOf = (chatId: string): string | null => sids.get(chatId) ?? null;
 function rememberSids(groups: ProjectSessions[]) {
   let changed = false;
-  for (const g of groups) for (const c of g.chats) if (c.sessionId && sids.get(c.chatId) !== c.sessionId) { sids.set(c.chatId, c.sessionId); changed = true; }
+  for (const g of groups) for (const c of g.chats) {
+    if (!c.sessionId) continue;
+    drafts.link(c.chatId, c.sessionId);   // 지난 세션 화면과 채팅 화면이 같은 글을 쓰게
+    if (sids.get(c.chatId) !== c.sessionId) { sids.set(c.chatId, c.sessionId); changed = true; }
+  }
   if (!changed) return;
   for (const k of sids.keys()) { if (sids.size <= MAX_SIDS) break; sids.delete(k); }
   try { localStorage.setItem(SIDS, JSON.stringify([...sids])); } catch { /* 저장 못 해도 동작 */ }
@@ -39,7 +46,10 @@ function rememberSids(groups: ProjectSessions[]) {
 export interface Live {
   projects: Project[] | null;
   error: string | null;                        // 프로젝트 목록을 못 읽었을 때
-  ready: boolean;                              // 세션과 작동 중을 한 번씩 읽었다
+  ready: boolean;                              // 세션 목록을 한 번은 읽었다
+  down: boolean;                               // 서버에 연결이 안 된다
+  unsure: boolean;                             // 서버가 꺼진 뒤로 목록을 다시 못 읽었다 → 줄의 상태를 모른다
+  listError: string | null;                    // 서버는 살아 있는데 목록을 못 읽었다
   sessionsOf(id: string): ProjectSessions | null;
   activityOf(id: string): ActiveSession[];
   limits: Limits | null;
@@ -54,40 +64,58 @@ export function useLive(): Live {
   const [error, setError] = useState<string | null>(null);
   const [groups, setGroups] = useState<ProjectSessions[] | null>(null);
   const [activity, setActivity] = useState<ProjectActivity[] | null>(null);
-  const [limits, setLimits] = useState<Limits | null>(null);
+  const [limits, putLimits] = useState<Limits | null>(null);
+  const setLimits = useCallback((l: Limits | null) => putLimits((cur) => newerLimits(cur, l)), []);
+  const [down, setDown] = useState(false);
+  const [unsure, setUnsure] = useState(false);
+  const [errors, setErrors] = useState<{ sessions: string | null; activity: string | null }>({ sessions: null, activity: null });
   const last = useRef({ groups: '', activity: '', shape: '' });
   const projectIds = useRef<string | null>(null);
 
   // 같은 내용이면 다시 그리지 않는다(2초마다 긴 대화를 다시 그리지 않게)
   const load = useMemo(() => {
+    const note = (k: 'sessions' | 'activity', msg: string | null) => setErrors((e) => (e[k] === msg ? e : { ...e, [k]: msg }));
+    // 연결 실패는 2초마다 도는 쪽(작동 중)으로만 센다. 어느 쪽이든 답이 오면 살아 있다
+    let fails = 0;
+    const alive = () => { fails = 0; setDown(false); };
     const projectsNow = serial(async () => {
       try { const ps = await api.projects(); projectIds.current = ps.map((p) => p.id).join(); setProjects(ps); setError(null); } catch (e: any) { setError(e.message); }
     });
     const sessions = serial(async () => {
       try {
         const { projects: g } = await api.allSessions();
+        alive(); setUnsure(false); note('sessions', null);
         rememberSids(g);
         if (projectIds.current !== null && projectIds.current !== g.map((p) => p.projectId).join()) void projectsNow(); // 다른 창에서 프로젝트를 더하거나 뺐다
         const s = JSON.stringify(g);
         if (s !== last.current.groups) { last.current.groups = s; setGroups(g); }
-      } catch { setGroups((cur) => cur ?? []); }
+      } catch (e: any) {
+        if (e instanceof ServerDownError) return;
+        alive(); note('sessions', `세션 목록을 못 읽었다: ${e.message}`);   // 전에 읽은 목록은 그대로 둔다
+      }
     });
     const active = serial(async () => {
       try {
         const { projects: a } = await api.allActivity();
+        if (fails >= DOWN_AFTER) void sessions();   // 다시 이어졌다
+        alive(); note('activity', null);
         const s = JSON.stringify(a);
         if (s !== last.current.activity) { last.current.activity = s; setActivity(a); }
         // 세션이 생기거나 끝나거나 상태가 바뀌면 목록도 바로 다시 읽는다
         const shape = JSON.stringify(a.map((p) => p.sessions.map((x) => [x.sessionId, x.chatId, x.state])));
         if (shape !== last.current.shape) { const first = last.current.shape === ''; last.current.shape = shape; if (!first) void sessions(); }
-      } catch { setActivity((cur) => cur ?? []); }
+      } catch (e: any) {
+        if (e instanceof ServerDownError) { if (++fails >= DOWN_AFTER) { setDown(true); setUnsure(true); } return; }
+        // 옛 상태를 지금 것처럼 보이지 않게 지운다. 그동안은 채팅 목록의 상태를 쓴다
+        alive(); note('activity', `도는 세션을 못 읽었다: ${e.message}`); last.current.activity = ''; setActivity(null);
+      }
     });
     return { projects: projectsNow, sessions, active };
   }, []);
 
   useEffect(() => {
     void load.projects();
-    api.limits().then((r) => setLimits((cur) => cur ?? r.limits)).catch(() => {});
+    api.limits().then((r) => setLimits(r.limits)).catch(() => {});
     let stopped = false;
     let timers: ReturnType<typeof setTimeout>[] = [];
     const loop = (run: () => Promise<void>, every: number, slot: number) => {
@@ -108,13 +136,13 @@ export function useLive(): Live {
     document.addEventListener('visibilitychange', back);
     window.addEventListener('focus', back);
     return () => { stopped = true; stop(); document.removeEventListener('visibilitychange', back); window.removeEventListener('focus', back); };
-  }, [load]);
+  }, [load, setLimits]);
 
   const refresh = useCallback(() => { void load.sessions(); void load.active(); }, [load]);
   const refreshProjects = useCallback(() => { void load.projects(); refresh(); }, [load, refresh]);
   const dropProject = useCallback((id: string) => { setProjects((ps) => ps?.filter((p) => p.id !== id) ?? null); }, []);
   return {
-    projects, error, ready: groups !== null && activity !== null,
+    projects, error, ready: groups !== null, down, unsure, listError: down ? null : errors.sessions ?? errors.activity,
     sessionsOf: (id) => groups?.find((g) => g.projectId === id) ?? null,
     activityOf: (id) => activity?.find((g) => g.projectId === id)?.sessions ?? [],
     limits, setLimits, refresh, refreshProjects, dropProject,

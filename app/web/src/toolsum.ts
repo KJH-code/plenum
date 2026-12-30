@@ -1,5 +1,6 @@
 // 도구 기록 한 줄 (순수 함수): 이어진 도구 호출들을 "파일 2개 읽음 · 명령 1개 실행 · 9초"처럼 하는 일로 묶는다.
-// 채팅(결과·시각이 있음)과 지난 기록(이름과 대상만 있음)이 같이 쓴다.
+// 채팅(결과·시각이 있음)과 지난 기록(이름·대상·끝만 있음)이 같이 쓴다.
+import type { PastToolState } from '../../server/chatTypes';
 
 // stopped: 결과를 받기 전에 턴이 끝남, waiting·denied: 승인 카드 답을 기다림·거부함(바로 아래 카드가 말하므로 글에는 넣지 않는다)
 export type RunState = 'done' | 'failed' | 'denied' | 'running' | 'waiting' | 'stopped';
@@ -65,13 +66,10 @@ export const toolText = (runs: RunInfo[]): string => toolParts(runs).map((p) => 
 // 도구 이름을 뗀 대상 ("Bash npm test" → "npm test"). 글은 서버의 toolLabel 과 같은 규칙이다
 export const targetOf = (label: string, name: string): string => (label.startsWith(`${name} `) ? label.slice(name.length + 1) : '');
 
-// 지난 기록 한 줄: 결과와 시각은 없다. 바로 뒤에 거부한 카드가 있으면 그 호출은 실행한 것으로 세지 않는다
-export function pastRuns(labels: string[], denied: string[] = []): RunInfo[] {
-  const left = [...denied];
-  return labels.map((l) => {
+// 지난 기록 한 줄: 시각은 없다. 호출마다의 끝은 서버가 알려 준다(states). 없으면(옛 서버) 된 것으로 본다
+export function pastRuns(labels: string[], states: PastToolState[] = []): RunInfo[] {
+  return labels.map((l, i) => {
     const name = l.split(' ')[0];
-    const i = left.findIndex((d) => d === l || (l.endsWith('…') && d.startsWith(l.slice(0, -1))));
-    if (i >= 0) left.splice(i, 1);
-    return { name, target: targetOf(l, name), state: i >= 0 ? 'denied' : 'done' };
+    return { name, target: targetOf(l, name), state: states[i] ?? 'done' };
   });
 }

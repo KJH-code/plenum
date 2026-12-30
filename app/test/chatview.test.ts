@@ -30,10 +30,8 @@ it('이어하기로 시작한 채팅의 앞 기록: 채팅이 시작된 뒤의 �
   expect(beforeChat([], t0)).toEqual([]);
 });
 
-it('모델 칩: 워커 표·작동 중이 같이 쓴다. 모델 이름에 맞는 색 클래스, null 이면 안 그린다', () => {
-  expect(renderToStaticMarkup(createElement(ModelChip, { model: 'haiku' }))).toBe('<span class="chip haiku" data-testid="model-chip">haiku</span>');
-  expect(renderToStaticMarkup(createElement(ModelChip, { model: 'claude-opus-5-5' }))).toContain('class="chip opus"');
-  expect(renderToStaticMarkup(createElement(ModelChip, { model: 'inherit' }))).toBe('<span class="chip " data-testid="model-chip">inherit</span>');
+it('모델 칩: 워커 표·작동 중이 같이 쓴다. null 이면 안 그린다', () => {
+  expect(renderToStaticMarkup(createElement(ModelChip, { model: 'haiku' }))).toBe('<span class="chip" data-testid="model-chip">haiku</span>');
   expect(renderToStaticMarkup(createElement(ModelChip, { model: null }))).toBe('');
   expect(renderToStaticMarkup(createElement(ModelChip, { model: '' }))).toBe('');
 });

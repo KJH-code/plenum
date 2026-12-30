@@ -31,6 +31,9 @@ function Bar({ name, w, receivedAt }: { name: string; w: LimitWindow; receivedAt
   );
 }
 
+// 더 늦게 받은 값만 남긴다. 다시 붙은 채팅이 옛 한도 이벤트를 재생해도 새 값을 덮지 않는다
+export const newerLimits = (cur: Limits | null, next: Limits | null): Limits | null => (next && (!cur || next.receivedAt > cur.receivedAt) ? next : cur);
+
 export function LimitsBar({ limits }: { limits: Limits | null }) {
   const five = limits?.fiveHour, week = limits?.sevenDay;
   return (

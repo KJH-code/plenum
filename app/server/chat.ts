@@ -259,6 +259,7 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
   }
   function sendUser(c: Chat, text: string) {
     write(c, c.driver.prompt(text));
+    c.info.turnAt = Date.now();
     emit(c, { type: 'user', text });
   }
 
@@ -470,7 +471,7 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
     const c: Chat = {
       info: {
         chatId, projectId: project.id, sessionId: resume ?? null, state: 'starting', mode: null, model: model ?? null, effort: effort ?? null, version: null, lastSeq: 0,
-        title: resume ? null : oneLine(text, 80), startedAt, lastAt: startedAt,
+        title: resume ? null : oneLine(text, 80), startedAt, lastAt: startedAt, turnAt: startedAt,
       },
       projectId: project.id, child, events: [], listeners: new Set(), cards: new Map(), workers: new Map(),
       driver: createClaudeDriver({ hookNonce: hook?.nonce ?? null }), ...(hook ? { hookFile: hook.path } : {}), closing: null, exited: new Promise<void>((r) => { resolveExited = r; }), stderr: '',
