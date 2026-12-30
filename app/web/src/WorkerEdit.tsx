@@ -13,7 +13,7 @@ const STEP_LABEL: Record<string, string> = { check: '검사', build: '빌드', c
 const STATE_ICON: Record<StepState, string> = { wait: '○', run: '…', ok: '✓', warn: '!', fail: '✕', skip: '–' };
 const STATE_TEXT: Record<StepState, string> = { wait: '대기', run: '진행 중', ok: '끝', warn: '경고', fail: '실패', skip: '건너뜀' };
 
-const fmtModes = (w: Worker) => w.modes.length === 0 ? <span className="placeholder">쓰는 모드 없음</span>
+const fmtModes = (w: Worker) => w.modes.length === 0 ? <span className="muted">쓰는 모드 없음</span>
   : w.modes.map((m, i) => <Fragment key={`${m.mode}-${m.fallback}`}>{i > 0 && '·'}<span className={m.fallback ? 'fb' : undefined}>{m.fallback ? `${m.mode}(대체)` : m.mode}</span></Fragment>);
 const modesText = (w: Worker) => w.modes.map((m) => (m.fallback ? `${m.mode}(대체)` : m.mode)).join('·');
 const withCurrent = (opts: string[], cur: string) => (opts.includes(cur) ? opts : [...opts, cur]);

@@ -567,7 +567,8 @@ const render = (extra: Partial<Perm>) => renderToStaticMarkup(createElement(Perm
 describe('카드: 세션 허용 버튼', () => {
   it('sessionRules 가 있으면 규칙을 보인다', () => {
     const html = render({ sessionAllow: true, sessionRules: [{ toolName: 'PowerShell', ruleContent: 'Get-Date' }] });
-    expect(html).toContain('이 세션 동안 <code>Get-Date</code> 허용');
+    expect(html).toContain('>명령  Get-Date<');
+    expect(html).toContain('>이 세션 동안 허용</button>');
   });
   it('sessionRules 가 없고 세션 허용 옵션이 있으면 "같은 명령"', () => {
     const html = render({ sessionAllow: true });
@@ -576,11 +577,11 @@ describe('카드: 세션 허용 버튼', () => {
   it('옵션이 없으면 버튼 없음. sessionAllow 가 없는 옛 카드는 sessionRules 유무로', () => {
     expect(render({ sessionAllow: false })).not.toContain('이 세션 동안');
     expect(render({})).not.toContain('이 세션 동안');
-    expect(render({ sessionRules: [{ toolName: 'Bash', ruleContent: 'ls' }] })).toContain('이 세션 동안 <code>ls</code> 허용');
+    expect(render({ sessionRules: [{ toolName: 'Bash', ruleContent: 'ls' }] })).toContain('>명령  ls<');
   });
   it('답한 뒤 문구: remembers 면 "Plenum이 대신 허용", 아니면 예전 문구', () => {
-    expect(resolvedText({ outcome: 'allow-session' }, true)).toBe('허용 · 이 세션 동안 같은 명령은 Plenum이 대신 허용');
-    expect(resolvedText({ outcome: 'allow-session' }, false)).toBe('허용 · 이 세션 동안 다시 묻지 않음');
+    expect(resolvedText({ outcome: 'allow-session' }, { kind: 'permission', requestId: 'r', toolName: 'Bash', input: { command: 'ls' }, sessionRules: [], remembers: true })).toBe('허용 · 이 세션 동안 같은 명령은 Plenum이 대신 허용');
+    expect(resolvedText({ outcome: 'allow-session' }, { kind: 'permission', requestId: 'r', toolName: 'Bash', input: { command: 'ls' }, sessionRules: [], remembers: false })).toBe('허용 · 이 세션 동안 다시 묻지 않음');
     expect(resolvedText({ outcome: 'allow-session' })).toBe('허용 · 이 세션 동안 다시 묻지 않음');
     const done = (extra: Partial<Perm>) => renderToStaticMarkup(createElement(PermissionCard, {
       card: { kind: 'permission', requestId: 'r-1', toolName: 'PowerShell', input: { command: PS_A }, sessionRules: [], ...extra },

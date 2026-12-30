@@ -117,3 +117,10 @@ describe('구분선', () => {
     expect(parseMarkdown('**굵게**').map((b) => b.t)).toEqual(['p']);
   });
 });
+
+it('정보 글이 붙은 울타리도 코드 칸이고, 다음 코드 칸이 밀리지 않는다', () => {
+  expect(parseMarkdown('```bash title="x"\nrm *.tmp\n```\n\n글\n\n```js {1,2}\na\n```')).toEqual([
+    { t: 'code', lang: 'bash', v: 'rm *.tmp' }, { t: 'p', c: [{ t: 'text', v: '글' }] }, { t: 'code', lang: 'js', v: 'a' },
+  ]);
+  expect(parseMarkdown('```한 줄 코드```').map((b) => b.t)).toEqual(['p']); // 정보 글에 ` 가 있으면 울타리가 아니다
+});

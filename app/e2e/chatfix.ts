@@ -106,6 +106,11 @@ export const ask = (id: string, name: string, input: unknown, rule?: string, del
   { dir: 'out', ...(delayMs ? { delayMs } : {}), msg: { type: 'control_request', request_id: `ask-${id}`, request: { subtype: 'can_use_tool', tool_name: name, tool_use_id: id, input, permission_suggestions: rule ? [{ type: 'addRules', rules: [{ toolName: name, ruleContent: rule }], behavior: 'allow', destination: 'session' }] : [] } } },
   { dir: 'in', msg: { type: 'control_response', response: { request_id: `ask-${id}` } } },
 ];
+// 승인 카드: 규칙(addRules)을 여러 개·다른 도구 이름으로 줄 때, 요청의 description 까지
+export const askRules = (id: string, name: string, input: unknown, rules: { toolName: string; ruleContent?: string }[], description?: string): Step[] => [
+  { dir: 'out', msg: { type: 'control_request', request_id: `ask-${id}`, request: { subtype: 'can_use_tool', tool_name: name, tool_use_id: id, input, ...(description ? { description } : {}), permission_suggestions: rules.length ? [{ type: 'addRules', rules, behavior: 'allow', destination: 'localSettings' }] : [] } } },
+  { dir: 'in', msg: { type: 'control_response', response: { request_id: `ask-${id}` } } },
+];
 export const next: Step = { dir: 'in', msg: { type: 'user' } };   // 다음 글을 기다린다
 export const turnEnd = (text = '끝'): Step => ({ dir: 'out', msg: RESULT(text) });
 export function stepsScript(file: string, sid: string, steps: Step[]) {
