@@ -127,7 +127,7 @@ Node 18 이상 (컴파일러), Node 20.19 이상 (앱). GitHub Actions가 ubuntu
 - 계약 테스트 decode 검사의 거부 답은 녹화 문구 전체를 이유로 넘겨 문구가 겹친다(모양만 비교해서 영향 없음, 0.4.0-dev 전부터)
 - 계약 테스트는 `providers/claude/` 만 돈다 — 다른 제공자 폴더가 생기면 (a) 에 넣기
 - `main.ts` 의 SIGINT·SIGHUP 연결(그리고 `node --import tsx` 신호 전달)을 자동 테스트로 검사하기(지금은 수동 측정만)
-- 고아 정리(`cleanupOrphans`)가 끝난 뒤에 서버가 포트를 연다. Windows 에서 PowerShell 이 계속 못 읽는 PC 면 남은 항목 하나에 최대 60초(15초 제한 × 4번)까지 시작이 늦어질 수 있다 — 포트를 먼저 열고 정리는 뒤에서 하기
+- 고아 정리(`cleanupOrphans`)가 끝난 뒤에 서버가 포트를 연다. Windows 에서 PowerShell 이 계속 못 읽는 PC 면 남은 항목 하나에 최대 90초쯤(15초 제한 × 6번, 끝났는지 기다리는 3초 별도) 시작이 늦어질 수 있다 — 포트를 먼저 열고 정리는 뒤에서 하기
 - 고아를 놓칠 수 있는 경우 둘(코드로만 의심, 재현 전): Linux 는 시작 시각을 `/proc/stat` btime 으로 계산해 시계가 2초 넘게 보정되면 다른 프로세스로 본다 / macOS `ps -o command=` 에 `-ww` 가 없어 긴 명령줄이 잘리면 채팅 claude 로 못 알아본다
 - (0.3.x) 도구 한 줄 요약이 `command` 를 Bash 에서만 읽어 PowerShell 도구 줄이 "PowerShell" 만 나온다 — `command` 가 있는 도구는 다 명령을 붙이기(노트북 2026-11-15)
 - (0.3.x) 설치본 비교가 Claude Code 관리 파일까지 센다: 캐시 폴더의 `.in_use/<pid>`(세션마다)·`.orphaned_at`(새 버전 설치 때) 때문에 파일 수가 54→56→57 로 늘고 "내용 다름" 오표시 → 비교에서 점으로 시작하는 Claude Code 관리 항목 제외(노트북 2026-11-15)
