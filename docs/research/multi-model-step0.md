@@ -853,7 +853,7 @@ export interface ProviderConfig {
   };
   install?: { npm: string; role: 'cli' | 'adapter' | 'schema'; watch: string }[];
                                               // 설치 안내 + drift 감시. watch 값이 H.4 감시 항목 id 가 된다(파일마다 고유)
-  minVersion?: string;
+  minVersion?: string;                        // oneshot.bin(CLI) 의 --version 과 비교한다(어댑터 버전 아님). jh-kit provider-run 이 읽는다
   models: { id: string; label?: string; efforts?: string[]; default?: boolean }[];
   modelArg?: string[];                        // 예 ["-m", "{model}"]. ACP 는 session/set_config_option 이 기본이라 생략
   effortArg?: string[];
@@ -908,7 +908,7 @@ export interface ProviderConfig {
     { "npm": "@openai/codex", "role": "cli", "watch": "codex-exec" },
     { "npm": "@openai/codex", "role": "schema", "watch": "codex-app-server" }
   ],
-  "minVersion": "2.6.0",
+  "minVersion": "0.160.0",
   "models": [{ "id": "<탐침의 model/list 결과>", "efforts": ["<모델이 광고하는 값>"], "default": true }],
   "auth": {
     "check": { "bin": "codex", "args": ["login", "status"], "stream": "both", "okPattern": "^Logged in using (.+)$" },

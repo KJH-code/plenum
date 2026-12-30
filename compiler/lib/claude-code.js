@@ -13,6 +13,51 @@ const GENERATED_TEXT = [
   '',
 ].join('\n');
 
+// providers.yaml 은 3단(참조)만: 어떤 프로바이더를 쓰는지(id)와 그것을 외부 실행기로 부르는 워커(used_by).
+// 실행 방법(명령·인자·인증)은 Plenum 프로바이더 설정(1·2단)에 둔다.
+const PROVIDER_KEYS = ['id', 'used_by'];
+const PROVIDER_ID_RE = /^[a-z0-9-]+$/;
+
+function validateProviders(kit) {
+  const list = kit.providerList;
+  if (list === null || list === undefined) return;
+  if (!Array.isArray(list)) throw new KitError('providers.yaml: providers는 목록');
+  const ids = new Set();
+  list.forEach((p, i) => {
+    const where = `providers.yaml providers[${i}]`;
+    if (!p || typeof p !== 'object' || Array.isArray(p)) throw new KitError(`${where}: 항목은 {id, used_by}`);
+    for (const k of Object.keys(p).sort(byCode)) {
+      if (!PROVIDER_KEYS.includes(k)) {
+        throw new KitError(`${where}: 모르는 칸 "${k}" — providers.yaml에는 id와 used_by만 둔다. 실행 방법은 Plenum 프로바이더 설정(1·2단)에 둔다`);
+      }
+    }
+    if (p.id === undefined || p.id === null || p.id === '') throw new KitError(`${where}: id가 없음`);
+    if (typeof p.id !== 'string' || !PROVIDER_ID_RE.test(p.id)) throw new KitError(`${where}: id 형식이 이상함 (소문자·숫자·-만): ${p.id}`);
+    if (ids.has(p.id)) throw new KitError(`providers.yaml: 같은 id가 두 번: ${p.id}`);
+    ids.add(p.id);
+    if (p.used_by === undefined) return;
+    if (!Array.isArray(p.used_by) || p.used_by.some((x) => typeof x !== 'string' || !x)) {
+      throw new KitError(`${where} (${p.id}): used_by는 워커 이름(문자열) 목록`);
+    }
+    const seen = new Set();
+    for (const n of p.used_by) {
+      if (seen.has(n)) throw new KitError(`${where} (${p.id}): used_by에 같은 워커가 두 번: ${n}`);
+      seen.add(n);
+      if (!kit.workers.has(n)) throw new KitError(`${where} (${p.id}): used_by에 없는 워커: ${n}`);
+    }
+  });
+}
+
+// providers.json: 검증된 providers.yaml 을 정렬해 내보낸다 (id 순, used_by 정렬, 빈 used_by 는 생략, 키 정렬)
+function providersJson(list) {
+  const providers = list.map((p) => {
+    const o = { id: p.id };
+    if (Array.isArray(p.used_by) && p.used_by.length > 0) o.used_by = p.used_by.slice().sort(byCode);
+    return o;
+  }).sort((a, b) => byCode(a.id, b.id));
+  return JSON.stringify({ providers, schema: 1 }, null, 2) + '\n';
+}
+
 function validate(kit) {
   const targets = kit.meta.targets || [];
   if (!targets.includes('claude-code')) throw new KitError('kit.yaml targets에 claude-code가 없음');
@@ -37,6 +82,8 @@ function validate(kit) {
     throw new KitError('kit.yaml stages는 비어 있지 않은 문자열 목록');
   }
   if (new Set(stages).size !== stages.length) throw new KitError('kit.yaml stages에 같은 단계가 두 번');
+
+  validateProviders(kit);
 
   for (const w of kit.workers.values()) {
     if (!w.name) throw new KitError(`${w.where}: name이 없음`);
@@ -128,6 +175,7 @@ function compile(kit) {
   }
   if (!files.has('.claude-plugin/plugin.json')) add('.claude-plugin/plugin.json', pluginJson(kit.meta), false);
   add('GENERATED.md', GENERATED_TEXT, false);
+  if (Array.isArray(kit.providerList)) add('providers.json', providersJson(kit.providerList), false);
 
   // 정렬된 Map으로 (결정적 순서)
   const sorted = new Map([...files.entries()].sort((a, b) => byCode(a[0], b[0])));
