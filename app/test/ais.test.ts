@@ -4,13 +4,13 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { ProviderInfo, ProviderLimits } from '../server/chatTypes.ts';
 import { aiName, choicesOf, firstLimit, gateOf, pickAi, seenList, statusText, type Ai, type Ais } from '../web/src/ais.ts';
-import { AiPicker, AiProblem } from '../web/src/AiPick.tsx';
+import { AiPicker, AiProblem, SessionProblem } from '../web/src/AiPick.tsx';
 import { LimitsBar, meterName } from '../web/src/Limits.tsx';
 
 const NOW = 1_800_000_000_000, SEC = NOW / 1000;
 const ai = (id: string, o: Partial<Ai> = {}, info: Partial<ProviderInfo> | null = {}): Ai => ({ id, name: aiName(id, id), models: [], effortSelect: false, info: info && ({ id, name: id, problem: null, hint: null, models: [], effortSelect: false, ...info } as ProviderInfo), ...o });
 const lim = (usedPct: number | null, status: string, resetsAt: number | null = SEC + 60): ProviderLimits => ({ receivedAt: NOW, meters: [{ id: 'codex/primary', label: '5시간', usedPct, resetsAt, status }] } as unknown as ProviderLimits);
-const ais = (list: Ai[], o: Partial<Ais> = {}): Ais => ({ list, checking: false, error: null, of: (id) => list.find((a) => a.id === id)!, recheck() {}, reload() {}, ...o });
+const ais = (list: Ai[], o: Partial<Ais> = {}): Ais => ({ list, checking: false, warnings: [], error: null, of: (id) => list.find((a) => a.id === id)!, recheck() {}, reload() {}, ...o });
 const open = { kind: 'open' as const };
 
 describe('목록과 고른 AI', () => {
@@ -73,6 +73,32 @@ describe('그리기', () => {
     expect(draw(ai('codex', {}, { problem: 'not-installed', hint: 'h' }))).toContain('https://developers.openai.com/codex/cli');
     expect(draw(ai('codex', {}, { problem: 'login', hint: 'codex login' }))).not.toContain('<a ');
     expect(draw(ai('codex', {}, null), { error: '서버 오류' })).toContain('서버 오류');
+  });
+  it('로그인·설치 안내: Codex 는 PowerShell 에서 막힐 때의 명령, 설치 뒤에는 새 창. Claude 에는 Codex 명령이 없다', () => {
+    const draw = (id: string, problem: any) => renderToStaticMarkup(createElement(AiProblem, { ai: ai(id, {}, { problem, hint: 'h' }), ais: ais([]) }));
+    expect(draw('codex', 'login')).toContain('PowerShell에서 막히면 <code>codex.cmd login</code>');
+    expect(draw('claude', 'login')).toContain('다시 확인한다');
+    expect(draw('claude', 'login')).not.toContain('codex.cmd');
+    for (const id of ['claude', 'codex']) expect(draw(id, 'not-installed')).toContain('Plenum을 켠 창을 닫고 새 PowerShell 창에서 다시 켠다');
+    expect(draw('codex', 'old-version')).not.toContain('PowerShell');
+  });
+  it('설정 경고: AI 마다의 것과 목록의 것을 카드 아래에. 없으면 칸도 없다', () => {
+    const draw = (list: Ai[], warnings: string[]) => renderToStaticMarkup(createElement(AiPicker, { ais: ais(list, { warnings }), picked: 'codex', limits: null, aiLimits: {}, onPick() {} }));
+    const html = draw([ai('claude'), ai('codex', {}, { warnings: ['auth.allowMethods: 아직 쓰지 않는 칸'] })], ['x.json 을 읽지 못했다']);
+    expect(html.slice(html.lastIndexOf('ai-card-st'))).toMatch(/codex 설정: auth.allowMethods: 아직 쓰지 않는 칸<\/li><li>x.json 을 읽지 못했다/);
+    expect(draw([ai('claude', {}, null), ai('codex', {}, { warnings: [] })], [])).not.toContain('ai-warnings');
+  });
+  it('지난 세션의 AI 를 모를 때: 못 받은 AI 가 하나면 그 AI 의 안내, 아니면 이유와 다시 확인. 없는 세션은 여기서 말하지 않는다', () => {
+    const list = [ai('claude'), ai('codex', {}, { problem: 'login', hint: '터미널에서 codex login' })];
+    const draw = (lost: any, looking = false) => renderToStaticMarkup(createElement(SessionProblem, { lost, ais: ais(list), looking, onRetry() {} }));
+    const one = draw({ kind: 'unsure', why: [{ ai: 'codex', message: '목록을 못 받았다' }] });
+    for (const x of ['로그인 필요', '터미널에서 codex login', '>다시 확인<']) expect(one).toContain(x);
+    for (const ids of [['claude'], ['claude', 'codex'], [null]]) {
+      const html = draw({ kind: 'unsure', why: ids.map((ai) => ({ ai, message: '목록을 못 받았다' })) });
+      for (const x of ['어느 AI의 세션인지 확인하지 못했다', '목록을 못 받았다', '>다시 확인<']) expect(html).toContain(x);
+    }
+    expect(draw({ kind: 'unsure', why: [{ ai: 'codex', message: 'x' }] }, true)).toMatch(/disabled=""[^>]*>확인하는 중…/);
+    expect(draw({ kind: 'none' })).toBe('');
   });
   it('한도 줄: 이름을 두 번 붙이지 않고, 모르는 양은 모름', () => {
     expect([meterName('Codex', '5시간'), meterName('Codex', 'codex 주간')]).toEqual(['Codex 5시간', 'codex 주간']);

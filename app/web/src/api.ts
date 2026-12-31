@@ -138,6 +138,7 @@ export const api = {
   startChat: (id: string, body: { text: string; provider?: string; model?: string; effort?: string; resume?: string }) => call<{ chat: ChatInfo; warnings: string[]; forwarded?: boolean }>('POST', `${P(id)}/chats`, body),
   send: (chatId: string, text: string) => call<{ ok: true; chat: ChatInfo; warnings: string[] }>('POST', `${C(chatId)}/send`, { text }),
   respond: (chatId: string, reply: CardReply) => call<ChatInfo>('POST', `${C(chatId)}/respond`, reply),
+  unsent: (chatId: string) => call<{ texts: string[] }>('POST', `${C(chatId)}/unsent`),   // 못 보낸 글. 한 번만 준다
   interrupt: (chatId: string) => call<ChatInfo>('POST', `${C(chatId)}/interrupt`),
   terminal: (id: string, sid: string) => call<TerminalResult>('POST', `${P(id)}/sessions/${encodeURIComponent(sid)}/terminal`),
   forgetTerminal: (id: string, sid: string) => call<{ ok: true; forgotten: boolean }>('POST', `${P(id)}/sessions/${encodeURIComponent(sid)}/forget-terminal`),

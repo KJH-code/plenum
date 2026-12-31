@@ -98,6 +98,8 @@
 .ai-problem > div { flex: 1 1 260px; }
 .ai-problem .btn { flex: none; }
 .ai-more { color: var(--fg-muted); }
+/* 설정 파일 경고: 쓰는 데 지장이 없어 작고 흐리게 */
+.ai-warns { flex: 1 1 100%; min-width: 0; margin: 0; padding: 0; list-style: none; font-size: var(--fs-xs); color: var(--fg-faint); overflow-wrap: anywhere; }
 @media (max-width: 560px) { .ai-card { padding: 12px 16px; } }
 .blank { margin: auto; padding: 24px; display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center; }
 .blank h1 { margin: 0; font-size: var(--fs-xl); line-height: 1.3; }

@@ -4,6 +4,7 @@ import { api, ServerDownError, type ActiveSession, type Limits, type Project, ty
 import { useAis, type AiLimits, type Ais } from './ais';
 import { drafts } from './drafts';
 import { newerLimits } from './Limits';
+import { takeUnsent } from './unsent';
 
 export const ACTIVITY_MS = 2000;
 export const SESSIONS_MS = 10000;
@@ -106,6 +107,7 @@ export function useLive(): Live {
         void limitsNow();   // 한도는 채팅 밖에서도 바뀐다(서버가 세션 목록과 함께 새로 받는다)
         alive(); setUnsure(false); note('sessions', null);
         rememberSids(g);
+        for (const p of g) for (const u of p.unsent ?? []) void takeUnsent(u).catch(() => { /* 다음 목록에서 다시 */ });
         if (projectIds.current !== null && projectIds.current !== g.map((p) => p.projectId).join()) void projectsNow(); // 다른 창에서 프로젝트를 더하거나 뺐다
         const s = JSON.stringify(g);
         if (s !== last.current.groups) { last.current.groups = s; setGroups(g); }

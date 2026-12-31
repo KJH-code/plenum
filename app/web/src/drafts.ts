@@ -34,6 +34,8 @@ export function createDrafts() {
     set(key: string, text: string) { put(at(key), text); tell(); },
     // 보낸 글만 지운다. 그 화면이 이미 사라졌어도 된다
     sent(key: string, text: string) { const k = at(key); put(k, afterSent(texts.get(k) ?? '', text)); tell(); },
+    // 되돌아온 글: 이미 쓴 글이 있으면 그 앞에
+    prepend(key: string, text: string) { const k = at(key), cur = texts.get(k) ?? ''; put(k, cur.trim() ? `${text}\n${cur}` : text); tell(); },
     move(from: string, to: string) { carry(at(from), at(to)); tell(); },
     link(chatId: string, sid: string) {
       const c = chatDraft(chatId), was = at(c), to = sessionDraft(sid);
@@ -47,9 +49,16 @@ export function createDrafts() {
     begin(key: string) { sending.add(at(key)); tell(); },
     end(key: string) { sending.delete(at(key)); tell(); },
     isSending: (key: string): boolean => sending.has(at(key)),
+    // 그 글을 보내는 중이면 끝날 때까지 기다린다
+    quiet: (key: string): Promise<void> => new Promise((ok) => {
+      const look = () => { if (sending.has(at(key))) return; listeners.delete(look); ok(); };
+      listeners.add(look);
+      look();
+    }),
     subscribe(l: () => void) { listeners.add(l); return () => { listeners.delete(l); }; },
   };
 }
+export type Drafts = ReturnType<typeof createDrafts>;
 export const drafts = createDrafts();
 
 export function useDraft(key: string): { text: string; sending: boolean } {

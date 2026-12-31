@@ -129,6 +129,7 @@ try {
   await page.keyboard.press('Tab');
   assert.equal(await page.evaluate(() => document.activeElement?.id), 'composer');
   const cwd = fs.realpathSync(projDir), sub = path.join(cwd, 'src');
+  fs.writeFileSync(path.join(cwd, '메모.txt'), '하나\n둘\n');
   env.FAKE_ACP_STEPS = JSON.stringify([
     { say: '메모를 먼저 본다.' },
     { cmd: 'npm test' },
@@ -154,9 +155,9 @@ try {
   await shot('codex-card');
   await noHScroll('명령 카드');
   await open.getByRole('button', { name: '이 세션 동안 같은 명령 허용' }).click();
-  await open.filter({ hasText: '파일 2개를 고칠까?' }).waitFor(T);
+  await open.filter({ hasText: '파일 2개를 바꿀까?' }).waitFor(T);
   const c2 = await open.innerText();
-  for (const x of ['메모.txt', '새.txt', '- 둘', '+ 두울', '+ 두 번째 파일의 내용', '이 세션 동안 허용의 뜻']) assert.ok(c2.includes(x), `고치기 카드에 "${x}"가 없다:\n${c2}`);
+  for (const x of [`고침  ${path.join(cwd, '메모.txt')}`, `새로 만듦  ${path.join(sub, '새.txt')}`, '- 둘', '+ 두울', '+ 두 번째 파일의 내용', '이 세션 동안 허용의 뜻']) assert.ok(c2.includes(x), `고치기 카드에 "${x}"가 없다:\n${c2}`);
   assert.ok(!c2.includes('otherChanges'), '두 번째 파일이 JSON 으로 보인다');
   await shot('codex-edit');
   await noHScroll('고치기 카드');
@@ -175,6 +176,44 @@ try {
   assert.equal(await cards.nth(0).getByTestId('card-result').innerText(), '허용 · 이 세션 동안 같은 명령은 Plenum이 대신 허용');
   pass('승인 카드: 명령(작업 폴더)·파일 2개(변경 모두)·인자 목록(접힘), 세션 허용 뒤 같은 명령은 안 묻는다. 도구 한 줄');
 
+  // ── (3-2) 지움·덮어씀·옮김: 카드가 하는 일을 말하고, 허용한 것만 디스크에 남는다 ──
+  assert.equal(await page.getByTestId('permission-badge').innerText(), '고치기 전에 물어봄');
+  const at = (...p: string[]) => path.join(cwd, ...p), text = (p: string) => (fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : null);
+  fs.mkdirSync(at('옛'), { recursive: true });
+  for (const [f, t] of [['지울 것.txt', '하나\n둘\n'], ['빈 것.txt', ''], ['있던 것.txt', '원래 글\n'], ['이름.txt', '그대로\n'], ['옛/a.txt', '옮긴다\n'], ['막힌 곳.txt', '없어질 글\n']]) fs.writeFileSync(at(f), t);
+  const edit = (e: Record<string, string>) => ({ edit: [e], apply: true });
+  const wants: [string, Record<string, string>, string[], () => [unknown, unknown]][] = [
+    ['지움', { path: at('지울 것.txt'), kind: 'delete', old: '하나\n둘\n' }, ['지울 것.txt를 지울까?', `지움  ${at('지울 것.txt')}`, '- 하나', '- 둘'], () => [text(at('지울 것.txt')), null]],
+    ['빈 파일 지움', { path: at('빈 것.txt'), kind: 'delete' }, ['빈 것.txt를 지울까?', '빈 파일이다'], () => [text(at('빈 것.txt')), null]],
+    ['덮어씀', { path: at('있던 것.txt'), kind: 'add', new: '새 글\n' }, ['있던 것.txt를 덮어쓸까?', `덮어씀  ${at('있던 것.txt')}`, '있던 것.txt에 지금 있는 내용이 없어진다', '+ 새 글'], () => [text(at('있던 것.txt')), '새 글\n']],
+    ['이름 바꿈', { path: at('새 이름.txt'), from: at('이름.txt') }, ['이름.txt를 새 이름.txt로 옮길까?', `옮김  ${at('이름.txt')} → ${at('새 이름.txt')}`, '내용은 그대로다'], () => [[text(at('이름.txt')), text(at('새 이름.txt'))].join(), ',그대로\n']],
+    ['있는 파일 위로 옮김', { path: at('막힌 곳.txt'), from: at('옛', 'a.txt') }, ['로 옮길까?', '막힌 곳.txt에 지금 있는 내용이 없어진다', '내용은 그대로다'], () => [[text(at('옛', 'a.txt')), text(at('막힌 곳.txt'))].join(), ',옮긴다\n']],
+  ];
+  for (const [what, e, shown, disk] of wants) {
+    await say(steps(what, [edit(e), { say: `${what} 끝` }]));
+    await open.waitFor(T);
+    const c = await open.innerText();
+    for (const x of shown) assert.ok(c.includes(x), `${what} 카드에 "${x}"가 없다:\n${c}`);
+    assert.ok(!/고칠까|그 밖의 입력|비어 있다/.test(c), `${what}:\n${c}`);
+    assert.ok((await page.getByTestId('card-live').textContent())!.includes(shown[0]), `${what}: 확인 필요 줄이 다른 말을 한다`);
+    assert.notDeepEqual(...disk(), `${what}: 허용하기 전에 디스크가 바뀌었다`);
+    await shot(`codex-${what}`);
+    await noHScroll(what);
+    await open.getByRole('button', { name: '허용', exact: true }).click();
+    await answer(`${what} 끝`);
+    await idle();
+    assert.deepEqual(...disk(), `${what}: 허용한 뒤 디스크`);
+  }
+  fs.writeFileSync(at('남길 것.txt'), '남는다\n');
+  await say(steps('지움 거부', [edit({ path: at('남길 것.txt'), kind: 'delete', old: '남는다\n' })]));
+  await open.waitFor(T);
+  await open.getByRole('button', { name: '거부…' }).click();
+  await page.keyboard.press('Enter');
+  await idle();
+  assert.equal(text(at('남길 것.txt')), '남는다\n', '거부했는데 지웠다');
+  assert.match(await cards.last().locator('.c-done-what').innerText(), /^지움 남길 것\.txt$/);
+  pass('지움·빈 파일 지움·덮어씀·이름 바꿈·있는 파일 위로 옮김: 카드가 하는 일을 말하고, 허용 뒤에만 디스크가 바뀐다. 거부하면 그대로');
+
   await say(steps('지워 줘', [{ cmd: 'rm 메모.txt' }]));
   await open.waitFor(T);
   await open.getByRole('button', { name: '거부…' }).click();
@@ -182,9 +221,29 @@ try {
   await page.keyboard.press('Enter');
   await idle();
   assert.equal(await cards.last().getByTestId('card-result').innerText(), '거부함 · "메모는 남겨 둬"를 다음 글과 함께 Codex에게 전달');
-  await say(steps('질문해', [{ ask: { mode: 'form', message: '무엇을 할까', requestedSchema: { type: 'object', properties: { pick: { type: 'string', enum: ['가', '나'] } } } } }, { request: 'x/unknown' }]));
+  await say(steps('질문해', [{ ask: { mode: 'form', message: '무엇을 할까', requestedSchema: { type: 'object', properties: { pick: { type: 'string', enum: ['가', '나'] } } } } }]));
   await page.getByRole('button', { name: '답하지 않기' }).click(T);
   await answer('답: {"action":"decline"}');
+  await idle();
+  await say(steps('예아니오', [{ ask: { mode: 'form', message: '몇 가지', requestedSchema: { type: 'object', properties: { 돌릴까: { type: 'boolean' }, 몇번: { type: 'integer' } }, required: ['돌릴까', '몇번'] } } }]));
+  const form = page.locator('[data-testid=question-card][data-open]');
+  await form.waitFor(T);
+  assert.equal(await form.locator('input').count(), 1, '예·아니오 질문에 직접 쓰는 칸이 있다');
+  await form.getByRole('button', { name: '예', exact: true }).click();
+  await form.locator('input').fill('3개');
+  await form.getByRole('button', { name: '보내기' }).click();
+  await form.locator('.c-line.error').filter({ hasText: '정수' }).waitFor(T);
+  assert.equal(await form.locator('input').inputValue(), '3개');
+  await shot('codex-form');
+  await noHScroll('질문 오류');
+  await form.locator('input').fill('3');
+  await form.getByRole('button', { name: '보내기' }).click();
+  await answer('답: {"action":"accept","content":{"돌릴까":true,"몇번":3}}');
+  await idle();
+  await say(steps('안 골라도', [{ ask: { mode: 'form', message: '골라', requestedSchema: { type: 'object', properties: { 색: { type: 'string', enum: ['빨강', '파랑'] } } } } }, { request: 'x/unknown' }]));
+  await form.getByText('안 골라도 된다').waitFor(T);
+  await form.getByRole('button', { name: '안 고르고 보내기' }).click();
+  await answer('답: {"action":"accept","content":{}}');
   const unk = page.getByTestId('unknown-card');
   await unk.waitFor(T);
   assert.match(await unk.innerText(), /Codex에서 .*Plenum이 거절했다/);
@@ -234,6 +293,47 @@ try {
   assert.equal(await rows.first().locator('.ai-mark').getAttribute('data-ai'), 'codex');
   await noHScroll('지난 Codex 세션');
   pass('이어하기: 목록이 늦어도 Codex 로 이어진다, 앞 기록과 새 글이 한 번씩, 목록에 Codex 표시');
+
+  // ── (4-2) 로그인이 풀린 뒤 그 세션을 열면: 어느 AI 의 것인지 몰라 보내지 않는다. 로그인하면 풀린다 ──
+  env.FAKE_ACP_LOGIN = 'needed';
+  await page.waitForTimeout(HELPER_IDLE * 5);
+  await freshCheck();
+  const claudes = claude.argsCalls().length;
+  await page.goto('about:blank');
+  await page.goto(`${base}/#/project/${encodeURIComponent(proj.id)}/session/${chat.sessionId}`);
+  await problem.filter({ hasText: 'codex login' }).waitFor(T);
+  await ta.fill('다른 AI 로 가면 안 되는 글');
+  assert.equal(await sendBtn.isDisabled(), true, '모르는 세션인데 보내기가 켜져 있다');
+  await ta.press('Enter');
+  await page.waitForTimeout(200);
+  assert.deepEqual([await ta.inputValue(), claude.argsCalls().length], ['다른 AI 로 가면 안 되는 글', claudes], '모르는 세션의 글이 나갔다');
+  await shot('session-login');
+  await noHScroll('모르는 세션');
+  delete env.FAKE_ACP_LOGIN;
+  await problem.getByRole('button', { name: '다시 확인' }).click();
+  await page.getByTestId('past-transcript').getByText('메모를 먼저 본다.', { exact: true }).waitFor(T);
+  await problem.waitFor({ state: 'detached', ...T });
+  await sendBtn.click();
+  await answer('끝났다');
+  await idle();
+  assert.equal(claude.argsCalls().length, claudes, 'Codex 세션인데 claude 가 떴다');
+  assert.deepEqual([(await chats()).at(-1).provider, (await chats()).at(-1).sessionId], ['codex', chat.sessionId]);
+  await page.goto('about:blank');
+  await page.goto(`${base}/#/project/${encodeURIComponent(proj.id)}/session/aaaaaaaa-9999-4222-8333-444444444444`);
+  await page.getByTestId('no-session').waitFor(T);
+  await ta.fill('갈 곳 없는 글');
+  assert.equal(await sendBtn.isDisabled(), true);
+  // Codex 를 안 깔았으면 설치하라고 하지 않고 없는 세션이라고 한다
+  setPath(NO_CODEX);
+  await page.waitForTimeout(HELPER_IDLE * 5);
+  await freshCheck();
+  await page.goto('about:blank');
+  await page.goto(`${base}/#/project/${encodeURIComponent(proj.id)}/session/aaaaaaaa-9999-4222-8333-444444444444`);
+  await page.getByTestId('no-session').waitFor(T);
+  assert.deepEqual([await problem.count(), await page.getByTestId('session-problem').count()], [0, 0]);
+  setPath(WITH_CODEX);
+  await freshCheck();
+  pass('로그인이 풀린 Codex 세션: 보내기가 꺼지고 로그인 안내 → 로그인하면 풀려 Codex 로 간다. 정말 없는 세션은 없다고 한다');
 
   // ── (5) 모델·노력도는 AI 마다 따로 ──
   await fresh();
@@ -295,6 +395,19 @@ try {
   delete env.FAKE_ACP_LOGIN;
   await recheck();
   assert.deepEqual([await problem.count(), await sendBtn.isEnabled(), await ta.inputValue()], [0, true, '못 보내는 글']);
+  // Claude 도 로그인이 안 됐으면 알린다
+  env.FAKE_CLAUDE_AUTH = 'needed';
+  await freshCheck();
+  assert.equal(await aiCard('claude').locator('.ai-card-st').innerText(), '로그인 필요');
+  await radio('Claude').check();
+  assert.match(await problem.innerText(), /claude auth login/);
+  assert.equal(await sendBtn.isDisabled(), true);
+  await shot('claude-login');
+  await noHScroll('Claude 로그인');
+  delete env.FAKE_CLAUDE_AUTH;
+  await recheck();
+  assert.equal(await problem.count(), 0);
+  await radio('Codex').check();
   // 창으로 돌아오면 저절로
   env.FAKE_ACP_LOGIN = 'needed';
   await freshCheck();
@@ -311,6 +424,8 @@ try {
   await page.locator('.c-line.error').filter({ hasText: 'Codex 로그인이 필요하다' }).waitFor(T);
   await problem.waitFor(T);
   assert.equal(await ta.inputValue(), '잃으면 안 되는 글');
+  assert.equal(await page.getByTestId('unsent').count(), 1, '대화에 못 보냈다는 표시가 없다');
+  await shot('unsent');
   await goNew();
   assert.equal(await ta.inputValue(), '잃으면 안 되는 글', '새 세션으로 가니 글이 없어졌다');
   delete env.FAKE_ACP_LOGIN;
@@ -327,9 +442,57 @@ try {
   assert.equal((await chats()).at(-1).provider, 'codex');
   pass('시작 실패(로그인 풀림·프로세스 죽음): 쓴 글이 입력창에 돌아오고, 새 세션으로 가도 남고, 그 자리에서 다시 보낼 수 있다');
 
+  // ── (7-2) 승인 방식을 못 정함 · 다른 화면에 있을 때 실패 · 도는 중에 보낸 글 ──
+  env.FAKE_ACP_REJECT_MODE = '1';
+  await goNew();
+  await say('묻지 않고 고치면 안 되는 글');
+  await page.locator('.c-line.error').filter({ hasText: '승인 방식(read-only)을 정하지 못하게 했다' }).waitFor(T);
+  await page.getByTestId('unsent').waitFor(T);
+  assert.equal(await ta.inputValue(), '묻지 않고 고치면 안 되는 글');
+  assert.ok(!acp.stdin().some((m) => m.method === 'session/prompt' && JSON.stringify(m).includes('묻지 않고 고치면')), '승인 방식을 못 정했는데 글이 갔다');
+  await noHScroll('승인 방식 실패');
+  delete env.FAKE_ACP_REJECT_MODE;
+  await goNew();
+  // 이 글을 받은 어댑터: 보낸 뒤에 뜬 것 중 살아 있는 것을 끝낸다
+  const kill = (from: number) => { for (const { pid } of acp.argsCalls().slice(from)) if (isAlive(pid)) process.kill(pid); };
+  env.FAKE_ACP_STUCK = 'session/new';
+  let from = acp.argsCalls().length;
+  await ta.fill('떠난 뒤 실패한 글');
+  await sendBtn.click();
+  await page.waitForURL(/\/chat\//, T);
+  await goNew();
+  await ta.fill('그사이 쓴 글');
+  while (!acp.argsCalls().slice(from).some((c) => isAlive(c.pid))) await page.waitForTimeout(50);
+  delete env.FAKE_ACP_STUCK;
+  kill(from);
+  await page.waitForFunction(() => (document.getElementById('composer') as HTMLTextAreaElement).value !== '그사이 쓴 글', null, T);
+  assert.equal(await ta.inputValue(), '떠난 뒤 실패한 글\n그사이 쓴 글');
+  await page.waitForTimeout(500);
+  assert.equal(await ta.inputValue(), '떠난 뒤 실패한 글\n그사이 쓴 글', '글이 두 번 들어갔다');
+  await ta.fill('');
+  from = acp.argsCalls().length;
+  await say('먼저 한 턴');               // 가짜는 턴이 끝나야 세션을 남긴다
+  await answer('끝났다');
+  await idle();
+  await say(steps('오래 도는 일', [{ say: '시작했다' }, { hang: true }]));
+  await answer('시작했다');
+  await say('밀린 글');
+  await page.locator('.bubble', { hasText: '밀린 글' }).waitFor(T);
+  assert.equal(await ta.inputValue(), '');
+  kill(from);
+  await page.getByTestId('unsent').waitFor(T);
+  assert.equal(await ta.inputValue(), '밀린 글');
+  assert.deepEqual(await page.locator('.c-user[data-unsent] .bubble').allInnerTexts(), ['밀린 글'], '이미 간 글까지 못 보냈다고 한다');
+  await shot('unsent-queued');
+  await sendBtn.click();                 // 같은 세션으로 이어진다
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid=assistant-text]').length === 3, null, T);
+  await idle();
+  assert.equal(await ta.inputValue(), '');
+  pass('승인 방식을 못 정하면 시작하지 않는다. 떠난 뒤 실패한 글은 새 세션에, 도는 중에 밀린 글은 그 세션에 한 번씩 돌아온다');
+
   // ── (8) 한도는 AI 마다 ──
-  const at = new Date(Date.now() + 3600e3).toISOString();
-  env.FAKE_ACP_QUOTA = JSON.stringify([{ poolId: 'codex', meters: [{ meterId: 'primary', window: 'PT5H', usedPercent: 100, status: 'exceeded', resetsAt: at }, { meterId: 'secondary', window: 'P7D', usedPercent: 61, status: 'ok' }] }]);
+  const resetAt = new Date(Date.now() + 3600e3).toISOString();
+  env.FAKE_ACP_QUOTA = JSON.stringify([{ poolId: 'codex', meters: [{ meterId: 'primary', window: 'PT5H', usedPercent: 100, status: 'exceeded', resetsAt: resetAt }, { meterId: 'secondary', window: 'P7D', usedPercent: 61, status: 'ok' }] }]);
   await page.waitForTimeout(HELPER_IDLE * 5);
   await goNew();
   await say('한도까지');
