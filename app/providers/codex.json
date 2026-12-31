@@ -19,6 +19,8 @@
   ],
   "minVersion": "0.166.0",
   "permissionMode": "read-only",
+  "workerModes": { "read": "read-only", "write": "workspace-write" },
+  "sandboxEnv": "CODEX_CONFIG",
   "models": [],
   "auth": {
     "check": { "bin": "codex", "args": ["login", "status"], "stream": "both", "okPattern": "^Logged in using (.+)$" },

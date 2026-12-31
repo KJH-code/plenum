@@ -19,6 +19,7 @@ export interface OptionRow {
 export interface OptionTable { adapter?: string; version?: string; options: OptionRow[]; words?: Record<string, string> }
 
 export interface AcpModel { id: string; label: string; efforts: string[]; isDefault: boolean }
+export interface AcpMcpServer { type: 'http'; name: string; url: string; headers: { name: string; value: string }[] }
 export interface AcpDriverOptions {
   provider: string;
   cwd: string;
@@ -26,6 +27,7 @@ export interface AcpDriverOptions {
   model?: string | null;
   effort?: string | null;
   permissionMode?: string | null;             // 세션을 연 직후 정할 승인 방식(session/set_mode). 거절되면 시작하지 않는다. 없으면 어댑터 기본
+  mcpServers?: AcpMcpServer[];                // 세션에 붙일 도구 서버. 어댑터가 http 를 모르면 안 붙이고 알린다
   options?: OptionTable | null;
   appVersion: string;
   startTimeoutMs?: number;                    // 시간은 매니저가 잰다(waiting() 으로 문구를 만든다). 드라이버는 쓰지 않는다
@@ -417,13 +419,16 @@ export function createAcpDriver(o: AcpDriverOptions): AcpDriver {
     if (res.protocolVersion !== 1) return fail('error', `${o.provider} 어댑터의 ACP 버전(${String(res.protocolVersion ?? '모름')})을 모른다. Plenum 은 1 만 안다`, 'error/protocol-version');
     version = isObj(res.agentInfo) ? str(res.agentInfo.version) : null;
     const caps = isObj(res.agentCapabilities) ? res.agentCapabilities : {};
-    if (!o.resume) { step('session/new', { cwd: o.cwd, mcpServers: [] }, onSession); return []; }
+    const http = isObj(caps.mcpCapabilities) && caps.mcpCapabilities.http === true;
+    const mcpServers = http ? o.mcpServers ?? [] : [];
+    const evs = !http && o.mcpServers?.length ? [unknown(raw, 'field', 'initialize/mcpCapabilities', { notice: `이 ${o.provider} 어댑터에는 도구를 붙일 수 없어 다른 AI 에게 일을 맡기지 못한다` })] : [];
+    if (!o.resume) { step('session/new', { cwd: o.cwd, mcpServers }, onSession); return evs; }
     const resume = isObj(caps.sessionCapabilities) && isObj(caps.sessionCapabilities.resume);
     if (caps.loadSession !== true && !resume) return fail('error', `이 ${o.provider} 어댑터는 이어하기를 못 한다`, 'error/no-resume');
     sessionId = o.resume;                      // 재생은 답보다 먼저 온다
     replaying = caps.loadSession === true;
-    step(replaying ? 'session/load' : 'session/resume', { sessionId: o.resume, cwd: o.cwd, mcpServers: [] }, onSession);
-    return [];
+    step(replaying ? 'session/load' : 'session/resume', { sessionId: o.resume, cwd: o.cwd, mcpServers }, onSession);
+    return evs;
   }
 
   function onSession(raw: Raw, r: { result?: unknown; error?: Obj }): ProviderEvent[] {

@@ -117,6 +117,7 @@ export function createHandler(opts: ServerOptions = {}) {
   activityRef = activity;
   // 작동 중 칸은 채팅을 프로젝트 경로로 묶는다 — 채팅 init 때 그 채팅의 프로젝트 경로를 알려 준다
   chats.onEvent((chat, ev) => {
+    if (chat.worker) return; // 맡긴 일의 채팅은 어느 목록에도 안 나온다
     if (ev.type === 'result' && chat.provider !== undefined && chat.provider !== 'claude') helpers.stale(chat.provider); // 새 세션이 생겼거나 시각이 바뀌었다
     if (ev.type !== 'init') return;
     try { activity.registerChatProject(chat.chatId, findProject(loadConfig(cfgDir), chat.projectId).path); } catch { /* 지워진 프로젝트 */ }
