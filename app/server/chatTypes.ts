@@ -109,8 +109,62 @@ export type ChatEvent = { seq: number; at: number } & (
   | { type: 'result'; subtype: string; isError: boolean; text: string | null; denials: number }
   | { type: 'notice'; level: 'info' | 'warn' | 'error'; code: 'version-old' | 'concurrent' | 'unknown-request' | 'exit' | 'limit-rejected' | 'other'; message: string }
   | { type: 'unsent'; count: number }                                           // AI 에게 못 보낸 글이 있다 → POST /api/chats/:chatId/unsent 로 가져간다
+  | { type: 'run'; run: RunInfo }                                               // 이 채팅이 다른 AI 에게 맡긴 일. 바뀔 때마다 같은 run.id 로 통째로 다시 보낸다
   | { type: 'exit'; code: number | null; signal: string | null }
 );
+
+// ── 맡길 AI · 맡긴 일 (채팅 중인 AI 가 다른 AI 에게 일을 나눠 준다) ──────
+// kit 의 워커(WorkerRun, 설정 › kit 워커)와 다른 것이다. 화면에서는 등록한 것을 "맡길 AI", 돌아가는 것을 "맡긴 일"이라고 부른다.
+export type WorkerPermission = 'read' | 'copy' | 'here';   // 읽기만 · 따로 복사본에서 쓰기 · 이 폴더에 바로 쓰기
+// <설정 폴더>/workers.json = { version: 1, workers: HiredWorker[] }
+export interface HiredWorker {
+  id: string;                 // 바뀌지 않는 8자
+  name: string;               // 지휘하는 AI 가 부르는 이름. 겹칠 수 없다(대소문자·한글 조합 차이는 같은 이름)
+  provider: string;           // ProviderInfo.id
+  model: string | null;       // null = 기본 모델
+  effort: string | null;
+  job: string;                // 하는 일
+  permission: WorkerPermission;
+  enabled: boolean;
+}
+export type RunState = 'starting' | 'running' | 'waiting' | 'done' | 'failed' | 'stopped'; // waiting = 사용자의 답을 기다린다(card 나 ask 가 있다)
+export type RunReason = 'start' | 'login' | 'limit' | 'denied' | 'timeout' | 'ai-error' | 'exited' | 'user-stopped' | 'leader-stopped' | 'leader-closed' | 'server-closed';
+export interface RunFile { path: string; op: 'add' | 'update' | 'delete' | 'move'; from?: string }  // 프로젝트 폴더 기준 상대 경로, 구분자는 /
+// pending 아직 안 합침 · merged 합침 · undone 합쳤다가 되돌림
+export type MergeState = 'pending' | 'merged' | 'undone';
+export interface RunChanges {
+  files: RunFile[];
+  merge: MergeState | null;   // null = 'here' 로 돌아서 이미 이 폴더에 있다(합칠 것이 없다)
+  conflicts: string[];        // 마지막으로 합치려다 안 맞은 파일. 없으면 []
+  undoable: boolean;          // 되돌리기를 보일지
+  leftover: number;           // 복사본에만 남은, git 이 무시하는 파일 수
+}
+// Plenum 이 묻는 카드. 워커가 묻는 카드(card)와 따로다
+//   merge: 바뀐 것을 이 폴더에 합칠까 · here: git 이 없어 복사본을 못 만든다. 이 폴더에 바로 쓰게 할까
+export interface RunAsk { requestId: string; kind: 'merge' | 'here'; changes: Change[]; more: number } // more = 카드에 다 못 실은 파일 수
+export interface RunInfo {
+  id: string;                 // "r-1a2b3c4d"
+  worker: string; provider: string; model: string | null;
+  permission: WorkerPermission;   // 실제로 돈 권한(ask 'here' 를 허용했으면 'here')
+  title: string; task: string;
+  state: RunState; reason: RunReason | null;
+  startedAt: number; endedAt: number | null;   // ms
+  activity: string | null;    // 지금 하는 일 한 줄
+  message: string | null;     // 워커의 마지막 말(전체)
+  chatId: string | null;      // card 에 답할 채팅(POST /api/chats/:chatId/respond). 끝났으면 null
+  card: Card | null;
+  ask: RunAsk | null;         // 답은 POST /api/runs/:id/reply. 끝난 뒤에도 있을 수 있다(합치기)
+  changes: RunChanges | null; // 아직 모르거나 바뀐 것이 없으면 null
+  notes: string[];
+}
+// 라우트
+//   GET·POST /api/workers, PUT·DELETE /api/workers/:id          → { workers: HiredWorker[] }
+//   POST /api/workers/test {provider, model, effort}             → { ok, message, seconds }
+//   GET  /api/projects/:id/runs?session=<sessionId>              → { runs: RunInfo[] }   지난 대화를 열 때
+//   POST /api/runs/:id/stop · /merge(합치기 카드를 띄운다) · /undo → { run: RunInfo }
+//   POST /api/runs/:id/reply {requestId, action: 'allow'|'deny'}  → { run: RunInfo }
+//   POST /api/runs/:id/discard {force?: boolean}                  → { ok: true }          안 합친 것은 force 가 없으면 409 reason 'unmerged'
+//   GET  /api/runs/:id/changes                                    → { changes: Change[], more: number }
 
 // ── 워커(작동 중) ─────────────────────────────────────
 // 채팅: id = Agent tool_use id(system/task_started 의 tool_use_id), 터미널: id = 훅의 agent_id
@@ -194,6 +248,7 @@ export interface ChatInfo {
   startedAt: number;         // ms
   lastAt: number;            // 마지막 이벤트 시각 ms
   turnAt: number;            // 마지막으로 글을 보낸 시각 ms (시작할 때의 글, 이어하기로 전달된 글 포함)
+  runs?: { active: number; asking: number }; // 맡긴 일: 도는 것 · 사용자의 답을 기다리는 것. 맡긴 적이 없으면 없음
 }
 
 // GET /api/sessions → { projects: ProjectSessions[], loading?: string[] } (설정의 프로젝트 순서)
