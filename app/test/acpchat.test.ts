@@ -556,6 +556,19 @@ describe('지난 세션 API', () => {
     expect(s.acp.argsCalls().filter((c) => c.args[0].startsWith('--plenum-chat=read-')).length).toBeLessThanOrEqual(2);
   });
 
+  it('도우미는 띄울 때의 환경 변수를 쓴다: 옛 값으로 채팅이 알린 한도를 덮지 않는다', async () => {
+    const s = setup(), got: (number | null)[] = [];
+    const h = createHelpers({ cfgDir: s.cfgDir, env: s.env, idleMs: 20, onQuota: (_, w) => got.push(w[0].usedPct) });
+    cleanups.push(() => h.shutdown());
+    h.refresh();
+    await until(() => got.length === 1, '첫 한도');
+    await until(() => s.acp.argsCalls().every((c) => !isAlive(c.pid)), '도우미가 스스로 꺼짐');
+    s.env.FAKE_ACP_QUOTA = JSON.stringify([{ poolId: 'codex', meters: [{ meterId: 'primary', window: 'PT5H', usedPercent: 100, status: 'ok' }] }]);
+    h.stale('codex');
+    h.refresh();
+    await until(() => got.length === 2, '둘째 한도');
+    expect(got).toEqual([12, 100]);
+  });
   it('기록을 읽은 프로세스가 세션을 놓은 뒤에 이어한다', async () => {
     const s = setup({ FAKE_ACP_LINGER: '700' });
     const srv = await server(s);
