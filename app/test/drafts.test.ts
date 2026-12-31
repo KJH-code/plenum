@@ -64,3 +64,18 @@ it('보내는 중에 세션 ID 를 알게 돼도 보내는 중 표시가 따라�
   d.set(NEW_DRAFT, 'x');
   expect(said).toHaveBeenCalledTimes(3);
 });
+it('되돌아온 글은 이미 쓴 글 앞에. 보내는 중이면 quiet 가 기다린다', async () => {
+  const d = createDrafts();
+  d.prepend(NEW_DRAFT, '못 보낸 글');
+  d.set(sessionDraft('s'), '쓰던 글'); d.prepend(sessionDraft('S'), '하나\n둘');
+  d.set(chatDraft('빈'), '  '); d.prepend(chatDraft('빈'), '글');
+  expect([d.get(NEW_DRAFT), d.get(sessionDraft('s')), d.get(chatDraft('빈'))]).toEqual(['못 보낸 글', '하나\n둘\n쓰던 글', '글']);
+  let done = false;
+  d.begin(NEW_DRAFT);
+  const wait = d.quiet(NEW_DRAFT).then(() => { done = true; });
+  await Promise.resolve();
+  expect(done).toBe(false);
+  d.end(NEW_DRAFT);
+  await wait;
+  await d.quiet(NEW_DRAFT);
+});

@@ -181,7 +181,7 @@ export function ProjectPage({ route, projects, live, hasKit, menu }: { route: Pr
 
   return (
     <>
-      <Chat key={m.key} projectId={p.id} projectPath={p.path} projectName={p.name} hasKit={hasKit} target={m.target} sessions={group?.sessions ?? []} chats={chats} limits={live.limits} aiLimits={live.aiLimits} ais={ais} picked={picked}
+      <Chat key={m.key} projectId={p.id} projectPath={p.path} projectName={p.name} hasKit={hasKit} target={m.target} sessions={group?.sessions ?? []} chats={chats} listing={live.loading} limits={live.limits} aiLimits={live.aiLimits} ais={ais} picked={picked}
         newOptions={newOptions} onLimits={live.setLimits} onAiLimits={live.setAiLimits} onChanged={live.refresh} onTerminal={(sid) => { void openTerminal(sid); }}
         onStarted={(c) => {
           if (!here()) return;

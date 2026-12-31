@@ -2,29 +2,37 @@
 import type { Limits, ProviderProblem } from './api';
 import { CLAUDE, firstLimit, gateOf, PROBLEM, statusText, type Ai, type AiLimits, type Ais } from './ais';
 import { AiMark } from './common';
+import type { Lost } from './lookup';
 
 export function AiPicker({ ais, picked, limits, aiLimits, onPick }: { ais: Ais; picked: string; limits: Limits | null; aiLimits: AiLimits; onPick(id: string): void }) {
   const now = Date.now();
+  // 설정 파일에서 버린 칸 등. 쓰는 데는 지장이 없어서 조용히 둔다
+  const warnings = [...ais.list.flatMap((a) => (a.info?.warnings ?? []).map((w) => `${a.name} 설정: ${w}`)), ...ais.warnings];
   return (
-    <div className="ai-cards" role="radiogroup" aria-labelledby="ai-title" data-checking={ais.checking}>
-      {ais.list.map((a) => (
-        <label key={a.id} className="ai-card" data-testid="ai-card" data-ai={a.id} data-problem={a.info?.problem ?? ''}>
-          <input type="radio" name="ai" value={a.id} checked={a.id === picked} onChange={() => onPick(a.id)} aria-label={a.name} aria-describedby={`ai-st-${a.id}`} />
-          <span className="ai-card-name"><AiMark ai={a.id} size={16} />{a.name}</span>
-          <span id={`ai-st-${a.id}`} className="ai-card-st">{statusText(a, ais.checking, gateOf(a.id, limits, aiLimits, now), firstLimit(a.id, limits, aiLimits, now))}</span>
-        </label>
-      ))}
-    </div>
+    <>
+      <div className="ai-cards" role="radiogroup" aria-labelledby="ai-title" data-checking={ais.checking}>
+        {ais.list.map((a) => (
+          <label key={a.id} className="ai-card" data-testid="ai-card" data-ai={a.id} data-problem={a.info?.problem ?? ''}>
+            <input type="radio" name="ai" value={a.id} checked={a.id === picked} onChange={() => onPick(a.id)} aria-label={a.name} aria-describedby={`ai-st-${a.id}`} />
+            <span className="ai-card-name"><AiMark ai={a.id} size={16} />{a.name}</span>
+            <span id={`ai-st-${a.id}`} className="ai-card-st">{statusText(a, ais.checking, gateOf(a.id, limits, aiLimits, now), firstLimit(a.id, limits, aiLimits, now))}</span>
+          </label>
+        ))}
+      </div>
+      {warnings.length > 0 && <ul className="ai-warns" aria-label="AI 설정에서 고칠 것" data-testid="ai-warnings">{warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>}
+    </>
   );
 }
 
 const INSTALL: Record<string, string> = { [CLAUDE]: 'https://code.claude.com/docs', codex: 'https://developers.openai.com/codex/cli' };
 const MORE: Record<ProviderProblem, string | null> = {
-  'not-installed': '설치했는데도 그대로면 Plenum을 껐다 켠다.',
+  'not-installed': '설치한 뒤에는 Plenum을 켠 창을 닫고 새 PowerShell 창에서 다시 켠다.',
   'old-version': null,
   login: 'Windows에서는 시작 메뉴의 PowerShell이 터미널이다. 로그인하고 이 창으로 돌아오면 저절로 다시 확인한다.',
   failed: null,
 };
+// PowerShell 이 .ps1 실행을 막아 두면 npm 으로 깐 명령이 안 된다. .cmd 는 된다
+const LOGIN_CMD: Record<string, string> = { codex: 'codex.cmd login' };
 export const PROBLEM_ID = 'ai-problem';
 // problem 이 없으면 목록 자체를 못 받은 것(ais.error)
 export function AiProblem({ ai, ais }: { ai: Ai; ais: Ais }) {
@@ -35,9 +43,23 @@ export function AiProblem({ ai, ais }: { ai: Ai; ais: Ais }) {
       <div data-testid={ai.id === CLAUDE && problem === 'not-installed' ? 'no-claude' : undefined}>
         <b>{problem ? `${ai.name} — ${PROBLEM[problem]}` : 'AI 상태를 확인하지 못했다'}</b>
         <div>{problem ? ai.info!.hint : ais.error}</div>
-        {problem && (MORE[problem] || link) && <div className="ai-more">{MORE[problem]}{link && <> <a href={link} target="_blank" rel="noreferrer">설치 안내</a></>}</div>}
+        {problem && (MORE[problem] || link) && <div className="ai-more">{MORE[problem]}{problem === 'login' && LOGIN_CMD[ai.id] && <> PowerShell에서 막히면 <code>{LOGIN_CMD[ai.id]}</code></>}{link && <> <a href={link} target="_blank" rel="noreferrer">설치 안내</a></>}</div>}
       </div>
       <button type="button" className="btn small" disabled={ais.checking} onClick={ais.recheck}>{ais.checking ? '확인하는 중…' : '다시 확인'}</button>
+    </div>
+  );
+}
+
+// 지난 세션이 어느 AI 의 것인지 모를 때. 모르는 채로 보내면 다른 AI 로 시작되므로 보내기는 꺼져 있다
+export function SessionProblem({ lost, ais, looking, onRetry }: { lost: Lost; ais: Ais; looking: boolean; onRetry(): void }) {
+  if (lost.kind === 'none') return null;   // 대화 자리가 말한다
+  const again: Ais = { ...ais, checking: ais.checking || looking, recheck: onRetry };
+  const one = lost.ais.length === 1 ? ais.of(lost.ais[0]) : null;
+  if (one?.info?.problem) return <AiProblem ai={one} ais={again} />;
+  return (
+    <div id={PROBLEM_ID} className="notice ai-problem" role="alert" data-testid="session-problem">
+      <div><b>어느 AI의 세션인지 확인하지 못했다</b><div>{lost.message}</div></div>
+      <button type="button" className="btn small" disabled={again.checking} onClick={onRetry}>{again.checking ? '확인하는 중…' : '다시 확인'}</button>
     </div>
   );
 }

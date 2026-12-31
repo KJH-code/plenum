@@ -9,6 +9,7 @@ export interface Ai { id: string; name: string; models: ProviderModel[]; effortS
 export interface Ais {
   list: Ai[];
   checking: boolean;
+  warnings: string[];              // 어느 AI 에도 붙일 수 없는 설정 경고(통째로 버린 파일)
   error: string | null;            // 목록을 못 받았다(서버가 답하지 않음). 이때는 보내기를 막지 않는다
   of(id: string): Ai;
   recheck(): void;                 // 새로 확인한다. 이미 확인하는 중이면 그것을 기다린다
@@ -85,10 +86,12 @@ export function useAis(onReady: () => void): Ais {
   const [list, setList] = useState<Ai[]>(() => seenList(read(SEEN)));
   const [checking, setChecking] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [warnings, setWarnings] = useState<string[]>([]);
   const busy = useRef(false);
   const ready = useRef(onReady);
   ready.current = onReady;
-  const put = useCallback((providers: ProviderInfo[]) => {
+  const put = useCallback(({ providers, warnings: w }: { providers: ProviderInfo[]; warnings?: string[] }) => {
+    setWarnings(w ?? []);
     if (!providers.length) return;
     setError(null);
     setList(providers.map(fromInfo));
@@ -98,10 +101,10 @@ export function useAis(onReady: () => void): Ais {
     if (busy.current) return;
     busy.current = true;
     setChecking(true);
-    try { put((await api.providers(fresh)).providers); ready.current(); } catch (e: any) { setError(e.message); } finally { busy.current = false; setChecking(false); }
+    try { put(await api.providers(fresh)); ready.current(); } catch (e: any) { setError(e.message); } finally { busy.current = false; setChecking(false); }
   }, [put]);
   useEffect(() => { void check(false); }, [check]);
   const recheck = useCallback(() => { void check(true); }, [check]);
-  const reload = useCallback(() => { if (!busy.current) api.providers().then((r) => { if (!busy.current) put(r.providers); }).catch(() => {}); }, [put]);
-  return useMemo(() => ({ list, checking, error, recheck, reload, of: (id: string) => list.find((a) => a.id === id) ?? blank(id) }), [list, checking, error, recheck, reload]);
+  const reload = useCallback(() => { if (!busy.current) api.providers().then((r) => { if (!busy.current) put(r); }).catch(() => {}); }, [put]);
+  return useMemo(() => ({ list, checking, warnings, error, recheck, reload, of: (id: string) => list.find((a) => a.id === id) ?? blank(id) }), [list, checking, warnings, error, recheck, reload]);
 }
