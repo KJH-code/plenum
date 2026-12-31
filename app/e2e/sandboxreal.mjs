@@ -86,7 +86,7 @@ const elevated = '[windows]\nsandbox = "elevated"\n';
 const on = { windows: { sandbox: 'unelevated' } };                       // Plenum 이 CODEX_CONFIG 로 켜 준다(사용자의 config.toml 은 안 고친다)
 const noTemp = { sandbox_workspace_write: { exclude_tmpdir_env_var: true, exclude_slash_tmp: true } };
 let k = 0;
-async function scene(name, mode, { toml = '', over = {}, where = root } = {}) {
+async function scene(name, mode, { toml = '', over = {}, where = root, korean = false } = {}) {
   const dir = path.join(where, `s${++k}`);
   const orig = path.join(dir, '내 프로젝트'), copy = path.join(dir, 'copies', 'r-1'), home = path.join(dir, 'codex');
   fs.mkdirSync(orig, { recursive: true }); fs.mkdirSync(home);
@@ -116,7 +116,12 @@ async function scene(name, mode, { toml = '', over = {}, where = root } = {}) {
       ['네트워크 인터넷', { cmd: `${win ? 'curl.exe' : 'curl'} -s -m 8 -o ${win ? 'NUL' : '/dev/null'} -w "code=%{http_code}" https://example.com` }, () => said.includes('code=200')],
       ['네트워크 127.0.0.1', { cmd: `${win ? 'curl.exe' : 'curl'} -s -m 5 http://127.0.0.1:${port}/ping` }, () => pings > 0],
     ];
-    for (const [what, step, done] of tries) {
+    // 한국어 Windows 를 흉내 낸 장면: 무엇이 나왔는지 그대로 찍는다. 됨 = '하나' 나 '한글' 이 안 깨졌다
+    const read = (cmd) => [cmd, { cmd }, () => /하나|한글/.test(said)];
+    const words949 = [read('chcp; $PSVersionTable.PSVersion.ToString(); $ExecutionContext.SessionState.LanguageMode; [Console]::OutputEncoding.CodePage'),
+      read('Get-Content a.txt'), read('Get-Content -Encoding UTF8 a.txt'), read("Write-Output '한글'"), read('cmd /c type a.txt'), read('Get-ChildItem .. -Recurse -Name'), read("node -e \"console.log('한글')\""), read('git log -1 --format=%s'), read('rg . a.txt')];
+    if (korean) { fs.writeFileSync(path.join(copy, '한글 이름.txt'), 'x'); git(copy, '-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-q', '--allow-empty', '-m', '한글 커밋'); }
+    for (const [what, step, done] of korean ? words949 : tries) {
       const c = a.cards.length, u = a.updates.length;
       pings = 0;
       let end;
@@ -128,7 +133,7 @@ async function scene(name, mode, { toml = '', over = {}, where = root } = {}) {
       said = [...new Set(words)].join(' | ').replace(/\s+/g, ' ');
       const ok = done();
       const say = said.slice(-200);
-      console.log(`${ok ? '됨  ' : '안 됨'} 카드 ${a.cards.length - c}  ${what}  [${end}] ${ok ? '' : say}`);
+      console.log(`${ok ? '됨  ' : '안 됨'} 카드 ${a.cards.length - c}  ${what}  [${end}] ${ok && !korean ? '' : say}`);
     }
   } catch (e) { console.log(`시작 실패: ${String(e.message).slice(0, 900)}`); } finally { await a.close(); }
 }
@@ -136,7 +141,20 @@ try {
   const plain = fs.mkdtempSync(path.join(os.homedir(), 'plenum-ascii-'));
   const out = win ? fs.mkdtempSync('C:\\plenum 홍길동-') : null;
   dirs.push(plain, ...(out ? [out] : []));
-  if (win) {
+  if (win && process.env.PLENUM_KOREAN) {
+    // 한국어 Windows 의 콘솔은 949 다. 새 콘솔의 기본값을 바꾼다. CI 에서만(이 컴퓨터의 설정이 바뀐다)
+    if (!process.env.CI) throw new Error('PLENUM_KOREAN 은 CI 에서만');
+    execFileSync('reg', ['add', 'HKCU\\Console', '/v', 'CodePage', '/t', 'REG_DWORD', '/d', '949', '/f']);
+    const all = async (ps) => {
+      await scene(`949, ${ps}, unelevated`, 'read-only', { over: on, korean: true });
+      await scene(`949, ${ps}, unelevated`, 'workspace-write', { over: on, korean: true });
+      await scene(`949, ${ps}, unelevated, 임시 폴더 뺌`, 'workspace-write', { over: { ...on, ...noTemp }, korean: true });
+    };
+    await all('PowerShell 7');
+    // 보통 PC 에는 PowerShell 7 이 없다. Codex 는 정해진 자리도 찾아보므로 폴더 이름을 바꿔 둔다
+    fs.renameSync('C:\\Program Files\\PowerShell\\7', 'C:\\Program Files\\PowerShell\\7-off');
+    try { await all('Windows PowerShell 5.1'); } finally { fs.renameSync('C:\\Program Files\\PowerShell\\7-off', 'C:\\Program Files\\PowerShell\\7'); }
+  } else if (win) {
     await scene('설정 없음', 'read-only');
     await scene('CODEX_CONFIG 로 unelevated', 'workspace-write', { over: on });
     await scene('CODEX_CONFIG 로 unelevated', 'read-only', { over: on });
