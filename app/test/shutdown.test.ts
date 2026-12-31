@@ -189,6 +189,79 @@ it('cleanupOrphans: 시작 시각을 못 읽으면(null) 소유 서버가 없고
   } finally { kill(orphan); try { process.kill(grand, 'SIGKILL'); } catch { /* 무시 */ } }
 });
 
+// 채팅마다 다른 표시: 훅 설정 파일 이름(chat.ts 가 --settings 로 넘긴다)
+const MARK = 'c65b44a5-540d-44fc-8041-5ea89357a0c0.json';
+const marked = (cfgDir: string, name = MARK) => ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--permission-prompt-tool', 'stdio', '--settings', path.join(cfgDir, 'hooks', name)];
+
+// 2026-12-31 CI 의 Windows 에서 진짜 claude.cmd 로 나온 것: 서버가 강제로 꺼지면 적어 둔 pid(감싼 cmd.exe)만 같이 죽고 안의 claude 가 남는다
+it('cleanupOrphans: 서버가 강제로 꺼진 뒤 남은 claude 를 안쪽 프로세스까지 정리한다(Windows 는 감싼 cmd.exe 가 이미 없다)', async () => {
+  const dir = root();
+  const cfgDir = path.join(dir, '설정');
+  const fake = makeFakeStreamClaude(path.join(dir, '가짜'));
+  const env = fake.env({ hang: true });
+  const c = commandFor(resolveCommand('claude', env)!, marked(cfgDir), process.platform);
+  const o = { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true, windowsVerbatimArguments: !!c.verbatim, detached: process.platform !== 'win32' }; // chat.ts 와 같다
+  const server = spawn(process.execPath, ['-e', 'const [c, a, o] = JSON.parse(process.argv[1]); console.log(require("child_process").spawn(c, a, o).pid); setInterval(() => {}, 1000)', JSON.stringify([c.cmd, c.args, o])], { env, stdio: ['ignore', 'pipe', 'inherit'] });
+  let out = '';
+  server.stdout!.on('data', (d) => { out += d; });
+  expect(await until(() => fake.hangPids().length === 1 && /^\d+\s/.test(out))).toBe(true);
+  const pid = Number(out), all = [pid, ...fake.hangPids()[0]];
+  try {
+    await addPid(cfgDir, pid, { ownerPid: NO_OWNER, match: MARK });
+    const over = new Promise((r) => server.once('exit', r));
+    server.kill('SIGKILL');
+    await over;
+    if (process.platform === 'win32') expect(await gone(pid)).toBe(true);   // 이것이 살아 있으면 이 테스트가 그 상황을 못 만든 것이다
+    expect(all.some(isAlive)).toBe(true);
+    expect(await cleanupOrphans(cfgDir)).toBe(1);
+    for (const p of all) expect(await gone(p), `pid ${p}`).toBe(true);
+    expect(readPids(cfgDir)).toEqual([]);
+  } finally { kill(server); for (const p of all) { try { process.kill(p, 'SIGKILL'); } catch { /* 이미 없음 */ } } }
+});
+
+it('cleanupOrphans(Windows): 적어 둔 pid 가 없으면 표시가 같은 채팅 claude 만 찾아 끝내고, 못 찾아봤으면 항목을 남긴다', async () => {
+  const cfgDir = path.join(root(), '설정'), mine = sleeper(), others = [sleeper(), sleeper(), sleeper()];
+  const line = (name: string, bin = 'claude.exe') => `"${bin}" ${marked('C:\\설정', name).map((a) => `"${a}"`).join(' ')}`;
+  const other = MARK.replace('c65b', 'd65b');
+  const lines = new Map([[mine.pid!, line(MARK)], [others[0].pid!, line(other)], [others[1].pid!, line(MARK, 'C:\\AnthropicClaude\\app-1\\claude.exe')], [others[2].pid!, `notepad ${MARK}`]]);
+  const found = [...lines].map(([pid, cl]) => ({ pid, cl }));
+  const killed: number[] = [];
+  let scans = 0;
+  const clean = (list: typeof found | null, read: (pid: number) => string | null = (pid) => lines.get(pid) ?? null) => cleanupOrphans(cfgDir, 'win32', async () => 1, async (pid) => read(pid),
+    async (pid) => { killed.push(pid); process.kill(pid, 'SIGKILL'); }, async () => { scans++; return list; });
+  const add = (match?: string) => addPid(cfgDir, NO_OWNER - 4, { ownerPid: NO_OWNER, platform: 'linux', ...(match ? { match } : {}) });
+  try {
+    await add(MARK);
+    expect(await clean(null)).toBe(0);                          // 목록을 못 읽음
+    expect(await clean(found, () => null)).toBe(0);             // 마지막 확인을 못 함
+    expect([killed, readPids(cfgDir).length]).toEqual([[], 1]);
+    expect(await clean(found)).toBe(1);
+    expect([killed, readPids(cfgDir)]).toEqual([[mine.pid], []]);
+    scans = 0;
+    await add();                                                // 표시가 없는 옛 항목: 찾지 않고 지운다
+    expect([await clean(found), scans, readPids(cfgDir)]).toEqual([0, 0, []]);
+    expect(others.every((p) => isAlive(p.pid!))).toBe(true);
+  } finally { for (const p of [mine, ...others]) kill(p); }
+});
+
+it('cleanupOrphans: 시작 시각을 못 적었어도 표시가 맞는 claude 는 정리하고, 표시가 다르면 안 건드린다', async () => {
+  const dir = root(), cfgDir = path.join(dir, '설정');
+  const fake = makeFakeStreamClaude(path.join(dir, '가짜')), env = fake.env({ hang: true });
+  const c = commandFor(resolveCommand('claude', env)!, marked(cfgDir), process.platform);
+  const child = spawn(c.cmd, c.args, { env, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true, windowsVerbatimArguments: !!c.verbatim, detached: process.platform !== 'win32' });
+  expect(await until(() => fake.hangPids().length === 1)).toBe(true);
+  const all = [child.pid!, ...fake.hangPids()[0]];
+  const add = async (match: string) => { await addPid(cfgDir, child.pid!, { ownerPid: NO_OWNER, match }); rewrite(cfgDir, (e) => ({ ...e, procStart: null })); };
+  try {
+    await add(MARK.replace('c65b', 'd65b'));
+    expect(await cleanupOrphans(cfgDir)).toBe(0);
+    expect([all.every(isAlive), readPids(cfgDir)]).toEqual([true, []]);
+    await add(MARK);
+    expect(await cleanupOrphans(cfgDir)).toBe(1);
+    for (const p of all) expect(await gone(p), `pid ${p}`).toBe(true);
+  } finally { for (const p of all) { try { process.kill(p, 'SIGKILL'); } catch { /* 이미 없음 */ } } }
+});
+
 it('cleanupOrphans: 시작 시각을 못 읽어 남긴 항목도 프로세스가 없으면 지운다', async () => {
   const dir = root();
   const cfgDir = path.join(dir, '설정');

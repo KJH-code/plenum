@@ -1,6 +1,6 @@
 // 채팅이 띄운 claude 프로세스 관리: 트리째 종료, PID 파일, 지난 실행이 남긴 고아 정리.
 // PID 파일(<cfgDir>/chat-pids.json, [{pid, kind, match?, startedAt, ownerPid, ownerStart, procStart}])은 띄울 때 추가하고 끝나면 지운다.
-// kind: 'claude' 또는 'acp'(codex-acp 등. 채팅과 도우미). 종류가 없는 옛 항목은 claude 로 본다. match = ACP 프로세스를 알아볼 글자(launch.ts pidMatch).
+// kind: 'claude' 또는 'acp'(codex-acp 등. 채팅과 도우미). 종류가 없는 옛 항목은 claude 로 본다. match = 프로세스를 알아볼 글자(ACP 는 launch.ts pidMatch, claude 는 훅 설정 파일 이름 <chatId>.json).
 // ownerPid = 띄운 서버 pid, ownerStart = 그 서버의 OS 시작 시각, procStart = 그 claude 프로세스의 OS 시작 시각(ms, 못 읽으면 null).
 // 서버가 강제로 꺼져서 지우지 못한 pid 는 다음 시작 때 cleanupOrphans 가 본다:
 // 소유 서버가 살아 있으면(같은 설정 폴더로 띄운 두 번째 서버) 건드리지 않고, pid 재사용이면(시작 시각이 다름) 안 죽인다.
@@ -157,9 +157,24 @@ export function isPlenumChatCommandLine(cl: string): boolean {
 
 // 우리가 붙인 표시(launch.ts chatMark). 채팅마다 다른 UUID 라 이 글자가 명령줄에 있으면 우리가 띄운 그 프로세스다
 const isMark = (match: string | undefined): match is string => /^--plenum-chat=[\w-]{8,}$/.test(match ?? '');
+// claude 의 표시: 채팅마다 다른 UUID 가 이름인 훅 설정 파일(--settings …/hooks/<chatId>.json)
+const CLAUDE_MARK = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.json$/i;
+const hasMark = (e: PidEntry) => (e.kind === 'acp' ? isMark(e.match) : CLAUDE_MARK.test(e.match ?? ''));
 // PID 기록의 프로세스가 맞는 명령줄인가
 function isOurs(e: PidEntry, cl: string): boolean {
-  return e.kind === 'acp' ? !!e.match && cl.includes(e.match) : isPlenumChatCommandLine(cl);
+  return e.kind === 'acp' ? !!e.match && cl.includes(e.match) : isPlenumChatCommandLine(cl) && (!e.match || cl.includes(e.match));
+}
+
+// Windows: 지금 도는 채팅 claude 모두. 못 읽으면 null. 명령줄은 ASCII 만 남긴다(PowerShell 출력은 UTF-8 이 아니다. 대조하는 글자는 모두 ASCII)
+export interface Found { pid: number; cl: string }
+export async function runningChats(): Promise<Found[] | null> {
+  const command = "Get-CimInstance Win32_Process -Filter 'CommandLine LIKE ''%--permission-prompt-tool%''' -ErrorAction Stop | Where-Object { $_.ProcessId -ne $PID } | ForEach-Object { [string]$_.ProcessId + ' ' + ($_.CommandLine -replace '[^\\x20-\\x7e]', '?') }; 'end'";
+  for (let i = 0; i < 2; i++) {
+    const lines = (await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command])).split(/\r?\n/).filter((l) => l.trim());
+    if (lines.pop()?.trim() !== 'end') continue;     // 끝 표시가 없으면 못 읽은 것이다("하나도 없다"와 구분)
+    return lines.flatMap((l) => { const m = /^(\d+) (.*)$/.exec(l); return m ? [{ pid: Number(m[1]), cl: m[2] }] : []; });
+  }
+  return null;
 }
 
 // 못 읽으면(명령 실패·빈 값) null — "claude 가 아니다"와 구분한다
@@ -187,37 +202,59 @@ async function ownerAlive(e: PidEntry, platform: NodeJS.Platform, startTime: (pi
 // - 소유 서버가 없으면: 지금 시작 시각이 기록과 같고(±2초) claude 일 때만 트리째 종료하고 항목을 지운다
 // - 지금 시작 시각이나 명령줄을 못 읽으면 죽이지 않고 항목도 남긴다(다음 정리 때 다시 본다)
 // - 종료를 시켰는데 안 죽었으면(taskkill 실패) 항목을 남기고 정리한 수에도 안 센다
-// - ACP: 표시(--plenum-chat=…)가 명령줄에 있으면 정리한다(시작 시각을 못 적었어도). 표시를 못 붙이는 것은 이름만으로 알 수 없으니
+// - 표시(ACP --plenum-chat=…, claude 훅 설정 파일 이름)가 명령줄에 있으면 정리한다(시작 시각을 못 적었어도). ACP 인데 표시를 못 붙이는 것은 이름만으로 알 수 없으니
 //   적어 둔 시작 시각이 지금과 같을 때만 정리하고, 못 적었거나 다르면 기록만 지운다
+// - Windows 의 claude: 적어 둔 pid 가 없어졌어도 표시가 있는 claude 를 찾아 정리한다. npm 설치 claude.cmd 는 적어 둔 pid 가 감싼 cmd.exe 이고,
+//   서버가 강제로 꺼지면 바로 아래 자식(cmd.exe)만 같이 죽고 그 안의 claude.exe 는 남는다(node 의 job 은 자식까지만 묶는다)
 // - 프로세스가 없거나, 기록이 없거나, 시작 시각이 다르거나(pid 재사용), claude 가 아니면 죽이지 않고 항목만 지운다
 // 마지막에 파일을 다시 읽어 이번에 지우기로 한 항목만 뺀다 — 그사이 다른 서버가 바꾼 것(지움·더함·procStart 채움)은 그대로
-// startTime·cmdLine·kill 은 테스트가 바꾼다(Windows PowerShell 이 못 읽는 경우, taskkill 이 실패하는 경우 흉내)
+// startTime·cmdLine·kill·scan 은 테스트가 바꾼다(Windows PowerShell 이 못 읽는 경우, taskkill 이 실패하는 경우 흉내)
 export async function cleanupOrphans(
   cfgDir: string, platform = process.platform,
   startTime: (pid: number, platform: NodeJS.Platform) => Promise<number | null> = procStartTime,
   cmdLine: (pid: number, platform: NodeJS.Platform) => Promise<string | null> = commandLine,
   kill: (pid: number, platform: NodeJS.Platform) => Promise<void> = killTree,
+  scan: () => Promise<Found[] | null> = runningChats,
 ): Promise<number> {
   const list = readPids(cfgDir);
   const key = (e: PidEntry) => `${e.pid}:${e.ownerPid}`;
   const drop = new Set<string>();
   let n = 0;
+  let chats: Promise<Found[] | null> | null = null;   // 필요할 때 한 번만 읽는다
+  // 적어 둔 pid 는 우리 프로세스가 아니다(없어졌거나 남이 물려받음). 감싼 cmd.exe 만 죽었을 수 있으니 안의 것을 찾아본다
+  const wrapperGone = async (e: PidEntry) => {
+    if (platform === 'win32' && e.kind !== 'acp' && hasMark(e)) {
+      const all = await (chats ??= scan());
+      if (!all) return;                              // 못 읽었다 → 항목을 남기고 다음 정리 때 다시
+      let killed = false;
+      for (const c of all.filter((x) => isOurs(e, x.cl))) {
+        const cl = isAlive(c.pid) ? await cmdLine(c.pid, platform) : null;   // 죽이기 직전 마지막 확인(아래와 같다)
+        if (cl === null && isAlive(c.pid)) return;
+        if (cl === null || !isOurs(e, cl)) continue;
+        await kill(c.pid, platform);
+        if (!(await waitGone(c.pid))) return;
+        killed = true;
+      }
+      if (killed) n++;
+    }
+    drop.add(key(e));
+  };
   for (const e of list) {
     if (await ownerAlive(e, platform, startTime)) continue;
-    if (e.pid === process.pid || !isAlive(e.pid)) { drop.add(key(e)); continue; }
-    // 시작 시각 기록이 없다(띄울 때 못 읽음·옛 모양): 대조할 수 없으니 안 죽이고 항목도 남긴다. 프로세스가 끝나면 위에서 지운다(재혁 결정)
-    const marked = e.kind === 'acp' && isMark(e.match);
+    if (e.pid === process.pid || !isAlive(e.pid)) { await wrapperGone(e); continue; }
+    // 시작 시각 기록이 없고(띄울 때 못 읽음·옛 모양) 표시도 없다: 대조할 수 없으니 안 죽이고 항목도 남긴다. 프로세스가 끝나면 위에서 지운다(재혁 결정)
+    const marked = hasMark(e);
     if (e.procStart === null && !marked) { if (e.kind === 'acp') drop.add(key(e)); continue; }
     if (e.procStart !== null) {
       const now = await startTime(e.pid, platform);
       if (now === null && !marked) continue;
-      if (now !== null && Math.abs(now - e.procStart) > START_SLACK_MS) { drop.add(key(e)); continue; }
+      if (now !== null && Math.abs(now - e.procStart) > START_SLACK_MS) { await wrapperGone(e); continue; }
     }
     // 죽이기 직전 마지막 확인: 지금 우리가 띄운 명령줄인가(npm 설치 claude.cmd 는 cmd.exe 가 감싸지만 명령줄에 인자가 그대로 있다).
     // 못 읽었으면 항목을 남긴다 — 지우면 살아 있는 고아를 다시는 못 찾는다
     const cl = await cmdLine(e.pid, platform);
-    if (cl === null) { if (!isAlive(e.pid)) drop.add(key(e)); continue; }
-    if (!isOurs(e, cl)) { drop.add(key(e)); continue; }
+    if (cl === null) { if (!isAlive(e.pid)) await wrapperGone(e); continue; }
+    if (!isOurs(e, cl)) { await wrapperGone(e); continue; }
     await kill(e.pid, platform);
     if (!(await waitGone(e.pid))) continue; // 안 죽었다 → 다음 정리 때 다시
     drop.add(key(e));

@@ -630,7 +630,7 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
         windowsHide: true, windowsVerbatimArguments: !!cmd.verbatim, detached: platform !== 'win32',
       });
     } catch (e) { dropFiles(); throw e; }
-    return { child, driver: createClaudeDriver({ hookNonce: hook?.nonce ?? null }), hook, ...(mcpFile ? { mcpFile } : {}), warns, pidOpts: { kind: 'claude' } };
+    return { child, driver: createClaudeDriver({ hookNonce: hook?.nonce ?? null }), hook, ...(mcpFile ? { mcpFile } : {}), warns, pidOpts: { kind: 'claude', ...(hook || mcpFile ? { match: `${chatId}.json` } : {}) } }; // 두 설정 파일 모두 이 이름이다
   }
 
   function launchAcp(project: { path: string }, cfg: ProviderConfig, chatId: string, { model, effort, resume }: Picked, { worker, mcp }: Role): Started {
