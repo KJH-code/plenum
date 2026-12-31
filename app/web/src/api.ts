@@ -86,6 +86,14 @@ export class ApiError extends Error {
   }
 }
 
+// 이 브라우저에 열쇠 쿠키가 없다(401 no-key). 어느 요청에서 알았든 화면 전체가 안내로 바뀐다(App.tsx)
+let keyless = false;
+const keyWatchers = new Set<() => void>();
+export const noKey = {
+  get: () => keyless,
+  watch: (f: () => void) => { keyWatchers.add(f); return () => { keyWatchers.delete(f); }; },
+};
+
 export async function call<T>(method: string, url: string, body?: unknown): Promise<T> {
   let res: Response;
   try {
@@ -98,7 +106,11 @@ export async function call<T>(method: string, url: string, body?: unknown): Prom
     throw new ServerDownError();
   }
   const data = await res.json().catch(() => ({ error: `응답을 읽지 못했다 (${res.status})` }));
-  if (!res.ok) throw new ApiError(data.error || `요청 실패 (${res.status})`, res.status, data);
+  if (!res.ok) {
+    const err = new ApiError(data.error || `요청 실패 (${res.status})`, res.status, data);
+    if (err.status === 401 && err.reason === 'no-key' && !keyless) { keyless = true; keyWatchers.forEach((f) => f()); }
+    throw err;
+  }
   return data as T;
 }
 

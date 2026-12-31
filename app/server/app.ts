@@ -1,6 +1,7 @@
 // 로컬 HTTP 서버. 127.0.0.1에만 묶는다.
 // 다른 사이트가 브라우저를 통해 이 서버를 부르지 못하게: Host가 127.0.0.1/localhost가 아니면 거부(DNS rebinding),
 // 바꾸는 요청(POST·PUT·DELETE)은 X-Plenum 헤더가 있어야 한다(사용자 정의 헤더는 CORS preflight가 필요한데 응답하지 않는다).
+// key 를 넘기면 /api/* 는 GET·SSE 까지 모두 열쇠 쿠키가 있어야 한다(key.ts). 예외는 열쇠를 모르는 훅 POST /api/hook 하나.
 // GET 이어도 부작용이 있는 것(/api/kit/remote 는 git fetch, /api/claude/capabilities 는 claude --version 실행, /api/providers 는 AI 마다 감지 실행)은 같은 헤더가 있어야 한다.
 // /api/sessions·/api/limits 는 헤더가 없으면 가진 값만 답하고 ACP 도우미를 띄우지 않는다.
 import fs from 'node:fs';
@@ -27,12 +28,14 @@ import { handleChat } from './chatRoutes.ts';
 import { createProviders } from './provider/detect.ts';
 import { createHelpers, type HelperOptions } from './provider/helper.ts';
 import { findSessionFile } from './history.ts';
+import { enter, hasKey, type AppKey } from './key.ts';
 
 const DIST = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist');
 const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json', '.woff2': 'font/woff2', '.png': 'image/png' };
 
 export interface ServerOptions {
   cfgDir?: string; env?: NodeJS.ProcessEnv; launcher?: Launcher;
+  key?: AppKey;                        // 앱 열쇠. 없으면 검사하지 않는다(단위 테스트용). main.ts 는 언제나 넘긴다
   claudeHome?: string;                                         // 세션 기록 폴더(없으면 CLAUDE_CONFIG_DIR 또는 ~/.claude)
   runningOf?(sessionId: string): 'chat' | 'terminal' | null;   // 지난 세션 목록의 running
   workerModel?: (agentType: string) => string | null;  // 훅 agent_type → 모델. 없으면 kit 레포 워커 정의에서 읽는다
@@ -276,8 +279,11 @@ export function createHandler(opts: ServerOptions = {}) {
       const url = new URL(req.url || '/', 'http://127.0.0.1');
       if (url.pathname.startsWith('/api/')) {
         const parts = url.pathname.slice(5).split('/').filter(Boolean).map(decodeURIComponent);
+        const isHook = req.method === 'POST' && parts.length === 1 && parts[0] === 'hook';
+        if (opts.key && !isHook && !hasKey(req, opts.key)) throw new UserError(401, '이 브라우저는 아직 연결되지 않았다 — Plenum 을 켠 창에 나온 주소를 연다', 'no-key');
         await api(req, res, parts);
-      } else if (req.method === 'GET') serveStatic(req, res);
+      } else if (opts.key && req.method === 'GET' && url.pathname === '/' && url.searchParams.has('k')) enter(req, res, opts.key, url.searchParams.get('k')!);
+      else if (req.method === 'GET') serveStatic(req, res);
       else throw new UserError(405, '허용하지 않는 메서드');
     } catch (e: any) {
       if (res.headersSent) { res.end(); return; }
