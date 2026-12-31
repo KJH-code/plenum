@@ -100,6 +100,7 @@ jobs:
           fi
           export CODEX_PATH
           npm run e2e:codex
+          node e2e/sandboxreal.mjs
 
       - name: 브라우저 흐름 (Linux만)
         if: runner.os == 'Linux'
