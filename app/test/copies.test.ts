@@ -753,17 +753,35 @@ describe('옮기지 못한 것과 돌려놓지 못한 것', () => {
     expect(snap(b.top)).toEqual(first);
   });
 
-  it('첫 파일을 옮기기 직전에 폴더가 사라지면 "안 맞음"이 아니라 폴더가 없다고 한다. 빈 폴더를 새로 만들지 않고, 돌아오면 임시 폴더를 치운다', async () => {
-    for (const at of ['checked', 'aside'] as const) {
+  it('첫 파일을 옮기기 직전에 폴더가 사라지면 "안 맞음"이 아니라 폴더가 없다고 한다. 바꾼 것이 없으니 돌아온 뒤 사용자가 한 일을 건드리지 않고, 임시 폴더만 치운다', async () => {
+    const temps = (b: { top: string }) => fs.readdirSync(b.top, { recursive: true }).map(String).filter((f) => path.basename(f).startsWith('.plenum-tmp'));
+    for (const at of ['checked', 'aside'] as const) for (const again of ['켜기', '합치기'] as const) {
       let on = false;
-      const { b, c, commit } = await merged(undefined, { onStep: (s) => { if (on && s === at) { on = false; fs.renameSync(b.top, away); } } }), first = snap(b.top), away = path.join(b.home, '뺀 USB');
-      on = true;
-      expect(await b.copies.apply(c, commit), at).toEqual({ ok: false, conflicts: [], message: expect.stringContaining('폴더가 없다') });
-      expect([fs.existsSync(b.top), stateIn(b, c, commit), await b.copies.stuck(c, commit)]).toEqual([false, 'applying', undefined]);
-      fs.renameSync(away, b.top);
-      expect(await b.copies.recover()).toEqual([]);
-      expect(snap(b.top)).toEqual(first);
+      const { b, c, commit } = await merged(undefined, { onStep: (s) => { if (on && s === at) { on = false; fs.renameSync(b.top, away); } } }), away = path.join(b.home, '뺀 USB'), first = snap(b.top);
+      const gone = async (run: () => Promise<unknown>) => {
+        on = true;
+        expect(await run(), at).toEqual({ ok: false, conflicts: [], message: expect.stringContaining('폴더가 없다') });
+        expect([fs.existsSync(b.top), await b.copies.stuck(c, commit)]).toEqual([false, null]);
+        fs.renameSync(away, b.top);
+        expect(temps(b).length).toBeGreaterThan(0);
+      };
+      await gone(() => b.copies.apply(c, commit));
+      if (again === '켜기') {
+        // 그사이 워커가 한 것과 똑같이 손으로 맞춰 넣었다
+        for (const f of ['1', '2', 'n']) fs.writeFileSync(path.join(b.root, f), 'w');
+        const mine = Object.entries(snap(b.top)).filter(([f]) => !f.includes('.plenum-tmp'));
+        expect(await b.copies.recover()).toEqual([]);
+        expect([Object.entries(snap(b.top)), temps(b)]).toEqual([mine, []]);
+        continue;
+      }
       expect(await b.copies.apply(c, commit)).toEqual({ ok: true });
+      expect(temps(b)).toEqual([]);
+      const after = snap(b.top);
+      await gone(() => b.copies.undo(c, commit));
+      expect(stateIn(b, c, commit)).toBe('merged');
+      expect(Object.entries(snap(b.top)).filter(([f]) => !f.includes('.plenum-tmp'))).toEqual(Object.entries(after));
+      expect(await b.copies.undo(c, commit)).toEqual({ ok: true });
+      expect([snap(b.top), temps(b)]).toEqual([first, []]);
     }
   });
 

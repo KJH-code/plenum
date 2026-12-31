@@ -90,6 +90,17 @@ describe('Codex', () => {
     expect([r.chat.chatId === l.id, r.body.warnings]).toEqual([false, []]);
   });
 
+  it('중단한 MCP 도구도 끝났다는 말이 안 오지만 뒤에서 도는 명령이 아니다', async () => {
+    const b = makeBox(), s = await serve(b), l = await s.lead({ text: steps('해', [{ say: '준비' }]) });
+    await say(s, l.id, steps('찾아', [{ update: { sessionUpdate: 'tool_call', toolCallId: 'm-1', kind: 'execute', title: 'mcp.docs.search', status: 'in_progress', rawInput: { server: 'docs', tool: 'search', arguments: { q: 'x' } }, _meta: { is_mcp_tool_call: true } } }, { hang: true }]));
+    await until(() => of(s, l.id, 'tool').length > 0);
+    s.chats.interrupt(l.id);
+    await idle(s, l.id);
+    await s.hire();
+    const r = await say(s, l.id, '맡겨 줘');
+    expect([r.chat.chatId === l.id, r.body.warnings]).toEqual([false, []]);
+  });
+
   it('뒤에서 도는 명령이 있으면 말없이 끄지 않는다. 왜 못 맡기는지 알리고, 그 명령이 끝나면 도구를 붙인다', async () => {
     const b = makeBox(), s = await serve(b), l = await s.lead({ text: steps('해', [{ say: '준비' }]) }), over = path.join(b.root, '끝');
     await say(s, l.id, steps('개발 서버', [{ cmd: 'npm run dev', bg: over }]));

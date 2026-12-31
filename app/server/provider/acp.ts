@@ -836,7 +836,7 @@ export function createAcpDriver(o: AcpDriverOptions): AcpDriver {
     busy: () => turn,
     history: () => past.items,
     canReopenWithTools: () => reopens,
-    background: () => !turn && [...tools.values()].some((t) => t.started && t.kind === 'execute'),   // 거부한 파일 고치기는 끝났다는 말이 안 온다
+    background: () => !turn && [...tools.values()].some((t) => t.started && t.kind === 'execute' && isObj(t.rawInput) && t.rawInput.command !== undefined), // 셸 명령만. 거부한 파일 고치기와 중단한 MCP 도구는 끝났다는 말이 안 온다
     memory: () => ({ allowed: [...allowed], reasons: [...reasons], asksAgain: chosen }),
     models() {
       const opt = modelOption(config);
