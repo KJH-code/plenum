@@ -4,6 +4,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { RunInfo } from '../server/chatTypes.ts';
 import { activityOf, KEEP_DAYS, taskText } from '../server/orchestra.ts';
+import { createCopies, type CopiesOptions } from '../server/copies.ts';
 import { withLocalDirect } from '../server/chat.ts';
 import { isAlive, ownerStartTime } from '../server/proc.ts';
 import { readWorkers } from '../server/workers.ts';
@@ -462,6 +463,166 @@ describe('합치기', () => {
   });
 });
 
+// 합칠 변경 하나(a.txt 고침, 새.txt)와, 고비마다 끼어드는 copies
+async function mergeable(onStep: NonNullable<CopiesOptions['onStep']> = () => {}, list = [write('a.txt', '워커\n'), write('새.txt', '새로\n')]) {
+  const b = makeBox(), s = await serve(b, { copies: createCopies({ cfgDir: b.cfgDir, env: b.env, onStep }) });
+  await s.hire();
+  const l = await s.lead(), { id } = await s.over((await s.give(l.id, list)).id), get = () => s.orchestra.get(id)!;
+  const merge = async () => { const { ask } = await s.orchestra.askMerge(id); return s.post(`/api/runs/${id}/reply`, { requestId: ask!.requestId, action: 'allow' }); };
+  // 끄고 runs.json 을 고친 뒤 다시 켠다
+  const reboot = async (edit: (rec: any) => void = () => {}) => {
+    await s.close();
+    const file = path.join(b.cfgDir, 'runs.json'), data = JSON.parse(fs.readFileSync(file, 'utf8'));
+    data.runs.forEach(edit);
+    fs.writeFileSync(file, JSON.stringify(data));
+    const next = await serve(b);
+    await next.orchestra.recover();
+    return next;
+  };
+  return { b, s, l, id, get, merge, reboot };
+}
+const busy = () => Object.assign(new Error('잡고 있다'), { code: 'EBUSY' });
+
+describe('복사본에만 남은 파일', () => {
+  const ignoring = async (list: ReturnType<typeof write>[]) => {
+    const b = makeBox();
+    fs.writeFileSync(path.join(b.dir, '.gitignore'), 'dist/\n__pycache__/\n');
+    const s = await serve(b);
+    await s.hire();
+    const l = await s.lead(), r = await s.over((await s.give(l.id, list)).id);
+    return { b, s, l, r, dir: copyDirOf(b, r.id) };
+  };
+  it('무시되는 파일만 만든 일: 폴더가 남고, 보기는 이름과 폴더를 말하고, 합칠 것은 없다. 다시 켜도 같다', async () => {
+    const { b, s, l, r, dir } = await ignoring([write('dist/앱.js', '빌드')]);
+    const changes = { files: [], merge: 'none', conflicts: [], undoable: false, leftover: 1, left: { dir, files: ['dist/앱.js'] } };
+    expect(r).toMatchObject({ state: 'done', changes });
+    expect(fs.readFileSync(path.join(dir, 'dist', '앱.js'), 'utf8')).toBe('빌드');
+    expect(await s.orchestra.review(l.id, r.id)).toMatch(/dist\/앱\.js/);
+    expect(await s.orchestra.review(l.id, r.id)).toContain(dir);
+    expect(await s.orchestra.merge(l.id, r.id, never())).toEqual({ state: 'nothing' });
+    expect((await s.post(`/api/runs/${r.id}/merge`)).status).toBe(409);
+    expect((await s.get(`/api/runs/${r.id}/changes`)).body).toEqual({ changes: [], more: 0 });
+    await s.close();
+    const again = await serve(b);
+    await again.orchestra.recover();
+    expect(again.orchestra.get(r.id)!.changes).toEqual(changes);
+    expect(fs.existsSync(dir)).toBe(true);
+    expect((await again.post(`/api/runs/${r.id}/discard`)).body).toEqual({ ok: true });
+    expect([fs.existsSync(dir), runsFile(b)]).toEqual([false, []]);
+  });
+  it('일부만 무시되면 변경과 같이 남은 파일도 알린다. 라이브러리뿐이면 폴더를 지운다', async () => {
+    const some = await ignoring([write('a.txt', '워커\n'), write('dist/x', 'x')]);
+    expect(some.r.changes).toMatchObject({ merge: 'pending', files: [{ path: 'a.txt' }], leftover: 1, left: { dir: some.dir, files: ['dist/x'] } });
+    const libs = await ignoring([write('__pycache__/a.pyc', 'x'), write('node_modules/m/i.js', 'x')]);
+    expect([libs.r.changes, fs.existsSync(libs.dir)]).toEqual([null, false]);
+    const both = await ignoring([write('a.txt', '워커\n'), write('__pycache__/a.pyc', 'x'), write('node_modules/m/i.js', 'x')]);
+    expect([both.r.changes!.leftover, both.r.changes!.left, fs.existsSync(both.dir)]).toEqual([0, undefined, false]);
+  });
+  it('옛 기록(leftover 만 있고 left 없음)은 켤 때 다시 센다. 폴더가 없어도 안 깨진다', async () => {
+    for (const [file, gone] of [['dist/x', false], ['node_modules/x', false], ['dist/x', true]] as const) {
+      const { b, s, r, dir } = await ignoring([write('a.txt', '워커\n'), write('dist/x', 'x')]);
+      await s.close();
+      const f = path.join(b.cfgDir, 'runs.json'), data = JSON.parse(fs.readFileSync(f, 'utf8'));
+      delete data.runs[0].run.changes.left;
+      fs.writeFileSync(f, JSON.stringify(data));
+      if (file !== 'dist/x') { fs.rmSync(path.join(dir, 'dist'), { recursive: true }); fs.mkdirSync(path.join(dir, 'node_modules')); fs.writeFileSync(path.join(dir, file), 'x'); }
+      if (gone) fs.rmSync(dir, { recursive: true });
+      const again = await serve(b);
+      await again.orchestra.recover();
+      const { changes } = again.orchestra.get(r.id)!;
+      expect([changes!.merge, changes!.leftover, changes!.left?.files, fs.existsSync(dir)], `${file} ${gone}`).toEqual(gone ? ['pending', 1, undefined, false] : file === 'dist/x' ? ['pending', 1, ['dist/x'], true] : ['pending', 0, undefined, false]);
+    }
+  });
+  it('폴더 열기: 남은 파일이 있을 때만 그 복사본 폴더를 연다', async () => {
+    const opened: string[][] = [];
+    const b = makeBox();
+    fs.writeFileSync(path.join(b.dir, '.gitignore'), 'dist/\n');
+    const s = await serve(b, {}, { launcher: async (c, kind) => { opened.push([kind, ...c.args]); return { ok: true }; } });
+    await s.hire();
+    const l = await s.lead(), r = await s.over((await s.give(l.id, [write('dist/x', 'x')])).id), none = await s.over((await s.give(l.id, [write('a.txt', '1')])).id);
+    expect(await s.post(`/api/runs/${r.id}/open`)).toEqual({ status: 200, body: { run: s.orchestra.get(r.id) } });
+    expect(opened).toEqual([['folder', copyDirOf(b, r.id)]]);
+    expect((await s.post(`/api/runs/${none.id}/open`)).status).toBe(409);
+    expect((await s.post('/api/runs/r-00000000/open')).status).toBe(404);
+    fs.rmSync(copyDirOf(b, r.id), { recursive: true });
+    expect((await s.post(`/api/runs/${r.id}/open`)).status).toBe(409);
+    expect(opened).toHaveLength(1);
+  });
+});
+
+describe('옮기지 못했을 때', () => {
+  it('잠긴 파일은 blocked 이고 충돌이 아니다. 지휘자도 그렇게 듣고, 풀린 뒤 다시 누르면 지워진다', async () => {
+    let locked = true;
+    const { b, s, l, id, get, merge } = await mergeable((step, f) => { if (locked && step === 'aside' && f === 'a.txt') throw busy(); });
+    const why = '다른 프로그램이 쓰고 있거나 권한이 없다', m = s.orchestra.merge(l.id, id, never());
+    const ask = await until(() => get().ask);
+    const r = await s.post(`/api/runs/${id}/reply`, { requestId: ask.requestId, action: 'allow' });
+    expect([r.status, r.body.run.changes]).toEqual([200, expect.objectContaining({ merge: 'pending', conflicts: [], blocked: { files: ['a.txt'], why }, stuck: null })]);
+    expect(await m).toEqual({ state: 'blocked', files: ['a.txt'], why });
+    expect(read(b, 'a.txt')).toBe('하나 고침\n');
+    // 이번에는 내용이 다르다: blocked 는 지워진다
+    locked = false;
+    fs.writeFileSync(path.join(b.dir, 'a.txt'), '사용자\n');
+    expect((await merge()).body.run.changes).toMatchObject({ blocked: null, conflicts: ['a.txt'] });
+    fs.writeFileSync(path.join(b.dir, 'a.txt'), '하나 고침\n');
+    expect((await merge()).body.run.changes).toMatchObject({ merge: 'merged', blocked: null, conflicts: [] });
+    locked = true;
+    const undo = await s.post(`/api/runs/${id}/undo`);
+    expect([undo.status, undo.body.run.changes]).toEqual([200, expect.objectContaining({ merge: 'merged', undoable: true, conflicts: [], blocked: { files: ['a.txt'], why } })]);
+    locked = false;
+    expect((await s.post(`/api/runs/${id}/undo`)).body.run.changes).toMatchObject({ merge: 'undone', blocked: null, conflicts: [] });
+  });
+
+  it('돌려놓지 못한 파일은 stuck 으로 남고, force 없이는 못 지우고, 다시 켜서 풀리면 지워진다', async () => {
+    let b!: Box, on = true;
+    const x = await mergeable((step, f) => { if (on && step === 'place' && f === '새.txt') { fs.writeFileSync(path.join(b.dir, 'a.txt'), '방금 저장\n'); throw busy(); } });
+    b = x.b;
+    const { changes } = (await x.merge()).body.run as RunInfo;
+    expect(changes).toMatchObject({ merge: 'pending', conflicts: [], stuck: { files: ['a.txt'], dir: expect.stringContaining(path.join('runs', x.id, 'before')) } });
+    expect(fs.readFileSync(path.join(changes!.stuck!.dir, 'a.txt'), 'utf8')).toBe('하나 고침\n');
+    on = false;
+    // 켤 때 사용자가 고친 파일은 두고, 그 일에 적는다(두 번 켜도 남는다)
+    let s = await x.reboot();
+    for (let i = 0; i < 2; i++) {
+      expect(s.orchestra.get(x.id)!.changes).toMatchObject({ merge: 'pending', stuck: { files: ['a.txt'] } });
+      expect(read(b, 'a.txt')).toBe('방금 저장\n');
+      await s.close();
+      s = await serve(b);
+      await s.orchestra.recover();
+    }
+    expect(await s.post(`/api/runs/${x.id}/discard`)).toMatchObject({ status: 409, body: { reason: 'unmerged' } });
+    fs.writeFileSync(path.join(b.dir, 'a.txt'), '하나 고침\n');
+    await s.close();
+    s = await serve(b);
+    await s.orchestra.recover();
+    expect(s.orchestra.get(x.id)!.changes).toMatchObject({ merge: 'pending', stuck: null, blocked: null });
+  });
+
+  it('합친 일이 stuck 이면 오래돼도 정리하지 않고, 지우기는 force 로만 된다', async () => {
+    const x = await mergeable();
+    await x.merge();
+    const { commit } = runsFile(x.b)[0], file = path.join(x.b.cfgDir, 'runs', x.id, `merge-${commit.slice(0, 12)}.json`);
+    // 되돌리다 멈췄고, 그 사이 사용자가 고쳤다
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), state: 'undoing' }));
+    fs.writeFileSync(path.join(x.b.dir, 'a.txt'), '사용자\n');
+    const s = await x.reboot((rec) => { rec.run.changes.merge = 'by-hand'; rec.run.endedAt -= (KEEP_DAYS + 1) * 86400000; });
+    expect(s.orchestra.get(x.id)!.changes).toMatchObject({ merge: 'by-hand', stuck: { files: ['a.txt'] } });
+    expect(await s.post(`/api/runs/${x.id}/discard`)).toEqual({ status: 409, body: { error: '원래대로 돌려놓지 못한 파일이 있다', reason: 'unmerged' } });
+    expect((await s.post(`/api/runs/${x.id}/discard`, { force: true })).body).toEqual({ ok: true });
+    expect([fs.existsSync(path.dirname(file)), read(x.b, 'a.txt')]).toEqual([false, '사용자\n']);
+  });
+
+  it('하다 만 되돌리기를 켤 때 마치면 undone 이다', async () => {
+    const x = await mergeable();
+    await x.merge();
+    const { commit } = runsFile(x.b)[0], file = path.join(x.b.cfgDir, 'runs', x.id, `merge-${commit.slice(0, 12)}.json`);
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), state: 'undoing' }));
+    const s = await x.reboot();                              // op 가 지워진 채여도
+    expect(s.orchestra.get(x.id)!.changes).toMatchObject({ merge: 'undone', undoable: false, stuck: null });
+    expect([read(x.b, 'a.txt'), has(x.b, '새.txt')]).toEqual(['하나 고침\n', false]);
+  });
+});
+
 describe('끄고 다시 켜기', () => {
   it('끄면 프로세스가 안 남고, 다시 켜면 server-closed 이며 변경이 그대로다. 두 번 켜도 같다', async () => {
     const b = makeBox();
@@ -561,6 +722,71 @@ describe('끄고 다시 켜기', () => {
     await s.orchestra.recover();
     expect(s.orchestra.get(r.id)).toMatchObject({ changes: { merge: 'pending' }, notes: [expect.stringContaining('합치기 전으로 돌려놓았다')] });
     expect(runsFile(b)[0].op).toBeNull();
+  });
+
+  // 반쯤 합치다 죽은 것: a.txt 만 워커의 것이다
+  async function crashed() {
+    const x = await mergeable();
+    await x.merge();
+    const { commit } = runsFile(x.b)[0], file = path.join(x.b.cfgDir, 'runs', x.id, `merge-${commit.slice(0, 12)}.json`);
+    const crash = (rec: any) => {
+      if (rec.run.id !== x.id) return;
+      fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), state: 'applying' }));
+      fs.rmSync(path.join(x.b.dir, '새.txt'), { force: true });
+      rec.op = 'merge';
+      Object.assign(rec.run.changes, { merge: 'pending', undoable: false });
+    };
+    return { ...x, crash, state: () => JSON.parse(fs.readFileSync(file, 'utf8')).state };
+  }
+  it('다른 서버가 합치는 중이면 op 를 남기고 돌려놓았다고 하지 않는다. 그동안 눌러도 먼저 돌려놓는다. 다음에 켤 때 한다', async () => {
+    const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    onCleanup(async () => { other.kill('SIGKILL'); });
+    for (const press of [false, true]) {
+      const x = await crashed();
+      let s = await x.reboot((rec) => x.crash(rec));
+      expect(s.orchestra.get(x.id)!.notes).toEqual(['합치는 도중에 Plenum 이 꺼져서 합치기 전으로 돌려놓았다']);
+      await s.close();
+      // 같은 일을 다시 망가뜨리고, 이번에는 살아 있는 다른 서버의 합치는 일을 더한다
+      const file = path.join(x.b.cfgDir, 'runs.json'), data = JSON.parse(fs.readFileSync(file, 'utf8'));
+      x.crash(data.runs[0]);
+      fs.writeFileSync(path.join(x.b.dir, 'a.txt'), '워커\n');
+      data.runs[0].run.notes = [];
+      data.runs.push({ ...structuredClone(data.runs[0]), run: { ...data.runs[0].run, id: 'r-0000000f' }, owner: { pid: other.pid, start: null } });
+      fs.writeFileSync(file, JSON.stringify(data));
+      s = await serve(x.b);
+      await s.orchestra.recover();
+      expect([x.state(), read(x.b, 'a.txt'), s.orchestra.get(x.id)!.notes, runsFile(x.b).find((v) => v.run.id === x.id).op]).toEqual(['applying', '워커\n', [], 'merge']);
+      if (press) {
+        const { ask } = await s.orchestra.askMerge(x.id);
+        expect((await s.post(`/api/runs/${x.id}/reply`, { requestId: ask!.requestId, action: 'allow' })).body.run.changes).toMatchObject({ merge: 'merged', stuck: null });
+        expect((await s.post(`/api/runs/${x.id}/undo`)).body.run.changes).toMatchObject({ merge: 'undone' });
+      } else {
+        await s.close();
+        fs.writeFileSync(file, JSON.stringify({ version: 1, runs: runsFile(x.b).filter((v) => v.run.id === x.id) }));
+        s = await serve(x.b);
+        await s.orchestra.recover();
+        expect([x.state(), s.orchestra.get(x.id)!.notes, runsFile(x.b)[0].op]).toEqual(['undone', ['합치는 도중에 Plenum 이 꺼져서 합치기 전으로 돌려놓았다'], null]);
+      }
+      expect([read(x.b, 'a.txt'), has(x.b, '새.txt')]).toEqual(['하나 고침\n', false]);
+    }
+  });
+  it('프로젝트 폴더가 없으면 그대로 두고 한 번만 알린다. 다시 보이면 돌려놓고 그 말을 지운다', async () => {
+    const x = await crashed(), away = path.join(x.b.root, '뺀 USB');
+    let s = await x.reboot((rec) => { x.crash(rec); fs.renameSync(x.b.dir, away); });
+    for (let i = 0; i < 2; i++) {
+      expect(s.orchestra.get(x.id)).toMatchObject({ changes: { merge: 'pending' }, notes: [expect.stringContaining('폴더가 없어서')] });
+      expect([x.state(), runsFile(x.b)[0].op]).toEqual(['applying', 'merge']);
+      expect(await s.post(`/api/runs/${x.id}/discard`)).toMatchObject({ status: 409, body: { reason: 'unmerged' } });
+      await s.close();
+      s = await serve(x.b);
+      await s.orchestra.recover();
+    }
+    await s.close();
+    fs.renameSync(away, x.b.dir);
+    s = await serve(x.b);
+    await s.orchestra.recover();
+    expect(s.orchestra.get(x.id)).toMatchObject({ changes: { merge: 'pending', stuck: null }, notes: ['합치는 도중에 Plenum 이 꺼져서 합치기 전으로 돌려놓았다'] });
+    expect([x.state(), runsFile(x.b)[0].op, read(x.b, 'a.txt')]).toEqual(['undone', null, '하나 고침\n']);
   });
 
   it('오래된 것은 합친 것만 정리한다', async () => {

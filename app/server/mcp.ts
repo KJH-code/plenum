@@ -13,6 +13,7 @@ const BODY_MAX = 1024 * 1024;
 const PING_MS = 15000;
 const HEAD = 4000, TAIL = 2000;                 // 워커의 마지막 말
 const FILES = 50;
+const LEFT_FILES = 10;
 export const REVIEW_MAX = 60000;
 
 export const INSTRUCTIONS = 'Plenum lets you hand tasks to other AI workers that the user registered. Use it when the user asks to delegate, split work, run things in parallel, or names a worker. '
@@ -58,8 +59,20 @@ export function shorten(s: string): string {
   return `${s.slice(0, a)}\n[... ${b - a} characters left out; the user can read all of it in Plenum ...]\n${s.slice(b)}`;
 }
 const seconds = (r: RunInfo) => Math.max(0, Math.round(((r.endedAt ?? Date.now()) - r.startedAt) / 1000));
+// 합치기에 안 들어가는 파일과, 원래대로 돌려놓지 못한 파일. 없으면 빈 것
+function extras(c: RunInfo['changes'] | undefined): Record<string, unknown> {
+  return {
+    ...(c?.leftover ? { left_out: {
+      count: c.leftover, files: (c.left?.files ?? []).slice(0, LEFT_FILES), ...(c.left ? { folder: c.left.dir } : {}),
+      why: 'Git ignores these files, so merging does not bring them into the project. They exist only in this folder. If the user needs them, tell the user and copy them from there.',
+    } } : {}),
+    ...(c?.stuck ? { not_restored: { files: c.stuck.files.slice(0, FILES), originals: c.stuck.dir, why: 'A merge or undo failed partway and Plenum could not put these project files back. Their original content is in the `originals` folder. Tell the user.' } } : {}),
+  };
+}
 function nextOf(r: RunInfo): string {
   const merge = r.changes?.merge;
+  if (r.changes?.stuck) return 'Some project files are not in their original state (see not_restored). Tell the user before you do anything else with this run.';
+  if (merge === 'none') return 'It changed nothing that can be merged. Its files exist only in the separate copy (see left_out).';
   if (merge === 'pending' || merge === 'undone') return `The project is unchanged so far. Call review_run, then merge_run.${r.state === 'done' ? '' : ' The work may be incomplete.'}`;
   if (merge === 'merged') return 'Already merged into the project.';
   if (merge === null) return 'This worker wrote directly in the project folder. Check the files there; there is nothing to merge.';
@@ -76,7 +89,7 @@ export function finishedRun(r: RunInfo): Record<string, unknown> {
   const files = r.changes?.files ?? [];
   return {
     run: r.id, worker: r.worker, title: r.title, state: r.state, ...(r.reason ? { reason: r.reason } : {}), seconds: seconds(r), message: r.message === null ? null : shorten(r.message),
-    files: files.slice(0, FILES).map((f) => (f.from ? `${f.op} ${f.from} -> ${f.path}` : `${f.op} ${f.path}`)), ...(files.length > FILES ? { more_files: files.length - FILES } : {}),
+    files: files.slice(0, FILES).map((f) => (f.from ? `${f.op} ${f.from} -> ${f.path}` : `${f.op} ${f.path}`)), ...(files.length > FILES ? { more_files: files.length - FILES } : {}), ...extras(r.changes),
     ...(r.notes.length ? { notes: r.notes } : {}), next: nextOf(r),
   };
 }
@@ -87,15 +100,15 @@ function runningRun(r: RunInfo): Record<string, unknown> {
     ...(asks ? { next: 'This worker needs an answer from the user. Tell the user to answer the card in the panel of delegated tasks in Plenum, then call wait_workers again.' } : {}),
   };
 }
-function mergeText(r: MergeResult): Record<string, unknown> {
+function mergeText(r: MergeResult, changes?: RunInfo['changes']): Record<string, unknown> {
   switch (r.state) {
-    case 'merged': return { state: 'merged', next: 'The changes are in the project now. Check that they work together with the rest.' };
+    case 'merged': return { state: 'merged', ...extras(changes), next: 'The changes are in the project now. Check that they work together with the rest.' };
     case 'denied': return { state: 'denied', next: 'The user refused. The project is unchanged. Ask the user what to change instead of merging again.' };
-    case 'nothing': return { state: 'nothing', next: 'This run has no changes to merge.' };
+    case 'nothing': return { state: 'nothing', ...extras(changes), next: 'This run has no changes to merge.' };
     case 'waiting_for_user': return { state: 'waiting_for_user', next: 'The user has not answered the merge card yet. Tell the user it is waiting in Plenum, then call merge_run again to keep waiting.' };
     case 'blocked': return {
-      state: 'blocked', files: r.files, reason: r.why,
-      next: 'Nothing was merged, because Plenum could not move these files. This is not a content conflict, so do not merge by hand. Tell the user the reason, and call merge_run again after they fix it.',
+      state: 'blocked', files: r.files, reason: r.why, ...extras(changes?.stuck ? { ...changes, leftover: 0 } : null),
+      next: changes?.stuck ? 'The merge failed partway, and some project files could not be put back (see not_restored). Do not edit those files yourself. Tell the user the reason, and call merge_run again after they fix it.' : 'Nothing was merged, because Plenum could not move these files. This is not a content conflict, so do not merge by hand. Tell the user the reason, and call merge_run again after they fix it.',
     };
     case 'conflict': return {
       state: 'conflict', files: r.files,
@@ -135,7 +148,7 @@ async function callTool(name: string, a: Args, chatId: string, orchestra: Orches
       const start = at(text, from), end = at(text, Math.min(text.length, start + REVIEW_MAX));
       return { value: end < text.length ? `${text.slice(start, end)}\n[... cut at character ${end} of ${text.length}. Call review_run again with ${file ? 'the same `file` and ' : ''}\`from\`: ${end} to continue${file ? '' : ', or with `file` to see one file'} ...]` : text.slice(start) };
     }
-    case 'merge_run': return { value: mergeText(await orchestra.merge(chatId, need('run'), signal)) };
+    case 'merge_run': { const run = need('run'), r = await orchestra.merge(chatId, run, signal); return { value: mergeText(r, orchestra.get(run.trim())?.changes) }; }
     case 'stop_worker': {
       const { id } = orchestra.own(chatId, need('run'));
       const r = await orchestra.stop(id, 'leader');

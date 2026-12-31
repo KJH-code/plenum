@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import type { RunInfo } from '../server/chatTypes.ts';
 import { finishedRun, REVIEW_MAX, shorten, TOOLS } from '../server/mcp.ts';
 import { MCP_TOOLS } from '../server/chat.ts';
+import { createCopies } from '../server/copies.ts';
 import { steps } from './fakeacp.ts';
 import { makeBox, mcpCall, runsFile, serve, until, write, type Box, type Srv } from './orchbox.ts';
 
@@ -98,6 +99,37 @@ describe('도구', () => {
     await s.orchestra.reply(run, ask.requestId, 'allow');
     expect((await m).value).toMatchObject({ state: 'merged' });
     expect(fs.readFileSync(path.join(b.dir, '새.txt'), 'utf8')).toBe('새로\n');
+  });
+  it('합치기에 안 들어가는 파일을 알린다: 끝난 결과, 합친 답, 합칠 것이 없는 답', async () => {
+    const { b, s, l } = await box();
+    fs.writeFileSync(path.join(b.dir, '.gitignore'), 'dist/\n');
+    const give = async (list: Record<string, unknown>[]) => { const { run } = (await tool(l, 'start_worker', task(list))).value; return { run, done: (await tool(l, 'wait_workers')).value.finished[0], dir: path.join(b.cfgDir, 'copies', run) }; };
+    const some = await give([write('새.txt', '새로'), ...Array.from({ length: 12 }, (_, i) => write(`dist/${i + 10}`, 'x'))]);
+    const left = { count: 12, files: Array.from({ length: 10 }, (_, i) => `dist/${i + 10}`), folder: some.dir, why: expect.stringMatching(/Git ignores.*does not bring them/) };
+    expect(some.done).toMatchObject({ files: ['add 새.txt'], left_out: left, next: expect.stringContaining('review_run') });
+    const m = tool(l, 'merge_run', { run: ` ${some.run} ` }), ask = await until(() => s.orchestra.get(some.run)!.ask);
+    await s.orchestra.reply(some.run, ask.requestId, 'allow');
+    expect((await m).value).toMatchObject({ state: 'merged', left_out: left });
+    const only = await give([write('dist/앱.js', 'x')]);
+    expect(only.done).toMatchObject({ files: [], left_out: { count: 1, files: ['dist/앱.js'], folder: only.dir }, next: expect.stringMatching(/nothing that can be merged/) });
+    expect((await tool(l, 'review_run', { run: only.run })).value).toContain(only.dir);
+    expect((await tool(l, 'merge_run', { run: only.run })).value).toMatchObject({ state: 'nothing', left_out: { count: 1 } });
+    expect((await give([write('b.txt', 'x')])).done).not.toHaveProperty('left_out');
+  });
+  it('옮기지 못하면 blocked, 돌려놓지도 못했으면 그 파일과 원래 내용이 있는 폴더를 말한다', async () => {
+    let hit = (): void => {};
+    const b = makeBox(), s = await serve(b, { copies: createCopies({ cfgDir: b.cfgDir, env: b.env, onStep: (step, f) => { if (step === 'place' && f === '새.txt') hit(); } }) });
+    await s.hire();
+    const l = await s.lead(), { run } = (await tool(l, 'start_worker', task([write('a.txt', '워커'), write('새.txt', '새로')]))).value;
+    await tool(l, 'wait_workers');
+    const merge = async () => { const m = tool(l, 'merge_run', { run }), ask = await until(() => s.orchestra.get(run)!.ask); await s.orchestra.reply(run, ask.requestId, 'allow'); return (await m).value; };
+    const busy = () => { throw Object.assign(new Error('x'), { code: 'EBUSY' }); };
+    hit = busy;
+    const plain = await merge();
+    expect(plain).toEqual({ state: 'blocked', files: ['새.txt'], reason: '다른 프로그램이 쓰고 있거나 권한이 없다', next: expect.stringMatching(/not a content conflict/) });
+    hit = () => { fs.writeFileSync(path.join(b.dir, 'a.txt'), '방금 저장'); busy(); };
+    expect(await merge()).toMatchObject({ state: 'blocked', files: ['새.txt', 'a.txt'], not_restored: { files: ['a.txt'], originals: s.orchestra.get(run)!.changes!.stuck!.dir }, next: expect.stringMatching(/could not be put back/) });
+    expect(finishedRun(s.orchestra.get(run)!)).toMatchObject({ not_restored: { files: ['a.txt'] }, next: expect.not.stringContaining('unchanged') });
   });
   it('잘못된 부탁은 isError 와 다음에 할 일', async () => {
     const { s, l } = await box(), bad = async (name: string, args: unknown) => { const r = await tool(l, name, args); expect(r.isError, name).toBe(true); return r.value; };

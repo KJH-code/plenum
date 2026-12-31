@@ -43,8 +43,8 @@ export function makeBox(extra: Record<string, string> = {}) {
 }
 export type Box = ReturnType<typeof makeBox>;
 
-export async function serve(b: Box, orchestraOptions: ServerOptions['orchestraOptions'] = {}) {
-  const srv = await inProcess({ cfgDir: b.cfgDir, env: b.env, claudeHome: b.claudeHome, orchestraOptions: { activityMs: 0, ...orchestraOptions } });
+export async function serve(b: Box, orchestraOptions: ServerOptions['orchestraOptions'] = {}, more: Pick<ServerOptions, 'launcher'> = {}) {
+  const srv = await inProcess({ cfgDir: b.cfgDir, env: b.env, claudeHome: b.claudeHome, ...more, orchestraOptions: { activityMs: 0, ...orchestraOptions } });
   const { chats, orchestra } = srv.handler;
   let closed = false;
   const close = async () => { if (closed) return; closed = true; await orchestra.shutdown(3000); await chats.shutdownAll(); await srv.close(); };
