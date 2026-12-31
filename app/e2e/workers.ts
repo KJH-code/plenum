@@ -311,6 +311,9 @@ try {
   const before = await titles();
   await talk('닫았다 다시');
   assert.deepEqual(await titles(), before, '닫았다 이어하기');
+  // 못 받은 결과는 이어서 한 대화가 한 번 받고, 이미 받은 것(자막 당기기)은 다시 안 받는다
+  const missed = (await tool('wait_workers')).finished.map((r: any) => r.title);
+  assert.ok(missed.includes('닫을 때 돌던 일') && !missed.includes('자막 당기기'), missed.join());
   assert.equal((await tool('wait_workers')).finished.length, 0);
   pass('(8) 합친 뒤 고친 파일은 되돌리지 않고 이유를 보임, 파일 103개 마저 보기, 대화를 닫으면 같이 멈추고 이어하면 그대로');
   await server.stop();
@@ -345,6 +348,55 @@ try {
   assert.equal(read('바로.md'), '바로\n');
   assert.deepEqual(await row('바로 쓸 일').locator('.r-acts button').allInnerTexts(), ['지우기']);
   pass('(9) git 없음, 지휘는 Claude: 하지 않기 → 안 씀, 바로 쓰게 하기 → 네 폴더에 바로 씀');
+
+  await server.stop();
+
+  // ── (10) 등록하기 전에 연 대화 → 등록 → 같은 대화에서 맡기기 ──
+  const cfg3 = path.join(root, '설정 셋');
+  config(cfg3);
+  server = await spawnServer({ ...envOf(cfg3, WITH_GIT), FAKE_ACP_LINGER: '1500' });   // 진짜 Codex 는 닫는 데 2초쯤 걸린다
+  await page.context().close();
+  page = await open();
+  await page.goto(`${server.url}#/project/p1/new`);
+  await page.locator('.ai-cards[data-checking=false]').waitFor(T);
+  await page.getByRole('radio', { name: 'Codex', exact: true }).check();
+  const opens = () => acp.stdin().filter((x) => x.method === 'session/new' || x.method === 'session/load').length;
+  const send = async (text: string) => { await page.locator('#composer').fill(text); await btn(page.locator('.composer'), '보내기').click(); };
+  const still = () => page.locator('[data-testid=chat-status][data-state=idle]').waitFor({ state: 'attached', ...T });
+  const bubbles = () => page.locator('.bubble').allInnerTexts();
+  await send('등록하기 전에 연 대화');
+  await still();
+  await page.goto(`${server.base}/#/settings/helpers`);
+  await btn(page, 'AI 추가').click(T);
+  await btn(page.getByTestId('helper-form'), '시험하고 추가').click(T);
+  await page.getByTestId('helper').waitFor(T);
+  await page.getByText('이미 열려 있는 대화에서도 다음 글부터').waitFor(T);
+  await page.goto(`${server.base}/#/project/p1/new`);
+  await page.getByTestId('session-row').filter({ hasText: '등록하기 전에 연 대화' }).click();
+  await still();
+  const at = page.url(), n = opens();
+  await send('이제 코덱스한테 맡겨');
+  await page.getByTestId('posting').waitFor(T);
+  assert.equal(await page.locator('#composer').inputValue(), '이제 코덱스한테 맡겨', '보내는 동안 쓴 글이 사라졌다');
+  assert.equal(await page.locator('#new-model').count(), 0, '보내는 동안 모델 고르기가 깜빡인다');
+  assert.equal(await page.getByTestId('chat-status').innerText(), '작업 중');
+  await shot('6-reopening');
+  await page.getByTestId('posting').waitFor({ state: 'detached', ...T });
+  await until(() => opens() === n + 1, '같은 세션을 다시 엶');
+  await until(async () => (await bubbles()).length === 2, '보낸 글이 보임');
+  await still();
+  assert.deepEqual(await bubbles(), ['등록하기 전에 연 대화', '이제 코덱스한테 맡겨']);
+  assert.equal(await page.locator('#composer').inputValue(), '');
+  assert.notEqual(page.url(), at);
+  lead = lastOpened()!;
+  await give('등록하고 맡긴 일', [edit('등록.md', '', 'x\n'), { say: '했다' }]);
+  await state('등록하고 맡긴 일', '끝남');
+  await page.reload();
+  await panel().waitFor(T);
+  await until(async () => (await bubbles()).length === 2, '새로고침해도 한 번씩');
+  assert.deepEqual(await bubbles(), ['등록하기 전에 연 대화', '이제 코덱스한테 맡겨']);
+  assert.equal(await page.getByTestId('session-row').filter({ hasText: '등록하기 전에 연 대화' }).count(), 1);
+  pass('(10) 등록하기 전에 연 대화: 글을 보내면 조용히 이어지고, 기록은 한 번씩 보이고, 맡길 수 있다');
 
   assert.deepEqual(errors, []);
   // 서버를 다시 켜면 옛 채팅의 이벤트는 404 다. 화면은 그것으로 채팅이 끝난 것을 안다

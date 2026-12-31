@@ -64,7 +64,7 @@ export function Helpers({ ais, limits, aiLimits }: { ais: Ais; limits: Limits | 
               );
             })}
           </ul>
-          <p className="hint">켜 둔 AI만 일을 맡는다. 이미 열려 있는 대화는 다음에 이어서 할 때부터 바뀐 것을 쓴다.</p>
+          <p className="hint">켜 둔 AI만 일을 맡는다. 바꾼 것은 이미 열려 있는 대화에서도 다음 글부터 쓴다.</p>
         </>
       )}
     </>

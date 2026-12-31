@@ -17,7 +17,7 @@ import { changesOf } from './provider/changes.ts';
 import { createClaudeDriver, HOOK_MARK, limitsFromUsage, type ClaudeDriver } from './provider/claude.ts';
 import { APP_DIR, APP_VERSION, claudeCommand, loadOptionTable, loadProviders, type ProviderConfig } from './provider/config.ts';
 import { rememberModels } from './provider/detect.ts';
-import type { LimitWindow as MeterWindow, ProviderEvent } from './provider/events.ts';
+import type { LimitWindow as MeterWindow, Memory, ProviderEvent } from './provider/events.ts';
 import { launchFor, pidMatch, programFor } from './provider/launch.ts';
 import { sandboxConfig } from './provider/sandbox.ts';
 import { claudeCaps, type ClaudeCaps } from './claudecaps.ts';
@@ -58,6 +58,8 @@ export interface ChatManager extends ChatRegistry {
   start(project: { id: string; path: string }, opts: StartOptions, internal?: StartInternal): Promise<StartResult>;
   respond(chatId: string, reply: CardReply): ChatInfo;
   send(chatId: string, text: string): { chat: ChatInfo; warnings: string[] };
+  // 화면의 보내기. 도구 없이 뜬 쉬는 채팅인데 이제 도구를 붙일 수 있으면, 닫고 같은 세션을 새 채팅으로 이어서 보낸다 → chat.chatId 가 다르다
+  say(chatId: string, text: string): Promise<{ chat: ChatInfo; warnings: string[] }>;
   interrupt(chatId: string): ChatInfo;
   subscribe(chatId: string, afterSeq: number, listener: (ev: ChatEvent) => void): () => void;
   list(projectId: string): ChatInfo[];
@@ -85,6 +87,7 @@ const ACP_VALUE_RE = /^[\w.\-:/@+[\]]{1,200}$/;
 const CONCURRENT = '같은 프로젝트에서 응답 중인 세션이 있다 — 같은 파일을 동시에 고칠 수 있다';
 const SHUTDOWN_CAP_MS = 10000;
 const START_TIMEOUT_MS = 30000;
+const SETTLE_MS = 3000;                                    // 도는 중에 보낸 글이 있으면 턴이 끝난 뒤 이만큼은 claude 가 그 글로 새 턴을 열 수 있다
 const FAILED_CLOSE_MS = 3000;                              // 시작하지 못한 프로세스가 스스로 끝나기를 기다리는 시간(codex-acp 는 약 2초)
 export const LIMIT_UNKNOWN_RESET = '사용 한도에 걸렸다는 신호가 왔지만 리셋 시각을 모른다 — 보내기는 막지 않는다';
 const CARD_PENDING = '답을 기다리는 카드가 있다 — 그 채팅에서 먼저 답하기';
@@ -130,6 +133,10 @@ interface Chat {
   hookFile?: string;                                       // 폴더 훅 설정 파일(끝나면 지운다)
   mcpFile?: string;                                        // 도구 서버 설정 파일(mcpReady 나 끝날 때 지운다)
   worker: StartInternal | null;                            // 맡긴 일을 하는 채팅
+  tools: boolean;                                          // 도구 서버를 붙여서 띄웠다(붙이려고 했다). 도구는 띄울 때만 붙는다
+  asked: Pick<StartOptions, 'model' | 'effort'>;           // 띄울 때 고른 것
+  midTurn: boolean;                                        // 이번 턴이 도는 중에 글을 더 보냈다
+  settledAt: number;                                       // 이 시각 전에는 쉬는 것으로 보지 않는다
   marked: string | null;                                   // sessions.json 에 워커라고 적은 세션
   stderr: string;
 }
@@ -272,6 +279,7 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
   cleanupHookFiles(cfgDir);
   removeJson(mcpDir(cfgDir));
   const chats = new Map<string, Chat>();
+  let stopping = false;                                    // 끄는 중. 닫고 다시 띄우던 채팅을 새로 띄우지 않는다
   const globalListeners = new Set<(chat: ChatInfo, ev: ChatEvent) => void>();
   let limits: Limits | null = readLimits(cfgDir);
   const providerLimits = readProviderLimits(cfgDir);
@@ -482,6 +490,7 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
           const message = ev.startFailed === 'login' ? `${c.provider.name} 로그인이 필요하다${hint ? ` — ${hint} 을 하고 다시 시작한다` : ''}` : ev.text ?? `${c.provider.name} 의 턴이 오류로 끝났다`;
           emit(c, { type: 'notice', level: 'error', code: 'other', message });
         }
+        if (c.midTurn) { c.midTurn = false; c.settledAt = Date.now() + SETTLE_MS; }
         // 턴이 끝났으니 AI 가 더 기다리지 않는다
         cancelPending(c);
         if (ev.startFailed) { abandon(c); return; }        // 이 프로세스로는 채팅할 수 없다
@@ -570,7 +579,8 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
   }
 
   // effort 를 주면 이 claude 가 --effort 를 아는지 먼저 본다(노트북 2.1.248 에는 없을 수 있다). 나머지는 startNow 가 동기로
-  async function start(project: { id: string; path: string }, opts: StartOptions, internal?: StartInternal): Promise<StartResult> {
+  // memory: 같은 대화의 앞 채팅이 기억하던 것(reopen)
+  async function start(project: { id: string; path: string }, opts: StartOptions, internal?: StartInternal, memory?: Memory): Promise<StartResult> {
     const provider = providerOf(opts?.provider);
     if (internal) {
       // 권한을 약속할 수 없는 AI 는 띄우지 않는다
@@ -593,13 +603,15 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
       clearTimeout(timer);
     }
     if (provider.cfg && typeof opts?.resume === 'string') await deps.released(opts.resume);
-    return startNow(project, opts, provider, !!caps && caps.found && caps.hookEvents, internal ?? null);
+    const live = typeof opts?.resume === 'string' ? liveBySession(opts.resume) : null;
+    if (live && typeof opts.text === 'string' && opts.text.trim() && lacksTools(live)) return { ...await reopen(live, opts.text), forwarded: true };
+    return startNow(project, opts, provider, !!caps && caps.found && caps.hookEvents, internal ?? null, memory);
   }
 
   interface Started { child: ChildProcess; driver: ClaudeDriver | AcpDriver; hook: { nonce: string; path: string } | null; mcpFile?: string; warns: string[]; pidOpts: { kind: PidKind; match?: string } }
   type Picked = Pick<StartOptions, 'model' | 'effort' | 'resume'>;
-  interface Role { worker: StartInternal | null; mcp: LeaderMcp | null } // 맡긴 일을 하는 채팅이면 worker, 일을 맡길 수 있는 채팅이면 mcp
-  function launchClaude(project: { path: string }, chatId: string, { model, effort, resume }: Picked, hookEvents: boolean, { worker, mcp }: Role): Started {
+  interface Role { worker: StartInternal | null; mcp: LeaderMcp | null; memory?: Memory } // 맡긴 일을 하는 채팅이면 worker, 일을 맡길 수 있는 채팅이면 mcp
+  function launchClaude(project: { path: string }, chatId: string, { model, effort, resume }: Picked, hookEvents: boolean, { worker, mcp, memory }: Role): Started {
     const command = claudeCommand(cfgDir);
     const claudeEnv = { ...env, ...command.env };
     const resolved = resolveCommand(command.bin, claudeEnv, platform);
@@ -630,10 +642,10 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
         windowsHide: true, windowsVerbatimArguments: !!cmd.verbatim, detached: platform !== 'win32',
       });
     } catch (e) { dropFiles(); throw e; }
-    return { child, driver: createClaudeDriver({ hookNonce: hook?.nonce ?? null }), hook, ...(mcpFile ? { mcpFile } : {}), warns, pidOpts: { kind: 'claude', ...(hook || mcpFile ? { match: `${chatId}.json` } : {}) } }; // 두 설정 파일 모두 이 이름이다
+    return { child, driver: createClaudeDriver({ hookNonce: hook?.nonce ?? null, memory }), hook, ...(mcpFile ? { mcpFile } : {}), warns, pidOpts: { kind: 'claude', ...(hook || mcpFile ? { match: `${chatId}.json` } : {}) } }; // 두 설정 파일 모두 이 이름이다
   }
 
-  function launchAcp(project: { path: string }, cfg: ProviderConfig, chatId: string, { model, effort, resume }: Picked, { worker, mcp }: Role): Started {
+  function launchAcp(project: { path: string }, cfg: ProviderConfig, chatId: string, { model, effort, resume }: Picked, { worker, mcp, memory }: Role): Started {
     const l = launchFor(cfg, { env: mcp ? withLocalDirect(chatEnv(env), platform) : chatEnv(env), platform, chatId });
     if ('problem' in l) throw new UserError(400, l.hint);
     const cwd = worker?.cwd ?? project.path;
@@ -645,12 +657,12 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
     });
     const permissionMode = worker ? cfg.workerModes![worker.permission === 'read' ? 'read' : 'write'] : cfg.permissionMode;
     const mcpServers: AcpMcpServer[] = mcp ? [{ type: 'http', name: MCP_NAME, url: mcp.url, headers: [{ name: MCP_KEY_HEADER, value: mcp.key }] }] : [];
-    const driver = createAcpDriver({ provider: cfg.name, cwd, resume, model, effort, permissionMode, mcpServers, options: loadOptionTable(cfg.id), appVersion: APP_VERSION });
+    const driver = createAcpDriver({ provider: cfg.name, cwd, resume, model, effort, permissionMode, mcpServers, options: loadOptionTable(cfg.id), memory, appVersion: APP_VERSION });
     return { child, driver, hook: null, warns: [], pidOpts: { kind: 'acp', match: pidMatch(cfg, l, chatId) } };
   }
 
   // hookEvents: 이 claude 가 --include-hook-events 를 안다(claudecaps). 모르면 폴더 훅을 안 붙인다 → 폴더를 몰라 자동 허용이 저절로 꺼진다
-  function startNow(project: { id: string; path: string }, opts: StartOptions, provider: ChatProvider, hookEvents: boolean, worker: StartInternal | null): StartResult {
+  function startNow(project: { id: string; path: string }, opts: StartOptions, provider: ChatProvider, hookEvents: boolean, worker: StartInternal | null, memory?: Memory): StartResult {
     const { cfg } = provider;
     const text = typeof opts.text === 'string' ? opts.text : '';
     if (!text.trim()) throw new UserError(400, '보낼 글이 비어 있다');
@@ -678,7 +690,7 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
     }
     const limitWarnings = gate(provider);
     const chatId = randomUUID();
-    const role: Role = { worker, mcp: worker ? null : deps.leaderMcp?.(chatId) ?? null }; // 워커에게는 도구를 주지 않는다: 워커가 다시 워커를 못 부른다
+    const role: Role = { worker, mcp: worker ? null : deps.leaderMcp?.(chatId) ?? null, memory }; // 워커에게는 도구를 주지 않는다: 워커가 다시 워커를 못 부른다
     const started = cfg ? launchAcp(project, cfg, chatId, { model, effort, resume }, role) : launchClaude(project, chatId, { model, effort, resume }, hookEvents, role);
     const { child, driver, hook, mcpFile, warns, pidOpts } = started;
     let resolveExited!: () => void;
@@ -689,7 +701,7 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
         title: resume ? null : oneLine(text, 80), startedAt, lastAt: startedAt, turnAt: startedAt,
         ...(worker ? { worker: { ...worker.worker } } : {}),
       },
-      worker, marked: null, projectId: project.id, cwd: worker?.cwd ?? project.path, child, events: [], listeners: new Set(), cards: new Map(), workers: new Map(),
+      worker, tools: role.mcp !== null, asked: { model, effort }, midTurn: false, settledAt: 0, marked: null, projectId: project.id, cwd: worker?.cwd ?? project.path, child, events: [], listeners: new Set(), cards: new Map(), workers: new Map(),
       provider, driver, acp: driver.kind === 'acp' ? driver as AcpDriver : null, ...(hook ? { hookFile: hook.path } : {}), ...(mcpFile ? { mcpFile } : {}), resume: resume ?? null, early: cfg ? null : [], unsent: [], closing: null, exited: new Promise<void>((r) => { resolveExited = r; }), stderr: '',
     };
     chats.set(chatId, c);
@@ -825,12 +837,33 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
     const c = must(chatId);
     if (typeof text !== 'string' || !text.trim()) throw new UserError(400, '보낼 글이 비어 있다');
     if (c.info.state === 'ended') throw new UserError(409, '채팅이 끝났다 — 새로 시작하거나 이어하기', ENDED);
-    const limitWarnings = gate(c.provider);
+    const limitWarnings = gate(c.provider), busy = c.info.state !== 'idle';
     sendUser(c, text);
+    if (busy) c.midTurn = true;
     setState(c, pendingCount(c) ? 'waiting' : 'running');
     warnLimit(c, limitWarnings);
     const warnings = [...limitWarnings, ...concurrent(c)];
     return { chat: info(c), warnings };
+  }
+
+  // 도구 없이 뜬 쉬는 채팅이고 지금은 도구를 붙일 수 있다. 닫으면 잃는 것(도는 턴·카드·안 보낸 글·배경에서 도는 작업)이 있으면 아니다
+  function lacksTools(c: Chat): boolean {
+    const sid = c.info.sessionId;
+    if (c.tools || c.worker || !sid || c.info.state !== 'idle' || isClosing(c) || pendingCount(c) || Date.now() < c.settledAt) return false;
+    if (c.acp ? c.acp.busy() || c.acp.unsent().length > 0 || !c.acp.canReopenWithTools() : !!c.early?.length || deps.terminalAlive(sid)) return false;
+    if ([...c.workers.values()].some((w) => w.state === 'running')) return false;
+    return !!deps.leaderMcp?.(c.info.chatId);              // 이 값은 쓰지 않는다. 채팅이 끝나면 지워진다
+  }
+  async function reopen(c: Chat, text: string): Promise<{ chat: ChatInfo; warnings: string[] }> {
+    gate(c.provider);                                      // 보낼 수 없으면 닫지도 않는다
+    const memory = c.driver.memory();
+    await close(c.info.chatId);
+    if (stopping) throw new UserError(409, 'Plenum 이 꺼지는 중이다');
+    return start({ id: c.projectId, path: c.cwd }, { text, provider: c.provider.id, ...c.asked, resume: c.info.sessionId! }, undefined, memory);
+  }
+  async function say(chatId: string, text: string) {
+    const c = must(chatId);
+    return typeof text === 'string' && text.trim() && lacksTools(c) ? reopen(c, text) : send(chatId, text);
   }
 
   function interrupt(chatId: string): ChatInfo {
@@ -885,6 +918,7 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
   }
 
   async function shutdownAll(capMs = SHUTDOWN_CAP_MS) {
+    stopping = true;
     const live = [...chats.values()].filter((c) => c.info.state !== 'ended');
     if (!live.length) return;
     let timer: NodeJS.Timeout | undefined;
@@ -905,11 +939,12 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
 
   // 바로 꺼지므로 죽었는지 볼 수 없다. PID 파일은 그대로 둔다 — 다음 시작 때 없는 pid 는 지우고, 남았으면 정리한다
   function killAllNow() {
+    stopping = true;
     for (const c of chats.values()) if (c.info.state !== 'ended' && c.child.pid) killTreeNow(c.child.pid, platform);
   }
 
   return {
-    start, respond, send, interrupt, close, shutdownAll, killAllNow,
+    start: (project, opts, internal) => start(project, opts, internal), respond, send, say, interrupt, close, shutdownAll, killAllNow,
     subscribe(chatId, afterSeq, listener) {
       const c = must(chatId);
       for (const ev of c.events) if (ev.seq > afterSeq) listener(ev);

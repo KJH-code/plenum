@@ -302,11 +302,31 @@ try {
   const ais: any[] = (await api('GET', '/api/providers')).providers;
   for (const id of ['claude', 'codex']) { const p = ais.find((x) => x.id === id); console.log(`${id} ${p.version}`); check(p.installed && !p.problem, `${id}: 쓸 수 있다`, p); }
   const hire = (w: Partial<HiredWorker>) => api('POST', '/api/workers', { provider: 'codex', model: null, effort: null, job: '구현', permission: 'copy', enabled: true, ...w });
-  await hire({ name: '코덱스' });
-  await hire({ name: '클로드', provider: 'claude' });
-  await hire({ name: '읽는 클로드', provider: 'claude', permission: 'read' });
   const add = async (dir: string) => ({ id: (await api('POST', '/api/projects', { kind: 'local', path: dir })).id as string, dir });
   const A = await add(withGit), B = await add(noGit);
+
+  console.log('마. 등록하기 전에 연 대화 → 등록 → 같은 대화에서 맡기기');
+  scripts.set('hello', () => ({ say: '반갑다' })).set('w-1', () => ({ say: '늦은 일을 했다' }));
+  scripts.set('late', delegate([start('코덱스', '늦은 일', 'w-1')], () => ({ say: '맡겨서 끝냈다' })));
+  const early: Chat[] = [];
+  for (const provider of ['claude', 'codex']) { const c = await lead(A.id, provider, 'hello'); await c.done(); early.push(c); }
+  await hire({ name: '코덱스' });
+  for (const c of early) {
+    const ai = c.info.provider ?? 'claude', sid = c.of('init')[0].sessionId, t0 = Date.now();
+    await until(async () => (await api('GET', `/api/projects/${A.id}/chats`)).find((x: ChatInfo) => x.chatId === c.info.chatId)?.state === 'idle', '쉬는 대화');
+    const { chat } = await api('POST', `/api/chats/${c.info.chatId}/send`, { text: '이제 맡겨줘. 대본:late' });
+    const on = new Chat(chat);
+    console.log(`  ${ai}: 다시 띄워 보내기까지 ${Date.now() - t0}ms`);
+    check(chat.chatId !== c.info.chatId && chat.sessionId === sid, `${ai}: 같은 세션을 이은 새 채팅으로 갔다`, chat);
+    await on.done();
+    check(on.run('늦은 일')?.state === 'done' && on.run('늦은 일')?.message === '늦은 일을 했다' && on.of('init').at(-1)?.sessionId === sid, `${ai}: 그 대화에서 맡겼다`, [on.run('늦은 일'), on.of('init')]);
+    const past: any[] = await api('GET', `/api/projects/${A.id}/sessions/${sid}/transcript${ai === 'claude' ? '' : `?provider=${ai}`}`);
+    check(past.filter((x) => x.type === 'user' && x.text.includes('대본:hello')).length === 1 && past.filter((x) => x.type === 'assistant-text' && x.text === '반갑다').length === 1, `${ai}: 앞 대화가 한 번씩 남아 있다`, past);
+    await api('POST', `/api/chats/${chat.chatId}/close`);
+  }
+
+  await hire({ name: '클로드', provider: 'claude' });
+  await hire({ name: '읽는 클로드', provider: 'claude', permission: 'read' });
 
   console.log('가. Claude 가 Codex 둘을 지휘 (git 폴더)');
   const head = git(withGit, 'rev-parse', 'HEAD');

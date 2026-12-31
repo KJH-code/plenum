@@ -123,6 +123,36 @@ describe('도구', () => {
     await s.orchestra.reply(run, ask.requestId, 'deny');
     expect((await m).value).toMatchObject({ state: 'denied' });
   });
+  it('안 맞은 파일을 직접 맞췄으면 resolved 로 끝낸다. 안 맞은 일이 아니면 오류', async () => {
+    const { b, s, l } = await box();
+    const { run } = (await tool(l, 'start_worker', task([write('a.txt', '워커\n')]))).value;
+    expect((await tool(l, 'merge_run', { run, resolved: true })).isError, '도는 중').toBe(true);
+    await s.over(run);
+    expect(await tool(l, 'merge_run', { run, resolved: true })).toMatchObject({ isError: true, value: expect.stringMatching(/without `resolved`/) });
+    expect(await tool(l, 'merge_run', { run, resolved: 'yes' })).toMatchObject({ isError: true, value: expect.stringMatching(/true or false/) });
+    fs.writeFileSync(path.join(b.dir, 'a.txt'), '또 고침\n');
+    const m = tool(l, 'merge_run', { run, resolved: false }), ask = await until(() => s.orchestra.get(run)!.ask);
+    await s.orchestra.reply(run, ask.requestId, 'allow');
+    expect((await m).value).toMatchObject({ state: 'conflict', next: expect.stringMatching(/`resolved`: true/) });
+    const other = await s.lead();
+    expect(await tool(other, 'merge_run', { run, resolved: true })).toMatchObject({ isError: true, value: expect.stringMatching(/has no run/) });
+    for (const args of [{ run, resolved: true }, { run, resolved: true }, { run }]) expect(await tool(l, 'merge_run', args)).toMatchObject({ isError: false, value: { state: 'by_hand' } });
+    expect(s.orchestra.get(run)).toMatchObject({ ask: null, changes: { merge: 'by-hand', conflicts: [] } });
+    expect(fs.readFileSync(path.join(b.dir, 'a.txt'), 'utf8')).toBe('또 고침\n');
+    expect((await tool(l, 'review_run', { run })).value).toContain('+워커');
+    expect((await tool(l, 'wait_workers')).value.finished[0].next).toMatch(/by hand/);
+    expect((await tool(l, 'wait_workers')).value).toMatchObject({ finished: [], next: expect.stringMatching(/review_run/) });
+    const { tools } = (await mcpCall(l.url, l.key, rpc('tools/list'))).body.result, spec = tools.find((t: any) => t.name === 'merge_run').inputSchema;
+    expect([spec.required, spec.properties.resolved.type]).toEqual([['run'], 'boolean']);
+  });
+  it('명령만 돌린 바로 쓰기 일은 고쳤다고 하지 않는다. 보기는 워커의 마지막 말도 준다', async () => {
+    const b = makeBox(), s = await serve(b);
+    await s.hire({ permission: 'here' });
+    const l = await s.lead(), ran = { update: { sessionUpdate: 'tool_call', toolCallId: 't1', kind: 'execute', title: 'npm test', status: 'completed', rawInput: { command: 'npm test' } } };
+    const { run } = (await tool(l, 'start_worker', task([ran, { say: '시험이 통과했다' }]))).value;
+    expect((await tool(l, 'wait_workers')).value.finished[0].next).toMatch(/does not know whether/);
+    expect((await tool(l, 'review_run', { run })).value).toMatch(/does not know whether[\s\S]*시험이 통과했다/);
+  });
   it('워커가 사용자의 답을 기다리면 waiting_for_user 로 알린다', async () => {
     const { l } = await box();
     await tool(l, 'start_worker', task([{ cmd: 'npm i' }]));

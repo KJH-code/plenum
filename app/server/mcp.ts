@@ -39,12 +39,13 @@ export const TOOLS = [
   },
   {
     name: 'review_run', annotations: hints(true),
-    description: 'Show what a finished run changed, as a diff. For a large change, ask for one file at a time.',
+    description: 'Show what a finished run changed, as a diff, and the last message of the worker. Works again later, for any run of this conversation. For a large change, ask for one file at a time.',
     inputSchema: S({ ...RUN, file: str('only this file, as listed in `files`'), from: { type: 'integer', minimum: 0, description: 'continue a long diff from this character' } }, ['run']),
   },
   {
-    name: 'merge_run', annotations: hints(false), inputSchema: S(RUN, ['run']),
-    description: 'Merge a finished run into the project. Plenum shows the user the changes and applies them only if the user agrees, either all of them or none. If the user has not answered after 4 minutes the result is `waiting_for_user`; call merge_run again to keep waiting.',
+    name: 'merge_run', annotations: hints(false),
+    inputSchema: S({ ...RUN, resolved: { type: 'boolean', description: 'true only after a conflict, when you have carried all of the changes over to the project files yourself and nothing is left to merge' } }, ['run']),
+    description: 'Merge a finished run into the project. Plenum shows the user the changes and applies them only if the user agrees, either all of them or none. If the user has not answered after 4 minutes the result is `waiting_for_user`; call merge_run again to keep waiting. After a `conflict`, adjust the project files yourself and then call it once more with `resolved`: true, which only records that the run is settled.',
   },
   { name: 'stop_worker', annotations: hints(false), inputSchema: S(RUN, ['run']), description: 'Stop one run. Changes it already made in a separate copy are kept and reported.' },
 ];
@@ -62,10 +63,13 @@ function nextOf(r: RunInfo): string {
   const merge = r.changes?.merge;
   if (merge === 'pending' || merge === 'undone') return `The project is unchanged so far. Call review_run, then merge_run.${r.state === 'done' ? '' : ' The work may be incomplete.'}`;
   if (merge === 'merged') return 'Already merged into the project.';
+  if (merge === 'by-hand') return 'Its changes were already carried over to the project by hand, so there is nothing left to merge.';
+  if (merge === null && r.changes?.onlyRan) return 'This worker ran commands directly in the project folder and did not use a tool that edits files, so Plenum does not know whether any file changed. Check the files there; there is nothing to merge.';
   if (merge === null) return 'This worker wrote directly in the project folder. Check the files there; there is nothing to merge.';
   switch (r.reason) {
     case null: return 'It changed no files, so there is nothing to merge.';
     case 'login': case 'start': return 'Tell the user what is wrong (see notes), or use another worker.';
+    case 'copy': return 'Plenum could not make the separate copy this worker needs. The reason is in notes. Tell the user, or do the task yourself.';
     case 'limit': return 'This worker has no usage left for now. Use another worker or do the task yourself.';
     case 'denied': return 'Something it asked for was refused. Start it again with a task that does not need that, or ask the user.';
     case 'user-stopped': return 'The user stopped it. Ask before starting it again.';
@@ -99,10 +103,12 @@ function mergeText(r: MergeResult): Record<string, unknown> {
     };
     case 'conflict': return {
       state: 'conflict', files: r.files,
-      next: 'Nothing was merged, because these files also changed in the project after the task started. Look at the changes with review_run, carry their intent over to the project files yourself with your own tools, keeping what is there now, and then tell the user what you adjusted and how.',
+      next: 'Nothing was merged, because these files also changed in the project after the task started. Look at the changes with review_run, carry their intent over to the project files yourself with your own tools, keeping what is there now. Carry over the other files of this run too, since none of them were merged. When all of it is in the project, call merge_run with `resolved`: true, and then tell the user what you adjusted and how.',
     };
   }
 }
+
+const BY_HAND = { state: 'by_hand', next: 'This run is settled: its changes were carried over by hand and there is nothing left to merge.' };
 
 // ── 도구 ──
 class ToolError extends Error {}
@@ -123,7 +129,7 @@ async function callTool(name: string, a: Args, chatId: string, orchestra: Orches
     }
     case 'wait_workers': {
       const r = await orchestra.wait(chatId, signal);
-      const next = r.running.length ? 'Some runs are still going. Handle the finished ones, then call wait_workers again.' : r.finished.length ? 'Nothing is running any more.' : 'Nothing is running and there is nothing new. Use start_worker to start a task.';
+      const next = r.running.length ? 'Some runs are still going. Handle the finished ones, then call wait_workers again.' : r.finished.length ? 'Nothing is running any more.' : 'Nothing is running and there is nothing new. Use start_worker to start a task. To read an earlier result again, call review_run with its run id.';
       return { value: { finished: r.finished.map(finishedRun), running: r.running.map(runningRun), next }, delivered: r.delivered };
     }
     case 'review_run': {
@@ -135,7 +141,13 @@ async function callTool(name: string, a: Args, chatId: string, orchestra: Orches
       const start = at(text, from), end = at(text, Math.min(text.length, start + REVIEW_MAX));
       return { value: end < text.length ? `${text.slice(start, end)}\n[... cut at character ${end} of ${text.length}. Call review_run again with ${file ? 'the same `file` and ' : ''}\`from\`: ${end} to continue${file ? '' : ', or with `file` to see one file'} ...]` : text.slice(start) };
     }
-    case 'merge_run': return { value: mergeText(await orchestra.merge(chatId, need('run'), signal)) };
+    case 'merge_run': {
+      const run = need('run'), { resolved } = a;
+      if (resolved !== undefined && resolved !== null && typeof resolved !== 'boolean') throw new ToolError('`resolved` must be true or false.');
+      if (orchestra.own(chatId, run).changes?.merge === 'by-hand') return { value: BY_HAND };
+      if (resolved) { await orchestra.byHand(run, { leaderChatId: chatId }); return { value: BY_HAND }; }
+      return { value: mergeText(await orchestra.merge(chatId, run, signal)) };
+    }
     case 'stop_worker': {
       const { id } = orchestra.own(chatId, need('run'));
       const r = await orchestra.stop(id, 'leader');

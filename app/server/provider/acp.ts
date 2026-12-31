@@ -4,7 +4,7 @@
 // 모르는 것은 'unknown' 으로 올리고 예외는 던지지 않는다.
 import { toolLabel, type PastToolState, type TranscriptItem } from '../chatTypes.ts';
 import type {
-  Driver, LimitWindow, PermissionOption, PermissionOutcome, PermissionRequestEvent, ProviderEvent, QuestionEvent, QuestionOutcome, Raw, StopReason, ToolKind, UnknownEvent,
+  Driver, LimitWindow, Memory, PermissionOption, PermissionOutcome, PermissionRequestEvent, ProviderEvent, QuestionEvent, QuestionOutcome, Raw, StopReason, ToolKind, UnknownEvent,
 } from './events.ts';
 
 // 승인 선택지 표(app/providers/<id>.options.json). ACP 의 kind 만으로는 '이 세션'과 '영구'를 못 가른다
@@ -29,6 +29,7 @@ export interface AcpDriverOptions {
   permissionMode?: string | null;             // 세션을 연 직후 정할 승인 방식(session/set_mode). 거절되면 시작하지 않는다. 없으면 어댑터 기본
   mcpServers?: AcpMcpServer[];                // 세션에 붙일 도구 서버. 어댑터가 http 를 모르면 안 붙이고 알린다
   options?: OptionTable | null;
+  memory?: Memory;                            // 같은 대화의 앞 드라이버가 기억하던 것
   appVersion: string;
   startTimeoutMs?: number;                    // 시간은 매니저가 잰다(waiting() 으로 문구를 만든다). 드라이버는 쓰지 않는다
 }
@@ -41,6 +42,8 @@ export type AcpDriver = Driver & {
   /** 턴이 도는 중(session/prompt 의 답을 기다린다). 밀린 글을 이어 보냈는지 매니저가 본다 */
   busy(): boolean;
   models(): AcpModel[];
+  /** 같은 세션을 다시 열면서 도구 서버를 붙일 수 있는 어댑터다 */
+  canReopenWithTools(): boolean;
   /** session/load 가 다시 보내 준 지난 기록 */
   history(): TranscriptItem[];
 };
@@ -351,6 +354,7 @@ export function createAcpDriver(o: AcpDriverOptions): AcpDriver {
   let mode: string | null = null;              // 지금 승인 방식
   let modeSet = false;                         // 승인 방식을 정했다. 그 뒤에 바뀌면 알린다
   let config: unknown[] = [];
+  let reopens = false;
   let firstModel: string | null = null;        // 우리가 바꾸기 전의 모델 = 기본 모델
   let effortsByModel = new Map<string, string[]>();
 
@@ -364,10 +368,10 @@ export function createAcpDriver(o: AcpDriverOptions): AcpDriver {
   let stopped = 0;                             // 시작이 끝나기 전에 중단을 눌렀을 때 밀려 있던 글 수. 그 글은 보내지 않는다
   let denied = 0;
   let lastError: string | null = null;
-  const reasons: string[] = [];                // 거부 이유. 다음 글 앞에 붙인다
+  const reasons: string[] = [...o.memory?.reasons ?? []];                // 거부 이유. 다음 글 앞에 붙인다
 
   const pending = new Map<string, Pending>();
-  const allowed = new Set<string>();           // "이 세션 동안 허용"을 누른 요청. 이 드라이버(= 채팅 프로세스) 동안만
+  const allowed = new Set<string>(o.memory?.allowed);           // "이 세션 동안 허용"을 누른 요청. 이 드라이버(= 채팅 프로세스) 동안만
   const warned = new Set<string>();            // 경고한 optionId
 
   const tools = new Map<string, Tool>();
@@ -420,10 +424,11 @@ export function createAcpDriver(o: AcpDriverOptions): AcpDriver {
     version = isObj(res.agentInfo) ? str(res.agentInfo.version) : null;
     const caps = isObj(res.agentCapabilities) ? res.agentCapabilities : {};
     const http = isObj(caps.mcpCapabilities) && caps.mcpCapabilities.http === true;
+    const resume = isObj(caps.sessionCapabilities) && isObj(caps.sessionCapabilities.resume);
+    reopens = http && (caps.loadSession === true || resume);
     const mcpServers = http ? o.mcpServers ?? [] : [];
     const evs = !http && o.mcpServers?.length ? [unknown(raw, 'field', 'initialize/mcpCapabilities', { notice: `이 ${o.provider} 어댑터에는 도구를 붙일 수 없어 다른 AI 에게 일을 맡기지 못한다` })] : [];
     if (!o.resume) { step('session/new', { cwd: o.cwd, mcpServers }, onSession); return evs; }
-    const resume = isObj(caps.sessionCapabilities) && isObj(caps.sessionCapabilities.resume);
     if (caps.loadSession !== true && !resume) return fail('error', `이 ${o.provider} 어댑터는 이어하기를 못 한다`, 'error/no-resume');
     sessionId = o.resume;                      // 재생은 답보다 먼저 온다
     replaying = caps.loadSession === true;
@@ -827,6 +832,8 @@ export function createAcpDriver(o: AcpDriverOptions): AcpDriver {
     waiting: () => waitingFor,
     busy: () => turn,
     history: () => past.items,
+    canReopenWithTools: () => reopens,
+    memory: () => ({ allowed: [...allowed], reasons: [...reasons] }),
     models() {
       const opt = modelOption(config);
       if (!opt) return [];
