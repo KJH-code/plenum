@@ -6,6 +6,7 @@
 // 주소의 열쇠는 이번 실행에서만, 처음 쓴 뒤 10분까지만 통한다(브라우저 방문 기록에 남은 주소를 쓸모없게).
 // 열쇠와 두 값의 원문은 서버 메모리와 처음 찍는 주소 줄에만 있다. 디스크(<설정 폴더>/keys.json)에는 두 값을 함께 섞은 해시만 둔다.
 // 환경 변수·명령줄·로그·자식 프로세스에 넘기지 않는다.
+// 데스크톱 프로그램은 켤 때마다 새 열쇠를 창에 직접 붙여서 기억할 것이 없다 → 디스크를 아예 안 쓴다(createAppKey(null)).
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import type http from 'node:http';
@@ -72,16 +73,17 @@ function putFirst(cfgDir: string, hash: string, waitMs: number): boolean {
   });
 }
 
-export function createAppKey(cfgDir: string, now: () => number = Date.now): AppKey {
+// cfgDir null: keys.json 을 읽지도 쓰지도 않는다. 이번 열쇠 하나만 통한다
+export function createAppKey(cfgDir: string | null, now: () => number = Date.now): AppKey {
   const value = randomBytes(32).toString('base64url');
   const pair = pairOf(value);
   const mine = hashPair(pair);
   // 저장을 못 해도 이번 열쇠는 된다. 다시 켜면 브라우저가 주소를 한 번 더 열어야 한다
-  try {
+  if (cfgDir !== null) try {
     if (!putFirst(cfgDir, mine, 6000)) throw new Error('다른 서버가 keys.json 을 잡고 있다');
   } catch (e: any) { console.error(`Plenum: 열쇠 목록을 저장하지 못했다: ${e?.message ?? e}`); }
   // 목록은 켤 때 한 번만 읽는다. 도는 동안 파일에 끼워 넣은 해시는 통하지 않는다
-  const known = [...new Set([mine, ...readHashes(cfgDir)])];
+  const known = [...new Set([mine, ...(cfgDir === null ? [] : readHashes(cfgDir))])];
   let openedAt: number | null = null;
   const touched = new Map<string, number>();
   return {
@@ -97,6 +99,7 @@ export function createAppKey(cfgDir: string, now: () => number = Date.now): AppK
       let found: string | null = null;
       for (const h of known) if (timingSafeEqual(got, Buffer.from(h, 'hex'))) found = h;
       if (!found) return false;
+      if (cfgDir === null) return true;
       const at = touched.get(found);
       if (at === undefined || now() - at >= TOUCH_MS) {
         touched.set(found, now());

@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "noEmit": false, "noEmitOnError": true, "rootDir": "..", "outDir": "stage" },
+  "include": ["*.ts", "../app/server/**/*.ts"]
+}
