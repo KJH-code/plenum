@@ -276,7 +276,7 @@ export function createHandler(opts: ServerOptions = {}) {
     if (await handleActivity(ctx, { activity, chats, launcher, providerOf: sessionProvider })) return;
     if (a === 'limits' && !b && method === 'GET' && req.headers['x-plenum'] === '1') helpers.refresh(); // 답은 가진 값. 새 값은 다음에 부를 때
     if (await handleChat(ctx, chats, providers.claude)) return;
-    if (await handleWorkers(ctx, orchestra)) return;
+    if (await handleWorkers(ctx, orchestra, launcher)) return;
     // ── 3단계 라우트 끝 ──
     throw new UserError(404, `없는 API: ${method} /api/${parts.join('/')}`);
   }

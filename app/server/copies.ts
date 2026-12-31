@@ -13,7 +13,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import type { Change, RunFile } from './chatTypes.ts';
 import { configDir } from './config.ts';
-import type { Copies, Copy, CopyProblem } from './orchestraTypes.ts';
+import type { Copies, Copy, CopyProblem, NotMoved } from './orchestraTypes.ts';
 import { insidePath, pathKey, samePath } from './pathkey.ts';
 
 const fsp = fs.promises;
@@ -23,6 +23,7 @@ export const MAX_BYTES = 1024 ** 3;
 const SHOW_MAX = 1024 * 1024;                  // 카드에 내용을 싣는 파일 하나의 크기(ACP 어댑터와 같다)
 const SHOW_TOTAL = 4 * 1024 * 1024;            // 카드 하나에 싣는 내용 전부
 const SHOW_FILES = 100;
+const LEFT_NAMES = 20;                         // 복사본에만 남은 파일 가운데 이름을 주는 수
 const SKIP = ['node_modules', '.venv', 'venv', '__pycache__'];
 // 워커가 새로 만들었을 때 합치지 않는 폴더. 뒤의 셋은 스스로를 무시하는 .gitignore 를 안에 만들어서 레포의 규칙에는 없다
 const SKIP_NEW = new Set([...SKIP, '.pytest_cache', '.mypy_cache', '.ruff_cache']);
@@ -40,7 +41,9 @@ export interface CopiesOptions {
   onStep?: (step: 'checked' | 'aside' | 'place', file: string) => void | Promise<void>;
 }
 // recover: 합치거나 되돌리는 도중에 Plenum 이 죽었으면 합치기 전으로 돌려놓는다. 서버가 켜질 때 부른다. 준 값 = 돌려놓지 못한 파일
-export type CopiesWithRecover = Copies & { recover(): Promise<string[]> };
+// stuck: 이 합치기에서 아직 원래대로 돌려놓지 못한 파일. undefined = 프로젝트 폴더가 없어서 모른다
+export type Stuck = NonNullable<NotMoved['stuck']>;
+export type CopiesWithRecover = Copies & { recover(): Promise<string[]>; stuck(copy: Copy, commit: string): Promise<Stuck | null | undefined> };
 
 // ── 작은 도구 ──
 const lines = (b: Buffer) => b.toString('utf8').split('\0').filter((s) => s !== '');
@@ -50,7 +53,10 @@ const parentsOf = (rel: string): string[] => { const s = rel.split('/'); return 
 const missing = (e: any) => e?.code === 'ENOENT' || e?.code === 'ENOTDIR';
 const orNull = (e: any) => { if (missing(e)) return null; throw e; };
 const lstat = (p: string): Promise<fs.Stats | null> => fsp.lstat(p).catch(orNull);
-const say = (e: any): string => (e?.code === 'ENOSPC' ? '디스크에 자리가 없다' : ['EPERM', 'EACCES', 'EBUSY'].includes(e?.code) ? '다른 프로그램이 쓰고 있거나 권한이 없다' : String(e?.message ?? e));
+const known = (e: any): string | null => (e?.code === 'ENOSPC' ? '디스크에 자리가 없다' : e?.code === 'EROFS' ? '읽기만 할 수 있는 디스크다' : ['EPERM', 'EACCES', 'EBUSY'].includes(e?.code) ? '다른 프로그램이 쓰고 있거나 권한이 없다' : null);
+const say = (e: any): string => known(e) ?? String(e?.message ?? e);
+const whyNot = (e: any): string => (e instanceof Undone ? e.why : known(e) ?? `파일을 옮기지 못했다(${e?.code ?? say(e)})`); // 사용자에게 보일 까닭
+const isDir = (p: string): Promise<boolean> => fsp.stat(p).then((s) => s.isDirectory(), () => false);
 
 async function each<T, R>(xs: T[], fn: (x: T) => Promise<R>, n = 32): Promise<R[]> {
   const out: R[] = new Array(xs.length);
@@ -195,11 +201,12 @@ class Folder {
 
 // ── 여러 파일을 한꺼번에 바꾸기 ──
 interface Step { path: string; from: State; to: State; src?: string } // src: to 의 내용이 든 파일. 이 자리에서 옮겨 간다
-class Undone extends Error { constructor(public conflicts: string[], message: string) { super(message); } }
+// blocked: 내용이 달라서가 아니라 옮기지 못했다. why 는 그 까닭. stuck: 원래대로 돌려놓지 못한 파일
+class Undone extends Error { constructor(public conflicts: string[], message: string, public why = message, public blocked = false, public stuck: string[] = []) { super(message); } }
 const asideName = (rel: string) => crypto.createHash('sha1').update(rel).digest('hex').slice(0, 16);
 
 // 다 바꾸거나 처음 그대로 둔다. 있던 파일은 먼저 임시 폴더로 옮긴 뒤 내용을 본다. 그래야 보고 나서 바꾸는 사이에 사용자가 저장한 것을 안 덮는다.
-// prune: 비면 지울 폴더인지. 던지는 것은 Undone 하나뿐이고, 그때는 되돌려 놓은 뒤다
+// prune: 비면 지울 폴더인지. 던지는 것은 Undone 하나뿐이고, 그때는 되돌려 놓은 뒤다(stuck 만 빼고)
 async function transact(root: string, tmp: string, steps: Step[], prune: (dir: string) => boolean, onStep: CopiesOptions['onStep']): Promise<void> {
   const abs = (rel: string) => path.join(root, rel);
   const asides: Step[] = [], placed: Step[] = [], removed: { dir: string; mode: number }[] = [], made: string[] = [];
@@ -251,29 +258,37 @@ async function transact(root: string, tmp: string, steps: Step[], prune: (dir: s
       placed.push(s);
     }
   } catch (e: any) {
-    const stuck: string[] = [];
-    for (const s of placed.reverse()) try {
-      const back = path.join(tmp, `n-${asideName(s.path)}`);
-      await patient(() => fsp.rename(abs(s.path), back));
-      if (!same((await stateOf(back)) ?? null, s.to)) { await fsp.rename(back, abs(s.path)); stuck.push(s.path); } // 그 사이 사용자가 고쳤다
-    } catch (x) { if (!missing(x)) stuck.push(s.path); }
+    const lost = new Set<string>();
+    for (const s of placed.reverse()) {
+      let out = false;
+      try {
+        const back = path.join(tmp, `n-${asideName(s.path)}`);
+        await patient(() => fsp.rename(abs(s.path), back));
+        out = true;
+        if (!same((await stateOf(back)) ?? null, s.to)) { await patient(() => fsp.rename(back, abs(s.path))); lost.add(s.path); } // 그 사이 사용자가 고쳤다
+      } catch (x) { if (out || !missing(x)) lost.add(s.path); }
+    }
     for (const d of made.reverse()) await fsp.rmdir(abs(d)).catch(() => {});
     for (const r of removed.reverse()) await fsp.mkdir(abs(r.dir)).then(() => fsp.chmod(abs(r.dir), r.mode)).catch(() => {});
     for (const s of asides.reverse()) try {
       const old = path.join(tmp, 'o', asideName(s.path)), was = await stateOf(old);
       if (was === undefined) await fsp.rename(old, abs(s.path));
       else if (was !== null) await put(was, old, s.path);
-    } catch { stuck.push(s.path); }
-    const why = e instanceof Undone ? e.message : e?.code === 'EEXIST' || missing(e) ? '합치는 사이에 바뀌었다' : say(e);
+      else lost.add(s.path);
+    } catch { lost.add(s.path); }
+    if (!await isDir(root)) for (const s of [...asides, ...placed]) lost.add(s.path); // 도중에 폴더가 사라졌다(USB)
+    const stuck = [...lost], differs = e instanceof Undone || e?.code === 'EEXIST' || missing(e);
+    const why = e instanceof Undone ? e.message : differs ? '합치는 사이에 바뀌었다' : say(e);
     const conflicts = e instanceof Undone ? e.conflicts : now ? [now] : [];
-    if (stuck.length) throw Object.assign(new Undone([...new Set([...conflicts, ...stuck])], `${names(conflicts)}: ${why}. 원래대로 돌려놓지 못한 파일이 있다: ${names([...new Set(stuck)])}`), { stuck: true });
-    throw new Undone(conflicts, `${conflicts.length ? `${names(conflicts)}: ` : ''}${why}. 아무것도 바꾸지 않았다`);
+    if (stuck.length) throw new Undone([...new Set([...conflicts, ...stuck])], `${names(conflicts)}: ${why}. 원래대로 돌려놓지 못한 파일이 있다: ${names(stuck)}`, differs ? why : whyNot(e), true, stuck);
+    throw new Undone(conflicts, `${conflicts.length ? `${names(conflicts)}: ` : ''}${why}. 아무것도 바꾸지 않았다`, differs ? why : whyNot(e), !differs);
   }
 }
 
 // ── 합친 기록 ── 파일을 바꾸기 전에 쓴다. 도중에 죽어도 이것과 before/ 로 돌려놓는다
 interface Item { path: string; before: State; after: State }
-interface Journal { version: 1; copy: Copy; commit: string; state: 'applying' | 'merged' | 'undoing' | 'undone'; tmp: string[]; made: string[]; items: Item[] } // tmp: 프로젝트 폴더에 남아 있을 수 있는 임시 폴더
+interface Journal { version: 1; copy: Copy; commit: string; state: 'applying' | 'merged' | 'undoing' | 'undone'; tmp: string[]; made: string[]; items: Item[]; stuck?: string[] } // tmp: 프로젝트 폴더에 남아 있을 수 있는 임시 폴더. stuck: 끝났지만(undone) 사용자가 고쳐서 합치기 전 내용으로 못 돌린 파일
+const half = (j: Journal) => j.state === 'applying' || j.state === 'undoing';
 
 // ── 내용을 카드의 글로 ──
 interface Side { mode: string; sha: string; size: number; buf: Buffer | null } // buf null = 너무 크다
@@ -394,7 +409,15 @@ export function createCopies(opts: CopiesOptions = {}): CopiesWithRecover {
 
   // ── 만들기 ──
   interface Listing { files: string[]; nested: string[]; prefix: string; top: string; exclude: string }
-  async function list(project: string, empty: string): Promise<Listing | 'too-many'> {
+  // paths 가운데 무시되는 것. root 안의 .gitignore 와 excludeFile 로 가른다. './': ':(top)' 같은 이름을 git 이 다르게 읽지 않게
+  async function checkIgnore(gitDir: string, root: string, excludeFile: string, paths: string[]): Promise<Set<string>> {
+    if (!paths.length) return new Set();
+    const out = await git(gitDir, ['check-ignore', '--no-index', '-z', '--stdin'], { workTree: root, input: joinZ(paths.map((f) => `./${f}`)), ok: [1],
+      config: [`core.excludesFile=${excludeFile}`, `core.ignorecase=${await lstat(path.join(gitDir, 'CONFIG')) !== null}`] });
+    return new Set(lines(out).map((f) => f.slice(2)));
+  }
+  async function list(project: string, gitDir: string): Promise<Listing | 'too-many'> {
+    const empty = own({ gitDir }, '_empty');
     const real = await fsp.realpath(project);
     // 사용자가 전역으로 무시하는 것(core.excludesFile)과 이 레포에서만 무시하는 것(info/exclude). 뒤의 것이 이긴다
     const readText = (f: string) => fsp.readFile(f, 'utf8').then((s) => `${s.replace(/^\ufeff/, '')}\n`, () => '');
@@ -412,17 +435,27 @@ export function createCopies(opts: CopiesOptions = {}): CopiesWithRecover {
       const all = [...new Set(lines(raw))];
       return { files: all.filter((f) => !f.endsWith('/')), nested: all.filter((f) => f.endsWith('/')).map((f) => f.slice(0, -1)), prefix, top: path.resolve(real, ...prefix.split('/').filter(Boolean).map(() => '..')), exclude };
     }
-    const files: string[] = [], nested: string[] = [], dirs = [''];
-    while (dirs.length) {
-      const d = dirs.pop()!;
-      for (const e of await fsp.readdir(path.join(project, d), { withFileTypes: true })) {
-        const rel = d ? `${d}/${e.name}` : e.name;
-        if (e.isDirectory()) {
-          if (e.name === '.git' || SKIP.includes(e.name)) continue;
-          if (await lstat(path.join(project, rel, '.git'))) nested.push(rel); else dirs.push(rel);
-        } else if (e.name !== '.git' && files.push(rel) > maxFiles) return 'too-many';
+    // git 이 목록을 안 준다. 한 층씩 훑으면서 거른다: 무시된 폴더는 들어가지 않는다
+    const files: string[] = [], nested: string[] = [], excludeFile = own({ gitDir }, `${crypto.randomUUID()}.exclude`);
+    let ruled = exclude.trim() !== '';
+    try {
+      await fsp.writeFile(excludeFile, exclude);
+      for (let level = ['']; level.length;) {
+        const dirs: string[] = [], here: string[] = [];
+        const read = await each(level, async (d) => ({ d, all: await fsp.readdir(path.join(project, d), { withFileTypes: true }) }));
+        for (const { d, all } of read) for (const e of all) {
+          const rel = d ? `${d}/${e.name}` : e.name;
+          if (e.name === '.git' || (e.isDirectory() && SKIP.includes(e.name))) continue;
+          if (e.name === '.gitignore') ruled = true;
+          (e.isDirectory() ? dirs : here).push(rel);
+        }
+        const ignored = ruled ? await checkIgnore(gitDir, project, excludeFile, [...dirs, ...here]) : new Set<string>();
+        for (const f of here) if (!ignored.has(f) && files.push(f) > maxFiles) return 'too-many';
+        const inside = await each(dirs.filter((d) => !ignored.has(d)), async (d) => ({ d, repo: await lstat(path.join(project, d, '.git')) !== null }));
+        nested.push(...inside.filter((x) => x.repo).map((x) => x.d));
+        level = inside.filter((x) => !x.repo).map((x) => x.d);
       }
-    }
+    } finally { await fsp.rm(excludeFile, { force: true }); }
     return { files, nested, prefix: '', top: real, exclude };
   }
 
@@ -457,8 +490,7 @@ export function createCopies(opts: CopiesOptions = {}): CopiesWithRecover {
     if (!(await fsp.stat(root).catch(() => null))?.isDirectory()) return fail('git-failed', `폴더가 없다: ${root}`);
     if (await lstat(dir) || await lstat(own({ gitDir }, id))) return fail('git-failed', `이미 있는 복사본이다: ${id}`);
     await ensureRepo(gitDir);
-    const empty = own({ gitDir }, '_empty');
-    const l = await list(root, empty);
+    const l = await list(root, gitDir);
     const tooMany = (n: string) => fail('too-big', `파일이 ${n}. ${maxFiles.toLocaleString('en-US')}개까지만 복사본을 만든다. 자동으로 생긴 폴더가 섞였으면 .gitignore 에 적는다`);
     if (l === 'too-many') return tooMany('너무 많다');
     if (l.files.length > maxFiles) return tooMany(`${l.files.length.toLocaleString('en-US')}개다`);
@@ -556,37 +588,34 @@ export function createCopies(opts: CopiesOptions = {}): CopiesWithRecover {
   }
   const runFiles = (es: Entry[]): RunFile[] => es.map((e) => ({ path: e.path, op: e.op, ...(e.from ? { from: e.from } : {}) }));
 
-  // 복사본의 파일과 링크. 링크는 따라가지 않는다. hidden: 안에 든 레포의 .git, 이름을 못 쓰는 파일
-  async function walkCopy(dir: string, base: Set<string>): Promise<{ files: string[]; hidden: number }> {
-    const files: string[] = [], dirs = [''];
-    let hidden = 0;
+  // 복사본의 파일과 링크. 링크는 따라가지 않는다. hidden: 안에 든 레포의 .git, 이름을 못 쓰는 파일. 워커가 새로 깐 라이브러리(SKIP_NEW)는 안 본다
+  async function walkCopy(dir: string, base: Set<string>, baseDirs: Set<string>): Promise<{ files: string[]; hidden: string[] }> {
+    const files: string[] = [], hidden: string[] = [], dirs = [''];
     while (dirs.length) {
       const d = dirs.pop()!, abs = path.join(dir, d);
       let all: fs.Dirent[];
       try { all = await fsp.readdir(abs, { withFileTypes: true }).catch(async (e) => { if (e?.code !== 'EACCES') throw e; await fsp.chmod(abs, 0o700); return fsp.readdir(abs, { withFileTypes: true }); }); } catch (e) {
         // 못 여는 폴더를 "다 지웠다"로 읽지 않는다
         if (d && missing(e)) continue;
-        if (d && ![...base].some((f) => f.startsWith(`${d}/`))) { hidden++; continue; }
+        if (d && ![...base].some((f) => f.startsWith(`${d}/`))) { hidden.push(d); continue; }
         throw new Error(`복사본을 읽지 못했다: ${d || dir}: ${say(e)}`);
       }
       for (const e of all) {
         const rel = d ? `${d}/${e.name}` : e.name;
         if (rel === '.git') continue;
-        if (!safePath(rel)) hidden++;
+        if (e.isDirectory() && SKIP_NEW.has(e.name) && !baseDirs.has(rel)) continue;
+        if (!safePath(rel)) hidden.push(rel);
         else if (e.isDirectory()) dirs.push(rel);
         else if (e.isFile() || e.isSymbolicLink()) files.push(rel);
-        else hidden++;
+        else hidden.push(rel);
       }
     }
     return { files, hidden };
   }
 
   async function ignoredNow(c: Copy, files: string[]): Promise<Set<string>> {
-    if (!files.length) return new Set();
-    const rules = own(c, c.id, 'rules'), prefix = await fsp.readFile(own(c, c.id, 'prefix'), 'utf8');
-    const out = await git(c.gitDir, ['check-ignore', '--no-index', '-z', '--stdin'], { workTree: rules, input: joinZ(files.map((f) => prefix + f)), ok: [1],
-      config: [`core.excludesFile=${own(c, c.id, 'exclude')}`, `core.ignorecase=${await lstat(path.join(c.gitDir, 'CONFIG')) !== null}`] });
-    return new Set(lines(out).map((f) => f.slice(prefix.length)));
+    const prefix = await fsp.readFile(own(c, c.id, 'prefix'), 'utf8');
+    return new Set([...await checkIgnore(c.gitDir, own(c, c.id, 'rules'), own(c, c.id, 'exclude'), files.map((f) => prefix + f))].map((f) => f.slice(prefix.length)));
   }
 
   async function collectInner(c: Copy): ReturnType<Copies['collect']> {
@@ -598,16 +627,20 @@ export function createCopies(opts: CopiesOptions = {}): CopiesWithRecover {
     }
     if (!st.isDirectory()) throw new Error('복사본 폴더가 다른 것으로 바뀌었다');
     const baseFiles = lines(await git(c.gitDir, ['ls-tree', '-r', '-z', '--name-only', c.base])), base = new Set(baseFiles), baseDirs = new Set(baseFiles.flatMap(parentsOf));
-    const { files, hidden } = await walkCopy(c.dir, base);
+    const { files, hidden } = await walkCopy(c.dir, base, baseDirs);
     // 원래 있던 파일은 무시 규칙과 상관없이 담는다. 새 파일은 만들 때의 규칙으로 가른다
     const fresh = files.filter((f) => !base.has(f));
     const ignored = await ignoredNow(c, fresh);
+    const libs = new Set<string>();              // 원래 폴더의 라이브러리를 가리키게 만든 링크. 남은 파일로 세지 않는다
     await each(fresh, async (f) => {
-      if (parentsOf(f).some((d) => SKIP_NEW.has(d.split('/').pop()!) && !baseDirs.has(d))) ignored.add(f);
-      else if (!ignored.has(f)) { const to = await fsp.readlink(path.join(c.dir, f)).catch(() => null); if (to !== null && linkEscapes(f, to)) ignored.add(f); }
+      const lib = SKIP_NEW.has(path.posix.basename(f));
+      if (ignored.has(f) && !lib) return;
+      const to = await fsp.readlink(path.join(c.dir, f)).catch(() => null);
+      if (to === null) return;
+      if (linkEscapes(f, to)) ignored.add(f);
+      if (lib && ignored.has(f)) libs.add(f);
     });
-    const here = new Set(files);
-    let leftover = hidden + ignored.size;
+    const here = new Set(files), kept = [...hidden, ...[...ignored].filter((f) => !libs.has(f))];
     const durable = ['core.fsync=committed,loose-object,reference'];
     const tree = await withIndex(c.gitDir, async (index) => {
       const o = { index, workTree: c.dir };
@@ -617,13 +650,17 @@ export function createCopies(opts: CopiesOptions = {}): CopiesWithRecover {
       const bad = await addFiles(c.gitDir, c.dir, index, files.filter((f) => !ignored.has(f)));
       const lost = bad.filter((f) => base.has(f));
       if (lost.length) throw new Error(`복사본의 파일을 읽지 못했다: ${names(lost)}`);
-      leftover += bad.length;
+      kept.push(...bad);
       return text(c.gitDir, ['write-tree'], { ...o, config: durable });
     });
-    if (tree === await text(c.gitDir, ['rev-parse', `${c.base}^{tree}`])) { await setRefs(c.gitDir, [`update ${ref(c.id, 'last')} ${c.base}`], durable); return null; }
+    const leftover = kept.length, left = kept.sort().slice(0, LEFT_NAMES);
+    if (tree === await text(c.gitDir, ['rev-parse', `${c.base}^{tree}`])) {
+      await setRefs(c.gitDir, [`update ${ref(c.id, 'last')} ${c.base}`], durable);
+      return leftover ? { commit: null, files: [], leftover, left } : null;
+    }
     const commit = await commitTree(c.gitDir, tree, c.base, '맡긴 일의 결과', durable);
     await setRefs(c.gitDir, [`update ${ref(c.id, `c-${commit}`)} ${commit}`, `update ${ref(c.id, 'last')} ${commit}`], durable);
-    return { commit, files: runFiles(await entries(c, commit, true)), leftover, left: [] };
+    return { commit, files: runFiles(await entries(c, commit, true)), leftover, left };
   }
 
   // ── 보기 ──
@@ -683,32 +720,63 @@ export function createCopies(opts: CopiesOptions = {}): CopiesWithRecover {
   // 옮길 파일을 프로젝트 폴더 안의 임시 폴더에 놓는다(같은 디스크여야 한 번에 옮겨진다)
   const copyIn = async (from: string, to: string) => { await fsp.mkdir(path.dirname(to), { recursive: true }); await fsp.copyFile(from, to); await fsp.chmod(to, 0o600); };
 
-  const sweep = async (j: Journal) => { for (const t of j.tmp) await removeTree(path.join(j.copy.projectPath, t)).catch(() => {}); };
+  // 옮겨 둔 것에 폴더가 있으면 그것 하나뿐인 원본이다. 두고 간다(파일은 keepOriginals 가 남겼다)
+  const sweep = async (j: Journal) => {
+    for (const t of j.tmp) {
+      const dir = path.join(j.copy.projectPath, t), old = await fsp.readdir(path.join(dir, 'o'), { withFileTypes: true }).catch(() => []);
+      if (!old.some((e) => e.isDirectory())) await removeTree(dir).catch(() => {});
+    }
+  };
+  // 옮기기 직전이나 직후에 사용자가 고친 것은 임시 폴더에만 있다. before/ 로 옮겨 적고 그것을 "합치기 전"으로 친다. 여러 번 불러도 된다
+  async function keepOriginals(j: Journal): Promise<Journal> {
+    const root = j.copy.projectPath, before = beforeDir(j.copy.id, j.commit);
+    let moved = false;
+    const items = await each(j.items, async (i): Promise<Item> => {
+      for (const t of j.tmp) for (const name of [`n-${asideName(i.path)}`, path.join('o', asideName(i.path))]) {
+        const old = path.join(root, t, name), was = await stateOf(old);
+        if (!was || same(was, i.after) || same(was, i.before)) continue;
+        if (was.t === 'f') await copyIn(old, path.join(before, i.path));
+        moved = true;
+        return { ...i, before: was };
+      }
+      return i;
+    });
+    if (!moved) return j;
+    await writeJournal({ ...j, items });
+    return { ...j, items };
+  }
+  const folderOf = (j: Journal) => new Folder(j.copy.projectPath, new Set(j.items.filter((i) => i.before === null).map((i) => i.path)), j.items);
+  // 합치기 전 내용이 아닌 파일. 못 읽는 것도 센다
+  async function notBack(j: Journal, only?: string[]): Promise<string[]> {
+    const folder = folderOf(j), out: string[] = [];
+    for (const i of j.items) if (!only || only.includes(i.path)) {
+      const cur = await folder.find(i.path).catch((): Found => 'blocked');
+      if (cur === 'blocked' || !same(cur, i.before)) out.push(i.path);
+    }
+    return out;
+  }
 
   // 합치기 전으로. strict 면 합친 뒤 달라진 파일이 하나라도 있을 때 아무것도 안 바꾼다. 아니면 그 파일만 둔다. 준 값 = 달라진 파일
-  async function restore(j: Journal, strict: boolean): Promise<string[]> {
+  async function restore(first: Journal, strict: boolean): Promise<string[]> {
+    const j = strict ? first : await keepOriginals(first);
     const root = j.copy.projectPath, before = beforeDir(j.copy.id, j.commit), mine = newTmp(), tmp = path.join(root, mine);
-    const folder = new Folder(root, new Set(j.items.filter((i) => i.before === null).map((i) => i.path)), j.items);
-    const steps: Step[] = [], edited: string[] = [];
+    const folder = folderOf(j), steps: Step[] = [], edited: string[] = [], unread: string[] = [];
+    let why = '';
     for (const i of j.items) {
-      const cur = await folder.find(i.path);
+      let cur: Found;
+      try { cur = await folder.find(i.path); } catch (e) { if (missing(e)) edited.push(i.path); else { unread.push(i.path); why ||= whyNot(e); } continue; }
       if (cur !== 'blocked' && same(cur, i.before)) continue;
       if (cur === 'blocked' || !(same(cur, i.after) || (!strict && cur === null))) { edited.push(i.path); continue; }
       steps.push({ path: i.path, from: cur, to: i.before, ...(i.before?.t === 'f' ? { src: path.join(before, i.path) } : {}) });
     }
     if (strict && edited.length) return edited;
+    if (unread.length) throw new Undone(unread, `${names(unread)}: ${why}. 아무것도 바꾸지 않았다`, why, true);
     const work: Journal = { ...j, state: j.state === 'merged' ? 'undoing' : j.state, tmp: [...j.tmp, mine] };
     if (steps.length) {
       try {
         await writeJournal(work);
         await fsp.mkdir(tmp);
         for (const [n, s] of steps.entries()) {
-          // 옮겨 둔 채 죽었고, 옮기기 직전에 사용자가 고친 것이면 그것을 돌려준다
-          const item = j.items.find((i) => i.path === s.path)!;
-          if (s.from === null) for (const t of j.tmp) {
-            const old = path.join(root, t, 'o', asideName(s.path)), was = await stateOf(old);
-            if (was && !same(was, item.after) && !same(was, item.before)) { s.to = was; s.src = old; }
-          }
           if (s.to?.t !== 'f') continue;
           const src = path.join(tmp, `s-${n}`);
           await copyIn(s.src!, src);
@@ -718,29 +786,53 @@ export function createCopies(opts: CopiesOptions = {}): CopiesWithRecover {
         await opts.onStep?.('checked', '');
         await transact(root, tmp, steps, (d) => j.made.includes(d), opts.onStep);
       } catch (e: any) {
-        if (!e?.stuck) await removeTree(tmp).catch(() => {});
-        if (!e?.stuck) await writeJournal(j).catch(() => {}); // 못 쓰면 다음에 recover 가 한다
-        throw e instanceof Undone ? e : new Undone([], `${say(e)}. 아무것도 바꾸지 않았다`);
+        if (e?.stuck?.length) await keepOriginals(work).catch(() => {}); // 못 남기면 임시 폴더에 그대로 있다. 다음에 다시 한다
+        else {
+          await removeTree(tmp).catch(() => {});
+          await writeJournal(j).catch(() => {}); // 못 쓰면 다음에 recover 가 한다
+        }
+        throw e instanceof Undone ? e : new Undone([], `${say(e)}. 아무것도 바꾸지 않았다`, whyNot(e));
       }
     }
-    await writeJournal({ ...work, state: 'undone' });
+    try { await writeJournal({ ...work, state: 'undone', stuck: edited.length ? edited : undefined }); } catch (e) {
+      throw new Undone([], `파일은 합치기 전으로 돌려놓았는데 그것을 적어 두지 못했다: ${say(e)}`, whyNot(e));
+    }
     await sweep(work);
     return edited;
+  }
+  // 반쯤 바뀐 폴더를 합치기 전으로. 못 하면 폴더가 바뀐 채라는 것과 그 파일들을 던진다. 준 값 = 사용자가 고쳐서 둔 파일
+  async function putBack(j: Journal): Promise<string[]> {
+    try { return await restore(j, false); } catch (e) {
+      const stuck = await notBack(j), why = whyNot(e);
+      throw stuck.length ? new Undone(stuck, `합치기 전으로 돌려놓지 못해서 바뀐 채로 남은 파일이 있다: ${names(stuck)}. ${why}`, why, true, stuck) : e;
+    }
   }
   // 앞의 합치기가 도중에 죽었으면 먼저 돌려놓는다
   async function settled(c: Copy, commit: string): Promise<Journal | null> {
     const j = await readJournal(c.id, commit);
     if (!j) return null;
     check(j.copy, j.commit);
-    if (j.state === 'applying' || j.state === 'undoing') { await restore(j, false); return readJournal(c.id, commit); }
+    if (half(j)) { await putBack(j); return readJournal(c.id, commit); }
     return j;
   }
-  const failed = (e: unknown) => (e instanceof Undone ? no(e.conflicts, e.message) : no([], say(e)));
-  const no = (conflicts: string[], message: string) => ({ ok: false as const, conflicts, message });
+  const no = (conflicts: string[], message: string): NotMoved => ({ ok: false, conflicts, message });
+  const failed = (e: unknown): NotMoved => (e instanceof Undone ? { ...no(e.conflicts, e.message), ...(e.blocked ? { blocked: true, why: e.why } : {}) } : no([], say(e)));
+  // 도중에 멈춘 합치기나, 돌려놓을 때 사용자가 고쳐서 둔 파일이 남았나
+  async function stuckNow(c: Copy, commit: string): Promise<Stuck | null | undefined> {
+    const j = await readJournal(c.id, commit);
+    if (!j || !(half(j) || j.stuck)) return null;
+    if (!await isDir(c.projectPath)) return undefined;
+    const files = await notBack(j, half(j) ? undefined : j.stuck);
+    return files.length ? { files, dir: beforeDir(c.id, commit) } : null;
+  }
+  const withStuck = async <T extends { ok: true } | NotMoved>(c: Copy, commit: string, res: T): Promise<T> => {
+    const stuck = res.ok ? null : await stuckNow(c, commit).catch(() => null);
+    return stuck ? { ...res, stuck } : res;
+  };
 
   async function applyInner(c: Copy, commit: string): ReturnType<Copies['apply']> {
     const root = c.projectPath;
-    if (!(await fsp.stat(root).catch(() => null))?.isDirectory()) return no([], `폴더가 없다: ${root}`);
+    if (!await isDir(root)) return no([], `폴더가 없다: ${root}`);
     await ensureRepo(c.gitDir);
     await knownCommit(c, commit);
     const prev = await settled(c, commit), done = prev?.state === 'merged' ? prev : null;
@@ -748,13 +840,14 @@ export function createCopies(opts: CopiesOptions = {}): CopiesWithRecover {
     const target = async (sha: string) => linkText((await git(c.gitDir, ['cat-file', 'blob', sha])).toString('utf8'));
 
     // 1. 모두 본다. 아직 아무것도 안 쓴다
-    const outside: string[] = [], conflicts: string[] = [], todo: { e: Entry; from: State; to: State }[] = [];
+    const outside: string[] = [], conflicts: string[] = [], unread: string[] = [], todo: { e: Entry; from: State; to: State }[] = [];
+    let why = '';
     const folder = new Folder(root, gone, done?.items);
     for (const e of es) {
       const isLink = e.newMode === '120000', to = isLink ? await target(e.newSha) : '';
       if (!safePath(e.path) || !['000000', '100644', '100755', '120000'].includes(e.newMode) || (isLink && linkEscapes(e.path, to))) { outside.push(e.path); continue; }
       let cur: Found;
-      try { cur = await folder.find(e.path); } catch (x: any) { conflicts.push(e.path); continue; } // 못 읽는 파일은 덮어쓰지도 않는다
+      try { cur = await folder.find(e.path); } catch (x) { if (missing(x)) conflicts.push(e.path); else { unread.push(e.path); why ||= whyNot(x); } continue; } // 못 읽는 파일은 덮어쓰지도 않는다
       if (cur === 'blocked') { conflicts.push(e.path); continue; }
       // 실행 권한은 워커가 바꿨을 때만 바꾼다. 나머지 권한은 지금 것을 둔다
       const wasX = e.oldMode === '100755', newX = e.newMode === '100755', keep = cur?.t === 'f' ? cur.mode : null;
@@ -767,6 +860,7 @@ export function createCopies(opts: CopiesOptions = {}): CopiesWithRecover {
     }
     if (outside.length) return no(outside, `이 폴더에 둘 수 없는 이름이거나 폴더 밖을 가리키는 링크다: ${names(outside)}. 아무것도 바꾸지 않았다`);
     if (conflicts.length) return no(conflicts, `맡긴 뒤에 이 폴더에서 달라진 파일이다: ${names(conflicts)}. 아무것도 바꾸지 않았다`);
+    if (unread.length) return failed(new Undone(unread, `${names(unread)}: ${why}. 아무것도 바꾸지 않았다`, why, true));
     if (!todo.length) { if (!done) await writeJournal({ version: 1, copy: c, commit, state: 'merged', tmp: [], made: [], items: [] }); return { ok: true }; }
 
     // 2. 바꿀 파일을 남기고, 새 내용을 임시 폴더에 다 만들어 놓는다. 디스크가 모자라면 여기서 멈춘다
@@ -776,7 +870,7 @@ export function createCopies(opts: CopiesOptions = {}): CopiesWithRecover {
       if (!done) await removeTree(before);
       for (const t of todo) if (t.from?.t === 'f') {
         const to = path.join(before, t.e.path);
-        await copyIn(path.join(root, t.e.path), to);
+        try { await copyIn(path.join(root, t.e.path), to); } catch (e) { throw missing(e) ? new Undone([t.e.path], `합치는 사이에 바뀌었다: ${t.e.path}. 아무것도 바꾸지 않았다`) : new Undone([t.e.path], `${t.e.path}: ${say(e)}. 아무것도 바꾸지 않았다`, whyNot(e), true); }
         if (await blobSha(to, (await fsp.stat(to)).size) !== t.from.sha) throw new Undone([t.e.path], `합치는 사이에 바뀌었다: ${t.e.path}. 아무것도 바꾸지 않았다`);
       }
       const paths = new Set(todo.map((t) => t.e.path));
@@ -803,14 +897,18 @@ export function createCopies(opts: CopiesOptions = {}): CopiesWithRecover {
       // 3. 바꾼다
       await transact(root, tmp, steps, () => true, opts.onStep);
     } catch (e: any) {
-      if (!e?.stuck) {
-        await removeTree(tmp).catch(() => {});
-        if (written) { if (prev) await writeJournal(prev); else await fsp.rm(journalFile(c.id, commit), { force: true }); }
-      }
-      return e instanceof Undone ? no(e.conflicts, e.message) : no([], `${say(e)}. 아무것도 바꾸지 않았다`);
+      if (e?.stuck?.length) { await keepOriginals(j).catch(() => {}); return failed(e); } // 기록과 임시 폴더를 두면 다음에 다시 돌려놓는다
+      await removeTree(tmp).catch(() => {});
+      if (written) { if (prev) await writeJournal({ ...prev, stuck: undefined }); else await fsp.rm(journalFile(c.id, commit), { force: true }); }
+      return e instanceof Undone ? failed(e) : no([], `${say(e)}. 아무것도 바꾸지 않았다`);
     }
     try { await writeJournal({ ...j, state: 'merged' }); } catch (e) { // 기록을 못 남기면 되돌리기도 못 한다
-      await restore(j, false);
+      try {
+        const kept = await putBack(j);
+        if (kept.length) throw new Undone(kept, '', '', true, kept); // 그 사이 사용자가 고친 파일은 두었다
+      } catch (x) {
+        if (x instanceof Undone && x.stuck.length) return failed(new Undone(x.stuck, `합쳤다는 기록을 쓰지 못했고(${say(e)}) 되돌리지도 못했다. 바뀐 채로 남은 파일이 있다: ${names(x.stuck)}`, `합쳤다는 기록을 쓰지 못했다. ${whyNot(e)}`, true, x.stuck));
+      }
       return no([], `${say(e)}. 아무것도 바꾸지 않았다`);
     }
     await removeTree(tmp).catch(() => {});
@@ -819,9 +917,10 @@ export function createCopies(opts: CopiesOptions = {}): CopiesWithRecover {
 
   async function undoInner(c: Copy, commit: string): ReturnType<Copies['undo']> {
     try {
-      const j = await settled(c, commit);
+      if (!await isDir(c.projectPath)) return no([], `폴더가 없다: ${c.projectPath}`);
+      const was = (await readJournal(c.id, commit))?.state, j = await settled(c, commit);
+      if (was === 'undoing' && j?.state === 'undone') return { ok: true }; // 하다 만 되돌리기를 방금 마쳤다
       if (!j || j.state !== 'merged') return no([], '되돌릴 합치기가 없다');
-      if (!(await fsp.stat(c.projectPath).catch(() => null))?.isDirectory()) return no([], `폴더가 없다: ${c.projectPath}`);
       const edited = await restore(j, true);
       return edited.length ? no(edited, `합친 뒤에 달라진 파일이다: ${names(edited)}. 아무것도 바꾸지 않았다`) : { ok: true };
     } catch (e) {
@@ -839,8 +938,9 @@ export function createCopies(opts: CopiesOptions = {}): CopiesWithRecover {
         const j = await readJournal(id, commit);
         if (!j) return;
         check(j.copy, j.commit);
-        if (j.state !== 'applying' && j.state !== 'undoing') return sweep(j); // 못 지우고 남은 임시 폴더
-        try { left.push(...await restore(j, false)); } catch (e) { if (!(e instanceof Undone)) throw e; left.push(...(e.conflicts.length ? e.conflicts : j.items.map((i) => i.path))); }
+        if (!half(j)) { if (only && j.stuck) left.push(...(await stuckNow(j.copy, j.commit))?.files ?? j.stuck); return sweep(j); } // 못 지우고 남은 임시 폴더
+        if (!await isDir(j.copy.projectPath)) { left.push(...j.items.map((i) => i.path)); return; } // USB 를 뺐다. 다시 꽂으면 한다
+        try { left.push(...await putBack(j)); } catch (e) { if (!(e instanceof Undone)) throw e; left.push(...e.stuck); }
       };
       if (only) { await go(); continue; }
       try { const j = await readJournal(id, commit); if (j) await locked(pathKey(gitDirOf(j.copy.projectId)), go); } catch { left.push(path.join(runDir(id), f)); }
@@ -854,8 +954,9 @@ export function createCopies(opts: CopiesOptions = {}): CopiesWithRecover {
     collect: (c) => inLock(c, () => collectInner(c)),
     changes: (c, commit, limit = SHOW_FILES) => inLock(c, () => changesInner(c, commit, limit), commit),
     diff: (c, commit, file) => inLock(c, () => diffInner(c, commit, file), commit),
-    apply: (c, commit) => inLock(c, () => applyInner(c, commit).catch(failed), commit),
-    undo: (c, commit) => inLock(c, () => undoInner(c, commit), commit),
+    apply: (c, commit) => inLock(c, async () => withStuck(c, commit, await applyInner(c, commit).catch(failed)), commit),
+    undo: (c, commit) => inLock(c, async () => withStuck(c, commit, await undoInner(c, commit)), commit),
+    stuck: (c, commit) => inLock(c, () => stuckNow(c, commit), commit),
     // 지우기 전에 한 번 더 거둔다. 부르는 쪽이 잊었거나 그 사이 바뀐 것도 남는다. 거두지 못하면 지우지 않는다
     removeDir: (c) => inLock(c, async () => {
       if (await lstat(c.dir) && !await lstat(own(c, c.id, 'removed'))) {
@@ -864,10 +965,11 @@ export function createCopies(opts: CopiesOptions = {}): CopiesWithRecover {
       }
       await wipeDir(c);
     }),
-    discard: (c) => inLock(c, async () => {
-      const left = await recoverRuns(c.id); // 합치다 죽은 것이 있으면 원래 파일이 runs/ 에만 있을 수 있다
+    // force: 돌려놓지 못한 파일의 원래 내용까지 버린다(사용자가 그러겠다고 했다)
+    discard: (c, force = false) => inLock(c, async () => {
+      const left = await recoverRuns(c.id).catch((e) => { if (force) return []; throw e; }); // 합치다 죽은 것이 있으면 원래 파일이 runs/ 에만 있을 수 있다
+      if (left.length && !force) throw new Error(`합치기 전으로 돌려놓지 못한 파일이 있어 원래 내용을 남겨 두었다: ${names(left)} (${runDir(c.id)})`);
       await wipe(c);
-      if (left.length) throw new Error(`합치기 전으로 돌려놓지 못한 파일이 있어 원래 내용을 남겨 두었다: ${names(left)} (${runDir(c.id)})`);
       await removeTree(runDir(c.id));
     }),
     recover: () => recoverRuns(),

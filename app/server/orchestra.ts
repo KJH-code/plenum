@@ -9,11 +9,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { ChatManager } from './chat.ts';
-import { limitGate, providerGate, type Card, type Change, type ChatEvent, type ChatInfo, type HiredWorker, type ProviderInfo, type RunInfo, type RunReason, type RunState, type WorkerPermission } from './chatTypes.ts';
+import { limitGate, providerGate, type Card, type Change, type ChatEvent, type ChatInfo, type HiredWorker, type ProviderInfo, type RunChanges, type RunInfo, type RunReason, type RunState, type WorkerPermission } from './chatTypes.ts';
 import { loadConfig } from './config.ts';
 import { createCopies, type CopiesWithRecover } from './copies.ts';
 import { UserError } from './errors.ts';
-import type { Copy, MergeResult, Orchestra, WorkerSummary } from './orchestraTypes.ts';
+import type { Copy, MergeResult, NotMoved, Orchestra, WorkerSummary } from './orchestraTypes.ts';
 import { isAlive, ownerStartTime, procStartTime } from './proc.ts';
 import { findProject } from './projects.ts';
 import type { ProviderConfig } from './provider/config.ts';
@@ -29,6 +29,7 @@ const TEST_MS = 60000;
 const ACTIVITY_MS = 1000;
 const ALL_CHANGES = 5000;                       // "마저 보기"에 싣는 파일 수
 const NOTE_MAX = 500;
+const NO_FOLDER = '프로젝트 폴더가 없어서 합치기가 어디까지 됐는지 확인하지 못했다. 폴더가 다시 보일 때 Plenum 을 켜면 확인한다';
 
 export interface OrchestraOptions {
   cfgDir: string;
@@ -259,7 +260,7 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
         const take = async () => {
           const got = await copies.collect(copy);
           r.commit = got?.commit ?? null;
-          r.run.changes = got && { files: got.files, merge: 'pending', conflicts: [], undoable: false, leftover: got.leftover };
+          r.run.changes = got && { files: got.files, merge: got.commit ? 'pending' : 'none', conflicts: [], undoable: false, leftover: got.leftover, ...(got.leftover ? { left: { dir: copy.dir, files: got.left } } : {}) };
           return got;
         };
         const got = await take();
@@ -387,13 +388,22 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
     save(r);
     return track(fn().finally(() => { r.x.busy = false; r.op = null; save(r); }));
   }
+  // 합치기·되돌리기의 끝을 적는다. 앞에서 못 옮긴 것(blocked)은 지운다
+  async function moved(r: Run, res: { ok: true } | NotMoved, done: Partial<RunChanges>): Promise<void> {
+    const c = r.run.changes!, stuck = await copies.stuck(r.copy!, r.commit!).catch(() => undefined);
+    c.blocked = null;
+    if (res.ok) Object.assign(c, done, { conflicts: [] });
+    else if (res.blocked) Object.assign(c, { conflicts: [], blocked: { files: res.conflicts, why: res.why ?? res.message } });
+    else if (res.conflicts.length) c.conflicts = res.conflicts;
+    if (stuck !== undefined) c.stuck = stuck; // undefined = 폴더가 없어서 모른다
+  }
   async function mergeNow(r: Run): Promise<Omit<Answer, 'requestId'>> {
     const got = await moving(r, 'merge', async () => {
       const res = await copies.apply(r.copy!, r.commit!);
-      if (res.ok) Object.assign(r.run.changes!, { merge: 'merged', undoable: true, conflicts: [] });
-      else if (res.conflicts.length) r.run.changes!.conflicts = res.conflicts;
+      await moved(r, res, { merge: 'merged', undoable: true });
       return res;
     });
+    if (!got.ok && got.blocked) return { result: { state: 'blocked', files: got.conflicts, why: got.why ?? got.message }, error: null };
     return got.ok ? { result: { state: 'merged' }, error: null } : got.conflicts.length ? { result: { state: 'conflict', files: got.conflicts }, error: null } : { result: null, error: got.message };
   }
 
@@ -404,16 +414,49 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
     const now = await procStartTime(owner.pid);
     return now === null || Math.abs(now - owner.start) <= 2000;
   }
-  function journal(r: Rec): string | null {     // copies.ts 가 적은 합치기의 끝
-    try { return JSON.parse(fs.readFileSync(path.join(cfgDir, 'runs', r.run.id, `merge-${r.commit!.slice(0, 12)}.json`), 'utf8')).state; } catch { return null; }
+  function journal(r: Rec): { state: string; stuck?: string[] } | null { // copies.ts 가 적은 합치기의 끝
+    try { return JSON.parse(fs.readFileSync(path.join(cfgDir, 'runs', r.run.id, `merge-${r.commit!.slice(0, 12)}.json`), 'utf8')); } catch { return null; }
+  }
+  const halfway = (r: Rec) => { const s = r.commit ? journal(r)?.state : null; return s === 'applying' || s === 'undoing'; };
+  // 합치기 기록과 이 일의 상태를 맞춘다. skipped: 다른 서버가 합치는 중이라 아직 안 돌려놓았다
+  async function matchJournal(r: Run, skipped: boolean): Promise<void> {
+    const c = r.run.changes, j = r.commit && c ? journal(r) : null, state = j?.state;
+    if (!c || !r.copy || !r.commit) { r.op = null; return; }
+    if (!r.op && !c.stuck && !j?.stuck && !halfway(r) && !(c.merge === 'merged' && state === 'undone')) return;
+    if (skipped && halfway(r)) return;          // 그대로 두고 다음에 켤 때 한다
+    let stuck: RunChanges['stuck'];
+    try { stuck = await copies.stuck(r.copy, r.commit); } catch { return; } // 기록을 못 읽는다. 다음에 다시 본다
+    if (stuck === undefined) { note(r, NO_FOLDER); return; }
+    r.run.notes = r.run.notes.filter((n) => n !== NO_FOLDER);
+    if (r.op || c.merge === 'merged') {
+      const merged = state === 'merged' || state === 'undoing', what = r.op === 'merge' ? '합치는' : '되돌리는';
+      Object.assign(c, { merge: merged ? 'merged' : r.op === 'merge' ? 'pending' : 'undone', undoable: merged });
+      if (r.op && stuck) note(r, `${what} 도중에 Plenum 이 꺼졌다. 원래대로 돌려놓지 못한 파일이 있다`);
+      else if (r.op === 'merge' && !merged) note(r, '합치는 도중에 Plenum 이 꺼져서 합치기 전으로 돌려놓았다');
+    }
+    if (c.stuck && !stuck) c.blocked = null;
+    c.stuck = stuck;
+    r.op = null;
+  }
+  // 0.6.0 을 만드는 동안 적은 기록에는 남은 파일의 이름이 없고, 세지 않는 것(node_modules)까지 세어 두었다. 다시 센다
+  async function relist(r: Run): Promise<void> {
+    const c = r.run.changes;
+    if (!r.copy || !c?.leftover || c.left || !fs.existsSync(r.copy.dir)) return;
+    try {
+      const got = await copies.collect(r.copy);
+      if ((got?.commit ?? null) !== r.commit) return;
+      c.leftover = got?.leftover ?? 0;
+      if (got?.leftover) c.left = { dir: r.copy.dir, files: got.left };
+    } catch { /* 옛 기록 그대로 */ }
   }
   async function recover(): Promise<void> {
     start = await ownerStartTime();
     const all = readList(file, 'runs').filter(isRec), theirs = new Set<Rec>();
     for (const v of all) if (await otherAlive(v.owner)) theirs.add(v);
     // 다른 서버가 지금 합치는 중이면 그것까지 되돌리게 된다. 다음에 켤 때 한다
+    const skipped = [...theirs].some((v) => v.op);
     let left: string[] = [];
-    if (![...theirs].some((v) => v.op)) { try { left = await copies.recover(); } catch (e) { console.error(`Plenum: 합치다 만 것을 되돌리지 못했다: ${say(e)}`); } }
+    if (!skipped) { try { left = await copies.recover(); } catch (e) { console.error(`Plenum: 합치다 만 것을 되돌리지 못했다: ${say(e)}`); } }
     let told = false;
     for (const v of all) {
       if (theirs.has(v) || runs.has(v.run.id)) continue;
@@ -427,13 +470,9 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
         // 복사본을 만들다 꺼졌다. 일을 시작하기 전이라 지워도 된다
         if (r.run.permission === 'copy' && !r.copy) await copies.discard({ id: r.run.id, projectId: r.projectId, projectPath: '', gitDir: path.join(cfgDir, 'git', `${r.projectId}.git`), dir: path.join(cfgDir, 'copies', r.run.id), base: '0'.repeat(40), notes: [] }).catch(() => {});
       }
-      if (r.op && r.run.changes && r.commit) {
-        const merged = journal(r) === 'merged', what = r.op === 'merge' ? '합치는' : '되돌리는';
-        Object.assign(r.run.changes, { merge: merged ? 'merged' : r.op === 'undo' ? 'undone' : 'pending', undoable: merged });
-        if (left.length) { note(r, `${what} 도중에 Plenum 이 꺼졌다. 이 파일은 합치기 전으로 돌려놓지 못했다: ${left.slice(0, 20).join(', ')}. 원래 내용은 여기에 있다: ${path.join(cfgDir, 'runs', r.run.id, 'before')}`); told = true; }
-        else if (!merged && r.op === 'merge') note(r, '합치는 도중에 Plenum 이 꺼져서 합치기 전으로 돌려놓았다');
-      }
-      r.op = null;
+      await matchJournal(r, skipped);
+      if (r.run.changes?.stuck || r.run.notes.includes(NO_FOLDER)) told = true;
+      await relist(r);
       await gather(r);
       if (r.copy && r.commit && !r.run.changes?.leftover && fs.existsSync(r.copy.dir)) await copies.removeDir(r.copy).catch(() => {});
       save(r);
@@ -444,7 +483,7 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
   // 오래된 것 정리. 안 합친 변경과 복사본에만 남은 파일이 있는 일은 세지도 지우지도 않는다
   async function forget(): Promise<void> {
     const old = Date.now() - KEEP_DAYS * 86400000, at = (r: Rec) => r.run.endedAt ?? r.run.startedAt;
-    const settled = [...runs.values()].filter((r) => !isActive(r) && !unmerged(r) && !r.run.changes?.leftover).sort((a, b) => at(b) - at(a));
+    const settled = [...runs.values()].filter((r) => !isActive(r) && !unmerged(r) && !r.run.changes?.leftover && !r.run.changes?.stuck && !halfway(r)).sort((a, b) => at(b) - at(a));
     for (const [i, r] of settled.entries()) {
       if (i < KEEP_RUNS && at(r) >= old) continue;
       try { if (r.copy) await copies.discard(r.copy); } catch { continue; }
@@ -544,6 +583,7 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
       if (isActive(r)) throw new UserError(409, 'This run has not finished yet. Call wait_workers first.');
       if (r.uncollected) throw new UserError(409, `Plenum could not collect the changes of this run. Tell the user. ${r.run.notes.join(' ')}`);
       if (r.run.permission === 'here') return changes ? 'This worker wrote directly in the project folder, so there is nothing to merge. Look at the files there.' : 'This run changed no files.';
+      if (changes?.leftover && !r.commit) return `This run changed nothing that can be merged. It only made ${changes.leftover} file(s) that git ignores: ${changes.left?.files.join(', ') ?? '(names unknown)'}. They exist only in this folder: ${changes.left?.dir ?? r.copy?.dir}`;
       if (!changes || !r.copy || !r.commit) return 'This run changed no files, so there is nothing to review or merge.';
       return copies.diff(r.copy, r.commit, name);
     },
@@ -610,8 +650,7 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
       const got = await moving(r, 'undo', async () => {
         const res = await copies.undo(r.copy!, r.commit!);
         // 합친 채로 conflicts 가 있으면 화면은 "되돌리지 못했다"로 보인다
-        if (res.ok) Object.assign(r.run.changes!, { merge: 'undone', undoable: false, conflicts: [] });
-        else if (res.conflicts.length) r.run.changes!.conflicts = res.conflicts;
+        await moved(r, res, { merge: 'undone', undoable: false });
         return res;
       });
       emit(r);
@@ -637,8 +676,9 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
       if (isActive(r)) throw new UserError(409, '도는 중인 일이다. 먼저 중단한다');
       notBusy(r);
       if (unmerged(r) && !force) throw new UserError(409, '안 합친 변경이 있다', 'unmerged');
+      if ((r.run.changes?.stuck || halfway(r)) && !force) throw new UserError(409, '원래대로 돌려놓지 못한 파일이 있다', 'unmerged');
       r.x.busy = true;
-      try { if (r.copy) await track(copies.discard(r.copy)); } catch (e) { r.x.busy = false; throw new UserError(500, say(e)); }
+      try { if (r.copy) await track(copies.discard(r.copy, force)); } catch (e) { r.x.busy = false; throw new UserError(500, say(e)); }
       runs.delete(runId);
       try { rewrite([runId]); } catch (e) { console.error(`Plenum: runs.json 을 쓰지 못했다: ${say(e)}`); }
       try { chats.dropRun(r.leader, runId); } catch { /* 없는 채팅 */ }

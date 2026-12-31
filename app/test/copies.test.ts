@@ -3,14 +3,14 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCopies, linkEscapes, safePath, type CopiesOptions } from '../server/copies.ts';
 import type { Collected, Copy } from '../server/orchestraTypes.ts';
 import { copyDir, git, tmpDir } from './helpers.ts';
 
 const WIN = process.platform === 'win32';
 const made: string[] = [];
-afterEach(() => { for (const d of made.splice(0)) fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
+afterEach(() => { vi.restoreAllMocks(); for (const d of made.splice(0)) fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
 
 // 폴더 전체를 { 경로: 내용 해시 } 로. 링크는 가리키는 글자, 빈 폴더도 센다
 function snap(root: string, skip: string[] = [], rel = '', out: Record<string, string> = {}): Record<string, string> {
@@ -266,7 +266,7 @@ describe('거두기', () => {
     put(c.dir, { '.gitignore': '*\n', 'a.txt': 'A', 'forced.log': '2', 'new.txt': 'n', 'keep.log': 'k', 'dist/d.js': 'd', 'x.log': 'l', 'sub/local': 'l', '나만': 'm', 'node_modules/p/i.js': 'i', '.pytest_cache/v': 'v' });
     const got = (await b.collect(c))!;
     expect(paths(got)).toEqual(['add keep.log', 'add new.txt', 'update .gitignore', 'update a.txt', 'update forced.log']);
-    expect(got.leftover).toBe(6);
+    expect([got.leftover, got.left]).toEqual([4, ['dist/d.js', 'sub/local', 'x.log', '나만'].sort()]); // node_modules·.pytest_cache 안의 것은 안 센다
     await roundTrip(b, c, got);
   });
 
@@ -337,6 +337,7 @@ describe('거두기', () => {
     const got = (await b.collect(c))!;
     expect(paths(got)).toEqual(['add inner/x']);
     expect(got.leftover).toBe(odd);
+    expect(got.left).toEqual(WIN ? ['inner/.git'] : ['git~1', 'inner/.git', 'pipe', 'q/.GIT']);
     await roundTrip(b, c, got);
   });
 });
@@ -560,6 +561,216 @@ describe('합치기', () => {
     for (const p of ['a', 'console.ts', 'com10', '.env', '한글 폴더/ㄱ', 'nul1']) expect(safePath(p, 'win32'), p).toBe(true);
     for (const [r, t] of [['l', '/etc'], ['l', '..'], ['a/l', '../../x'], ['l', 'C:\\x'], ['l', '\\\\서버\\x'], ['a/l', '..\\..\\x'], ['l', '.git/hooks']]) expect(linkEscapes(r, t), t).toBe(true);
     for (const [r, t] of [['l', 'a'], ['a/l', '../b'], ['a/l', '..'], ['a/l', '.'], ['l', './x/']]) expect(linkEscapes(r, t), t).toBe(false);
+  });
+});
+
+// 다른 프로그램이 파일을 잡고 있는 것을 흉내 낸다. 권한으로는 root 와 Windows 에서 시험할 수 없다
+const fail = (code: string) => Object.assign(new Error(code), { code });
+const lockRead = (file: string, code = 'EPERM') => {
+  const real = fs.createReadStream;
+  return vi.spyOn(fs, 'createReadStream').mockImplementation(((p: string, ...a: []) => { if (path.resolve(p) === path.resolve(file)) throw fail(code); return real(p, ...a); }) as typeof real);
+};
+const denyMove = (hit: (from: string, to: string) => boolean, code = 'EROFS') => {
+  const real = fs.promises.rename;
+  return vi.spyOn(fs.promises, 'rename').mockImplementation(async (a, b) => { if (hit(String(a), String(b))) throw fail(code); return real(a, b); });
+};
+const journalOf = (b: Box, c: Copy, commit: string) => path.join(b.cfg, 'runs', c.id, `merge-${commit.slice(0, 12)}.json`);
+const stateIn = (b: Box, c: Copy, commit: string) => JSON.parse(fs.readFileSync(journalOf(b, c, commit), 'utf8')).state;
+const beforeOf = (b: Box, c: Copy, commit: string) => path.join(b.cfg, 'runs', c.id, 'before', commit.slice(0, 12));
+
+describe('git 이 아닌 폴더의 .gitignore', () => {
+  it('.git 이 있을 때와 복사본 목록이 같다: 아래 폴더의 규칙, 다시 넣기(!), 폴더째 무시, 이상한 이름', async () => {
+    const files = { '.gitignore': '.env\nnode_modules/\nbig/\n*.log\n!keep.log\n/top.txt\n한글 비밀.txt\n', '.env': 'KEY=1', 'a.txt': 'a', 'top.txt': 't', 'x.log': 'l', 'keep.log': 'k', '한글 비밀.txt': 's', 'big/1': '1', 'big/d/2': '2',
+      'sub/.gitignore': 'local\n!x.log\n', 'sub/local': 'l', 'sub/x.log': 'l', 'sub/top.txt': 't', 'sub/.env': 'K', 'sub/deep/local': 'l', 'sub/deep/ok': 'o', 'local': '위의 것은 담는다', 'file/big': '폴더가 아니다', 'node_modules/m/i.js': '1',
+      ...(WIN ? {} : { ':(glob)a': '1', ':(top)': '1', ' -x': '1' }) };
+    const lists = await Promise.all([true, false].map(async (repo) => { const b = setup(files, { repo, commit: false }), c = await b.create(); return { all: Object.keys(snap(c.dir, ['.git'])).sort(), c, b }; }));
+    expect(lists[1].all).toEqual(lists[0].all);
+    expect(lists[1].all.filter((f) => !f.endsWith('/') && !f.startsWith(':') && f !== ' -x')).toEqual(['.gitignore', 'a.txt', 'file/big', 'keep.log', 'local', 'sub/.gitignore', 'sub/deep/ok', 'sub/top.txt', 'sub/x.log'].sort());
+    for (const { b, c } of lists) { put(c.dir, { 'a.txt': 'A', '.env': '워커' }); const got = (await b.collect(c))!; expect([paths(got), got.left]).toEqual([['update a.txt'], ['.env']]); await roundTrip(b, c, got); }
+  });
+
+  it('수와 크기는 거른 뒤에 센다. 무시된 폴더는 들어가 보지도 않는다', async () => {
+    const files = { 'a': 'a', 'b': 'b', ...Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`big/d${i}/f`, 'x'.repeat(100)])) };
+    const b = setup(files, { repo: false, opts: { maxFiles: 5, maxBytes: 50 } });
+    expect(await b.copies.create(b.project, 'r-1')).toMatchObject({ ok: false, problem: 'too-big', message: expect.stringContaining('.gitignore 에 적는다') });
+    put(b.root, { '.gitignore': 'big/\n' });
+    const seen = vi.spyOn(fs.promises, 'readdir');
+    const c = await b.create('r-2');
+    expect(seen.mock.calls.filter(([d]) => String(d).includes('big'))).toEqual([]);
+    expect(fs.readdirSync(c.dir).sort()).toEqual(['.git', '.gitignore', 'a', 'b']);
+    // 크기만 넘는 것도 풀린다. 전부 무시하면 빈 복사본이다
+    put(b.root, { '.gitignore': '*\n' });
+    expect(fs.readdirSync((await b.create('r-3')).dir)).toEqual(['.git']);
+    expect(fs.readdirSync(path.join(c.gitDir, 'plenum')).filter((f) => /exclude|idx/.test(f))).toEqual([]);
+  });
+});
+
+describe('복사본에만 남은 파일', () => {
+  it('무시되는 파일만 만들었으면 commit 은 null 이고 이름을 준다. 20개까지', async () => {
+    const b = setup({ 'a': 'a', '.gitignore': 'out/\n' }), c = await b.create();
+    put(c.dir, Object.fromEntries(Array.from({ length: 25 }, (_, i) => [`out/${String(i).padStart(2, '0')}`, 'x'])));
+    const got = (await b.copies.collect(c))!;
+    expect([got.commit, got.files, got.leftover, got.left.length, got.left[0], got.left[19]]).toEqual([null, [], 25, 20, 'out/00', 'out/19']);
+    expect(await b.copies.collect(c)).toEqual(got);
+    put(c.dir, { 'a': 'A' });
+    expect(await b.collect(c)).toMatchObject({ commit: expect.any(String), files: [{ path: 'a' }], leftover: 25 });
+  });
+
+  it('라이브러리 폴더 안의 것은 안 센다: .gitignore 에 있어도, 안에 레포가 있어도, 링크여도', async () => {
+    const b = setup({ 'a': 'a', '.gitignore': '__pycache__/\nnode_modules\n' }), c = await b.create();
+    put(c.dir, { '__pycache__/a.pyc': 'x', 'src/__pycache__/b.pyc': 'x', 'node_modules/p/.git/HEAD': 'x', 'node_modules/p/i.js': 'x', '.venv/bin/python': 'x', 'venv/v': 'x' });
+    expect(await b.collect(c)).toBeNull();
+    del(c.dir, 'node_modules');
+    fs.mkdirSync(path.join(b.home, '라이브러리'));
+    fs.symlinkSync(path.join(b.home, '라이브러리'), path.join(c.dir, 'node_modules'), WIN ? 'junction' : 'dir');
+    expect(await b.collect(c)).toBeNull();
+    // 원래부터 있던 그 이름의 폴더에 만든 것은 결과다
+    const d = setup({ 'venv/설정.txt': '1', '.gitignore': '*.log\n' }), e = await d.create();
+    put(e.dir, { 'venv/새것.txt': 'n', 'venv/x.log': 'l' });
+    expect(await d.collect(e)).toMatchObject({ files: [{ path: 'venv/새것.txt', op: 'add' }], leftover: 1, left: ['venv/x.log'] });
+  });
+});
+
+describe('옮기지 못한 것과 돌려놓지 못한 것', () => {
+  async function merged(files: Record<string, Body> = { '1': '1', '2': '2' }, opts: CopiesOptions = {}) {
+    const b = setup(files, { opts }), c = await b.create();
+    for (const f of Object.keys(files)) put(c.dir, { [f]: 'w' });
+    put(c.dir, { 'n': 'w' });
+    return { b, c, commit: (await b.collect(c))!.commit };
+  }
+  it('잠김·권한·디스크는 blocked, 내용이 다르거나 없어진 것은 conflicts', async () => {
+    let boom: unknown = null;
+    const { b, c, commit } = await merged(undefined, { onStep: (s, f) => { if (s === 'aside' && f === '2' && boom) throw boom; } }), first = snap(b.top);
+    for (const [code, why] of [['EBUSY', '다른 프로그램이 쓰고 있거나 권한이 없다'], ['EPERM', '다른 프로그램이 쓰고 있거나 권한이 없다'], ['EACCES', '다른 프로그램이 쓰고 있거나 권한이 없다'], ['ENOSPC', '디스크에 자리가 없다'], ['EROFS', '읽기만 할 수 있는 디스크다'], ['EIO', '파일을 옮기지 못했다(EIO)']]) {
+      boom = fail(code);
+      expect(await b.copies.apply(c, commit), code).toEqual({ ok: false, conflicts: ['2'], blocked: true, why, message: expect.stringContaining('아무것도 바꾸지 않았다') });
+      expect(snap(b.top), code).toEqual(first);
+    }
+    for (const code of ['EEXIST', 'ENOENT', 'ENOTDIR']) {
+      boom = fail(code);
+      const r = await b.copies.apply(c, commit);
+      expect(r, code).toMatchObject({ ok: false, conflicts: ['2'] });
+      expect(r, code).not.toHaveProperty('blocked');
+    }
+    // 되돌리기도 같다
+    boom = null;
+    expect(await b.copies.apply(c, commit)).toEqual({ ok: true });
+    boom = fail('EBUSY');
+    expect(await b.copies.undo(c, commit)).toMatchObject({ ok: false, conflicts: ['2'], blocked: true, why: '다른 프로그램이 쓰고 있거나 권한이 없다' });
+    boom = null;
+    expect(await b.copies.undo(c, commit)).toEqual({ ok: true });
+    expect(snap(b.top)).toEqual(first);
+  });
+
+  it('보기도 전에 못 읽는 파일: 합치기와 되돌리기 모두 blocked. 정말 달라진 파일이 있으면 그것을 먼저 말한다', async () => {
+    const { b, c, commit } = await merged();
+    const lock = lockRead(path.join(b.root, '1'));
+    expect(await b.copies.apply(c, commit)).toMatchObject({ ok: false, conflicts: ['1'], blocked: true });
+    put(b.root, { '2': '내가 고침' });
+    const both = await b.copies.apply(c, commit);
+    expect([both, 'blocked' in both]).toEqual([expect.objectContaining({ conflicts: ['2'] }), false]);
+    lock.mockRestore();
+    put(b.root, { '2': '2' });
+    expect(await b.copies.apply(c, commit)).toEqual({ ok: true });
+    lockRead(path.join(b.root, '1'));
+    expect(await b.copies.undo(c, commit)).toMatchObject({ ok: false, conflicts: ['1'], blocked: true });
+    expect(read(b.root, '2').toString()).toBe('w');
+  });
+
+  it('돌려놓지 못하면 stuck 으로 말하고, 다시 하거나 다시 켜면 풀린다. 그 전에는 원래 내용을 안 지운다', async () => {
+    for (const how of ['merge', 'undo', 'recover'] as const) {
+      let stop = '';
+      const { b, c, commit } = await merged(undefined, { onStep: (s, f) => { if (`${s} ${f}` === stop) throw fail('EBUSY'); } }), first = snap(b.top);
+      if (how === 'undo') expect(await b.copies.apply(c, commit)).toEqual({ ok: true });
+      // 놓다가 실패하고, 이미 놓은 1 은 도로 뺄 수도 없다(1 을 옮기는 두 번째부터 막힌다)
+      let n = 0;
+      denyMove((from) => path.resolve(from) === path.join(b.root, '1') && n++ > 0);
+      stop = how === 'undo' ? 'place 2' : 'place n';
+      const dir = beforeOf(b, c, commit), files = how === 'undo' ? ['2', 'n'] : ['1'];
+      const r = how === 'undo' ? await b.copies.undo(c, commit) : await b.copies.apply(c, commit);
+      expect(r).toMatchObject({ ok: false, blocked: true, stuck: { files, dir }, message: expect.not.stringContaining('아무것도 바꾸지 않았다') });
+      expect([read(b.root, '1').toString(), read(b.root, '2').toString(), has(b.root, 'n')]).toEqual(how === 'undo' ? ['1', 'w', true] : ['w', '2', false]);
+      // 아직 안 풀렸다: 켜도 못 하고, 지우지도 않는다
+      expect(await b.copies.stuck(c, commit)).toEqual({ files, dir });
+      expect(await b.copies.recover()).toEqual(files);
+      await expect(b.copies.discard(c)).rejects.toThrow('원래 내용을 남겨 두었다');
+      expect([read(dir, '1').toString(), read(dir, '2').toString(), has(c.dir, '1')]).toEqual(['1', '2', true]);
+      vi.restoreAllMocks();
+      stop = '';
+      if (how === 'merge') { expect(await b.copies.apply(c, commit)).toEqual({ ok: true }); expect(await b.copies.undo(c, commit)).toEqual({ ok: true }); }
+      if (how === 'undo') expect(await b.copies.undo(c, commit)).toEqual({ ok: true });
+      if (how === 'recover') expect(await createCopies({ cfgDir: b.cfg }).recover()).toEqual([]);
+      expect(await b.copies.stuck(c, commit)).toBeNull();
+      expect(snap(b.top), how).toEqual(first);
+    }
+  });
+
+  it('임시 폴더에만 있는, 옮기기 직전에 저장한 내용을 before 로 옮겨 둔다', async () => {
+    let on = true;
+    const { b, c, commit } = await merged(undefined, { onStep: (s, f) => { if (on && s === 'aside' && f === '1') put(b.root, { '1': '방금 저장' }); } });
+    // 임시 폴더에서 도로 꺼낼 수가 없다
+    const link = vi.spyOn(fs.promises, 'link').mockRejectedValue(fail('EPERM'));
+    denyMove((from) => path.basename(path.dirname(from)) === 'o');
+    const dir = beforeOf(b, c, commit), r = await b.copies.apply(c, commit);
+    expect(r).toMatchObject({ ok: false, stuck: { files: ['1'], dir } });
+    expect([has(b.root, '1'), read(dir, '1').toString()]).toEqual([false, '방금 저장']);
+    on = false;
+    vi.restoreAllMocks(); link.mockRestore();
+    expect(await b.copies.recover()).toEqual([]);
+    expect(read(b.root, '1').toString()).toBe('방금 저장');
+    expect(fs.readdirSync(b.root).filter((f) => f.startsWith('.plenum'))).toEqual([]);
+  });
+
+  it('돌려놓을 때 사용자가 고쳐서 둔 파일: 제 내용으로 돌아올 때까지 stuck 이고 force 없이는 안 지운다', async () => {
+    let on = true;
+    const { b, c, commit } = await merged(undefined, { onStep: (s, f) => { if (on && s === 'place' && f === 'n') { put(b.root, { '1': '방금 저장' }); throw fail('EBUSY'); } } });
+    expect(await b.copies.apply(c, commit)).toMatchObject({ ok: false, stuck: { files: ['1'] } });
+    on = false;
+    expect(await b.copies.recover()).toEqual(['1']);
+    expect(await b.copies.recover()).toEqual([]);     // 폴더는 다 돌려놓았다. 더 할 것이 없다
+    expect(await b.copies.stuck(c, commit)).toEqual({ files: ['1'], dir: beforeOf(b, c, commit) });
+    const again = await b.copies.apply(c, commit);
+    expect([again, 'blocked' in again]).toEqual([expect.objectContaining({ ok: false, conflicts: ['1'], stuck: { files: ['1'], dir: expect.any(String) } }), false]);
+    await expect(b.copies.discard(c)).rejects.toThrow('원래 내용을 남겨 두었다');
+    put(b.root, { '1': '1' });
+    expect(await b.copies.stuck(c, commit)).toBeNull();
+    put(b.root, { '1': '방금 저장' });
+    await b.copies.discard(c, true);
+    expect([has(b.cfg, `runs/${c.id}`), has(c.dir, '.'), read(b.root, '1').toString()]).toEqual([false, false, '방금 저장']);
+  });
+
+  it('합쳤다는 기록을 못 쓰고 되돌리지도 못하면 바뀐 채라고 말한다', async () => {
+    let block = '';
+    const { b, c, commit } = await merged(undefined, { onStep: (s, f) => { if (block && s === 'place' && f === 'n') fs.mkdirSync(block); } }), first = snap(b.top);
+    block = `${journalOf(b, c, commit)}.tmp`;         // 쓸 자리를 막는다
+    const r = await b.copies.apply(c, commit);
+    expect(r).toMatchObject({ ok: false, conflicts: ['1', '2', 'n'], blocked: true, stuck: { files: ['1', '2', 'n'] }, message: expect.stringContaining('바뀐 채로 남은 파일이 있다') });
+    expect((r as { message: string }).message).not.toContain('아무것도 바꾸지 않았다');
+    expect(read(b.root, '1').toString()).toBe('w');
+    fs.rmdirSync(block);
+    block = '';
+    expect(await b.copies.recover()).toEqual([]);
+    expect(snap(b.top)).toEqual(first);
+  });
+
+  it('프로젝트 폴더가 없으면 합치기 기록을 그대로 둔다. 도중에 사라져도, 다시 나타나면 돌려놓는다', async () => {
+    let gone = false;
+    const { b, c, commit } = await merged(undefined, { onStep: (s, f) => { if (gone && s === 'place' && f === '2') fs.renameSync(b.top, away); } }), first = snap(b.top), away = path.join(b.home, '뺀 USB');
+    gone = true;
+    expect(await b.copies.apply(c, commit)).toMatchObject({ ok: false, blocked: true });
+    gone = false;
+    for (const again of [1, 2]) {
+      expect(await b.copies.recover(), `${again}`).toEqual(['1', '2', 'n']);
+      expect(stateIn(b, c, commit)).toBe('applying');
+      expect(await b.copies.stuck(c, commit)).toBeUndefined();
+    }
+    expect(await b.copies.apply(c, commit)).toEqual({ ok: false, conflicts: [], message: expect.stringContaining('폴더가 없다') });
+    expect(await b.copies.undo(c, commit)).toEqual({ ok: false, conflicts: [], message: expect.stringContaining('폴더가 없다') });
+    await expect(b.copies.discard(c)).rejects.toThrow('원래 내용을 남겨 두었다');
+    expect([stateIn(b, c, commit), fs.existsSync(b.top)]).toEqual(['applying', false]);
+    fs.renameSync(away, b.top);
+    expect(await b.copies.recover()).toEqual([]);
+    expect(snap(b.top)).toEqual(first);
   });
 });
 
