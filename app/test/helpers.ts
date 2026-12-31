@@ -4,6 +4,7 @@ import path from 'node:path';
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createHandler, listen } from '../server/app.ts';
+import { addressIn, enter } from '../e2e/enter.mjs';
 
 export const APP = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -42,22 +43,22 @@ export async function inProcess(opts: Parameters<typeof createHandler>[0] = {}) 
   return { base, call, handler, close: async () => { await handler.helpers.shutdown(); await new Promise<void>((r) => server.close(() => r())); } };
 }
 
-// 실제 서버 프로세스 (tsx server/main.ts). 표준출력의 "Plenum: http://127.0.0.1:<port>" 줄에서 포트를 읽는다
-export async function spawnServer(env: Record<string, string>): Promise<{ base: string; child: ChildProcess; stop: () => Promise<void> }> {
+// 실제 서버 프로세스 (tsx server/main.ts). 표준출력의 "Plenum: http://127.0.0.1:<port>/?k=<열쇠>" 줄에서 주소를 읽고, 그 주소로 들어가 쿠키를 받아 둔다
+export async function spawnServer(env: Record<string, string>): Promise<{ base: string; url: string; key: string; cookie: string; output: () => string; child: ChildProcess; stop: () => Promise<void> }> {
   // tsx.cmd 를 셸로 부르지 않고 node 로 tsx cli 를 직접 부른다 (Windows 한글·공백 경로에서도 인자 그대로)
   const tsxCli = path.join(APP, 'node_modules', 'tsx', 'dist', 'cli.mjs');
   const child = spawn(process.execPath, [tsxCli, 'server/main.ts'], { cwd: APP, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
-  const base = await new Promise<string>((resolve, reject) => {
-    let out = '';
+  let out = '';
+  const at = await new Promise<NonNullable<ReturnType<typeof addressIn>>>((resolve, reject) => {
     const t = setTimeout(() => reject(new Error(`서버가 30초 안에 뜨지 않았다: ${out}`)), 30000);
     child.stdout!.on('data', (d) => {
       out += d;
-      const m = /Plenum: (http:\/\/127\.0\.0\.1:\d+)/.exec(out);
-      if (m) { clearTimeout(t); resolve(m[1]); }
+      const m = addressIn(out);
+      if (m) { clearTimeout(t); resolve(m); }
     });
     child.stderr!.on('data', (d) => { out += d; });
     child.once('exit', (c) => { clearTimeout(t); reject(new Error(`서버가 종료됨(${c}): ${out}`)); });
   });
   const stop = () => new Promise<void>((r) => { child.once('exit', () => r()); child.kill(); });
-  return { base, child, stop };
+  return { ...at, cookie: await enter(at.url), output: () => out, child, stop };
 }

@@ -99,7 +99,12 @@ macOS·Linux:
 git clone https://github.com/KJH-code/plenum && cd plenum/app && npm ci && npm start
 ```
 
-브라우저로 `http://127.0.0.1:4317`을 연다(사용 중이면 다음 빈 포트 — 터미널에 찍힌 주소). 설정 › kit에 kit 레포를 clone한 폴더의 **전체 경로**(예: `C:\Users\<이름>\Documents\GitHub\jh-kit`)를 넣으면 설정 › 워커와 설정 화면 위쪽의 버전 비교가 채워진다.
+터미널에 `Plenum: http://127.0.0.1:4317/?k=…` 줄이 나온다. **처음 한 번은 `?k=`까지 붙은 그 주소를 통째로 연다.** 그 브라우저는 다음부터 `http://127.0.0.1:4317`만 열어도 된다(4317이 사용 중이면 다음 빈 포트로 켜진다. 그때도 찍힌 주소를 연다). `이 브라우저는 아직 연결되지 않았다`가 나오면 찍힌 주소를 다시 연다.
+
+- `?k=` 뒤는 이 서버의 열쇠다. AI가 돌리는 명령이 Plenum에 몰래 말을 걸어 승인 카드를 스스로 허용하지 못하게 막는다. 다른 사람이나 AI에게 붙여 넣지 않는다
+- Plenum은 디스크에 열쇠의 해시만 최근 10개 남긴다(`<설정 폴더>/keys.json`). 이 파일을 지우고 다시 켜면 모든 브라우저가 새 주소로 한 번 들어와야 한다
+
+설정 › kit에 kit 레포를 clone한 폴더의 **전체 경로**(예: `C:\Users\<이름>\Documents\GitHub\jh-kit`)를 넣으면 설정 › 워커와 설정 화면 위쪽의 버전 비교가 채워진다.
 
 - `npm install` 대신 `npm ci`를 쓴다. lock 파일 그대로 설치한다(npm 10에서 lock 파일 없이 `npm install` 하면 vitest 4 의존성 계산 중 `Cannot read properties of null (reading 'edgesOut')`로 멈춘다)
 - 외부 에디터 기본 명령은 `code`(VS Code). 설정 › 일반에서 바꾼다. 실패하면 종료 코드와 메시지를 보여 준다
@@ -128,6 +133,8 @@ npm test
 cd app && npm run typecheck && npm test && npm run e2e
 CODEX_PATH=<codex 실행 파일> npm run e2e:codex   # 진짜 Codex + 가짜 모델
 ```
+
+화면만 고칠 때는 `npm run serve`가 찍은 `?k=` 주소를 한 번 열고, `npm run dev`의 `http://127.0.0.1:5173`을 연다. 쿠키는 포트를 가리지 않아 그대로 된다. `localhost:5173`은 다른 주소로 쳐서 안 된다.
 
 Node 18 이상 (컴파일러), Node 20.19 이상 (앱). GitHub Actions가 ubuntu·windows에서 한글 이름 임시 폴더로 돌린다(`.github/workflows/test.yml`).
 

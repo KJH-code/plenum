@@ -160,7 +160,7 @@ test.each(['shutdown', 'killNow'] as const)('감지 중에 %s: 손자까지 끝�
 test.skipIf(WIN)('진짜 서버: 감지 중에 SIGTERM 이면 감지용 프로세스를 남기지 않는다', async () => {
   const s = setup({ hang: true });
   const srv = await spawnServer({ ...s.env({ FAKE_VERSION_HANG: '1' }) as Record<string, string>, PLENUM_CONFIG_DIR: s.cfgDir, PLENUM_PORT: '0' });
-  const asked = fetch(`${srv.base}/api/providers`, { headers: X }).catch(() => null);
+  const asked = fetch(`${srv.base}/api/providers`, { headers: { ...X, Cookie: srv.cookie } }).catch(() => null);
   await until(() => s.pids().length === 4, '모두 뜸');
   await srv.stop();
   await asked;

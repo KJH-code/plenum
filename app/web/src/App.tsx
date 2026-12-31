@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouse } from 'react';
-import { api, type Project, type Versions } from './api';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouse } from 'react';
+import { api, noKey, type Project, type Versions } from './api';
 import { AddProject } from './AddProject';
 import { Close } from './icons';
 import { sidOf, useLive } from './live';
@@ -15,7 +15,24 @@ const LAST = 'plenum.project.last';
 const lastProject = () => { try { return localStorage.getItem(LAST); } catch { return null; } };
 const NARROW = '(max-width: 899px)';
 
+// 열쇠가 없으면 안내만 그린다. 본 화면이 사라지면서 되풀이하던 요청과 이벤트 연결도 멈춘다
 export function App() {
+  return useSyncExternalStore(noKey.watch, noKey.get) ? <NoKey /> : <Main />;
+}
+
+function NoKey() {
+  return (
+    <main className="shell" data-testid="no-key">
+      <div className="blank">
+        <h1>이 브라우저는 아직 연결되지 않았다</h1>
+        <p className="muted">Plenum을 켠 창에 나온 주소(<code>?k=</code>가 붙은 것)를 한 번 열면 다음부터는 그냥 열린다.</p>
+        <button type="button" className="btn primary big" onClick={() => window.location.reload()}>다시 확인</button>
+      </div>
+    </main>
+  );
+}
+
+function Main() {
   const route = useRoute();
   const live = useLive();
   const { projects, refreshProjects, dropProject } = live;

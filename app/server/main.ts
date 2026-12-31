@@ -1,5 +1,6 @@
 import { createHandler, listen } from './app.ts';
 import { configDir } from './config.ts';
+import { createAppKey } from './key.ts';
 import { removeServerFile, writeServerFile } from './serverfile.ts';
 import { cleanupOrphans } from './proc.ts';
 
@@ -11,14 +12,15 @@ try {
 } catch (e: any) { console.error(`Plenum: 고아 프로세스 정리 실패: ${e && e.message ? e.message : e}`); }
 
 const start = process.env.PLENUM_PORT ? Number(process.env.PLENUM_PORT) : 4317;
-const handler = createHandler({ cfgDir });
+const key = createAppKey(cfgDir);
+const handler = createHandler({ cfgDir, key });
 const { chats, helpers, providers } = handler;
 const { server, port } = await listen(handler, start);
 // 훅 스크립트가 지금 포트를 읽는 파일. 끝날 때 내가 쓴 것만 지운다
 writeServerFile(cfgDir, port);
 process.on('exit', () => removeServerFile(cfgDir));
-// 테스트·스크립트가 이 줄에서 실제 포트를 읽는다
-console.log(`Plenum: http://127.0.0.1:${port}  (설정 ${cfgDir})`);
+// 테스트·스크립트가 이 줄에서 실제 포트와 열쇠를 읽는다. 열쇠를 찍는 곳은 여기 하나다
+console.log(`Plenum: http://127.0.0.1:${port}/?k=${key.value}  (설정 ${cfgDir})`);
 
 // 끌 때 채팅 claude(와 Codex 등 어댑터·도우미)를 고아로 남기지 않는다. Windows 콘솔 창 닫기는 node 에서 SIGHUP.
 // Windows 는 창을 닫으면 몇 초 뒤 프로세스를 강제로 끝내므로 SIGHUP 은 3초 안에 정리한다.
