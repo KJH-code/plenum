@@ -71,7 +71,8 @@ interface Live {
   asked: Set<string>;                           // 지휘자에게 알린 카드
   error: string | null;                         // AI 가 알린 오류
   started: boolean;                             // 세션이 열렸다
-  wrote: boolean;                               // 읽기 말고 다른 도구를 썼다
+  wrote: boolean;                               // 파일을 고치는 도구를 썼다
+  ran: boolean;                                 // 읽기도 고치기도 아닌 도구(명령 등)를 썼다
   sentAt: number;
   later?: NodeJS.Timeout;
 }
@@ -89,13 +90,14 @@ const idleExtra = (): Extra => ({ live: null, busy: false, opening: null, byLead
 const isRec = (v: unknown): v is Rec => isObj(v) && isObj(v.run) && /^r-[0-9a-f]{8}$/.test(v.run.id) && typeof v.run.state === 'string' && Array.isArray(v.run.notes)
   && typeof v.projectId === 'string' && typeof v.leader === 'string' && isObj(v.owner) && (v.copy === null || isObj(v.copy));
 
-const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'NotebookRead', 'TodoWrite', 'read', 'search', 'think', 'fetch']);
+const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'NotebookRead', 'TodoWrite', 'WebFetch', 'WebSearch', 'ToolSearch', 'read', 'search', 'think', 'fetch']);
+const EDIT_TOOL = /^(edit|write|multiedit|notebookedit|delete|move|apply_patch)$/i;
 // 지금 하는 일 한 줄
 export function activityOf(name: string, input: unknown): string {
   const i = isObj(input) ? input : {};
   const file = typeof i.file_path === 'string' ? base(i.file_path) : Array.isArray(i.paths) && typeof i.paths[0] === 'string' ? `${base(i.paths[0])}${i.paths.length > 1 ? ` 외 ${i.paths.length - 1}개` : ''}` : null;
   if (typeof i.command === 'string') return cut(i.command.replace(/\s+/g, ' ').trim(), 100);
-  if (file) return `${file} ${/^(edit|write|multiedit|notebookedit|delete|move|apply_patch)$/i.test(name) ? '고치는 중' : '보는 중'}`;
+  if (file) return `${file} ${EDIT_TOOL.test(name) ? '고치는 중' : '보는 중'}`;
   if (typeof i.pattern === 'string') return `"${cut(i.pattern, 60)}" 찾는 중`;
   return cut(typeof i.title === 'string' && i.title ? i.title : name, 100);
 }
@@ -210,7 +212,7 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
         if (ev.state === 'running' && !l.cards.length && r.run.state !== 'running') { r.run.state = 'running'; save(r); emit(r); }
         return;
       case 'tool':
-        if (!READ_TOOLS.has(ev.name)) l.wrote = true;
+        if (EDIT_TOOL.test(ev.name)) l.wrote = true; else if (!READ_TOOLS.has(ev.name)) l.ran = true;
         setActivity(r, l, activityOf(ev.name, ev.input));
         return;
       case 'card':
@@ -288,7 +290,7 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
       if (r.run.chatId) { try { await chats.close(r.run.chatId); } catch { /* 이미 없다 */ } }
       if (closing) return;                      // 다음에 켤 때 recover 가 이어 한다
       await gather(r);
-      if (r.run.permission === 'here' && l.wrote) r.run.changes = { files: [], merge: null, conflicts: [], undoable: false, leftover: 0 };
+      if (r.run.permission === 'here' && (l.wrote || l.ran)) r.run.changes = { files: [], merge: null, conflicts: [], undoable: false, leftover: 0, ...(l.wrote ? {} : { onlyRan: true }) };
       Object.assign(r.run, { state, reason, endedAt, activity: null, chatId: null, card: null, ask: null });
       clearTimeout(l.later);
       r.x.live = null;
@@ -318,7 +320,7 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
           if (stopped()) return;
           // reply() 가 permission 을 here 로 바꿨다. 거부했으면 end() 를 불러 여기 오지 않는다
           save(r);
-        } else { note(r, got.message); void end(r, 'failed', 'start'); return; }
+        } else { note(r, got.message); void end(r, 'failed', 'copy'); return; }
       }
       if (stopped()) return;
       await chats.start(project, { text: taskText(r.run.permission, project.path, r.copy?.notes ?? [], r.run.task, cfg.id, platform, inTemp([cwd, project.path], env, platform)), provider: cfg.id, model: w.model ?? undefined, effort: w.effort ?? undefined },
@@ -328,6 +330,9 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
       void end(r, 'failed', e instanceof UserError && e.status === 429 ? 'limit' : 'start');
     }
   }
+
+  // 사용자가 새로 말했다: 그 전에 누른 답은 묵은 것이라 다음 merge_run 이 다시 묻는다. 안 맞은 파일은 지금도 할 일이라 전한다(직접 맞췄으면 byHand 가 지운다)
+  const dropOld = (r: Run) => { if (r.x.answer?.result?.state !== 'conflict') r.x.answer = null; };
 
   // ── 채팅의 소식 ──
   chats.onEvent((chat, ev) => {
@@ -342,12 +347,14 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
       keys.delete(chat.chatId);
       for (const r of runs.values()) if (r.leader === chat.chatId && isActive(r)) void end(r, 'stopped', 'leader-closed');
       queueMicrotask(ring);                     // 기다리던 도구도 풀린다
+    } else if (ev.type === 'user') {
+      for (const r of runs.values()) if (r.leader === chat.chatId) dropOld(r);
     } else if (ev.type === 'init' && chat.sessionId) {
       const sid = chat.sessionId;
       for (const r of runs.values()) if (r.leader === chat.chatId && r.session === null) { r.session = sid; save(r); }
-      // 이어하기로 연 대화: 옛 일을 다시 보여 준다. 기다리기로 다시 주지는 않는다
+      // 이어하기로 연 대화: 옛 일을 다시 보여 준다. 아직 못 전한 결과는 기다리기가 준다
       const old = [...runs.values()].filter((r) => r.session === sid && r.leader !== chat.chatId);
-      for (const r of old) { r.leader = chat.chatId; r.told = true; }
+      for (const r of old) { r.leader = chat.chatId; dropOld(r); }
       if (old.length) queueMicrotask(() => { for (const r of old) { save(r); emit(r); } });
     }
   });
@@ -465,7 +472,6 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
       if (was) {
         // 언제 멈췄는지는 모른다
         Object.assign(r.run, { state: 'stopped', reason: 'server-closed', endedAt: null, activity: null, chatId: null, card: null, ask: null });
-        r.told = true;
         if (r.run.permission === 'here') note(r, '이 폴더에 바로 쓰던 일이다. 일부만 바뀌었을 수 있다');
         // 복사본을 만들다 꺼졌다. 일을 시작하기 전이라 지워도 된다
         if (r.run.permission === 'copy' && !r.copy) await copies.discard({ id: r.run.id, projectId: r.projectId, projectPath: '', gitDir: path.join(cfgDir, 'git', `${r.projectId}.git`), dir: path.join(cfgDir, 'copies', r.run.id), base: '0'.repeat(40), notes: [] }).catch(() => {});
@@ -549,7 +555,7 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
         },
         projectId: project.id, leader: leaderChatId, session: leader.sessionId || null, owner: { pid: process.pid, start }, copy: null, commit: null, uncollected: false, told: false, op: null, x: idleExtra(),
       };
-      const l: Live = { abort: new AbortController(), going: Promise.resolve(), ending: null, cards: [], asked: new Set(), error: null, started: false, wrote: false, sentAt: 0 };
+      const l: Live = { abort: new AbortController(), going: Promise.resolve(), ending: null, cards: [], asked: new Set(), error: null, started: false, wrote: false, ran: false, sentAt: 0 };
       r.x.live = l;
       runs.set(id, r);
       save(r);
@@ -582,10 +588,14 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
       const r = ownRun(leaderChatId, runId), { changes } = r.run;
       if (isActive(r)) throw new UserError(409, 'This run has not finished yet. Call wait_workers first.');
       if (r.uncollected) throw new UserError(409, `Plenum could not collect the changes of this run. Tell the user. ${r.run.notes.join(' ')}`);
-      if (r.run.permission === 'here') return changes ? 'This worker wrote directly in the project folder, so there is nothing to merge. Look at the files there.' : 'This run changed no files.';
-      if (changes?.leftover && !r.commit) return `This run changed nothing that can be merged. It only made ${changes.leftover} file(s) that git ignores: ${changes.left?.files.join(', ') ?? '(names unknown)'}. They exist only in this folder: ${changes.left?.dir ?? r.copy?.dir}`;
+      // 끝난 일의 말은 언제든 다시 읽을 수 있다(기다리기는 한 번만 준다)
+      const said = r.run.message ? `The worker's last message:\n${r.run.message}` : `The worker left no message.${r.run.notes.length ? ` Notes: ${r.run.notes.join(' / ')}` : ''}`;
+      if (r.run.permission === 'here' && changes) return `${changes.onlyRan ? 'This worker ran commands directly in the project folder and did not use a tool that edits files, so Plenum does not know whether any file changed.' : 'This worker wrote directly in the project folder.'} There is nothing to merge. Look at the files there.\n\n${said}`;
+      if (!changes) return `This run changed no files, so there is nothing to merge.\n\n${said}`;
+      if (changes?.leftover && !r.commit) return `This run changed nothing that can be merged. It only made ${changes.leftover} file(s) that git ignores: ${changes.left?.files.join(', ') ?? '(names unknown)'}. They exist only in this folder: ${changes.left?.dir ?? r.copy?.dir}\n\n${said}`;
       if (!changes || !r.copy || !r.commit) return 'This run changed no files, so there is nothing to review or merge.';
-      return copies.diff(r.copy, r.commit, name);
+      const diff = await copies.diff(r.copy, r.commit, name);
+      return name === undefined ? `${diff}\n\n${said}` : diff;
     },
     async merge(leaderChatId, runId, signal) {
       const r = ownRun(leaderChatId, runId);
@@ -599,6 +609,7 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
       if (r.x.answer) return give(r.x.answer);   // 지난번에 기다리다 돌아간 뒤에 답했다
       if (!r.copy || !r.commit || !r.run.changes) return { state: 'nothing' };
       if (r.run.changes.merge === 'merged') return { state: 'merged' };
+      if (r.run.changes.merge === 'by-hand') return { state: 'nothing' };
       await openAsk(r);
       const id = r.run.ask?.requestId;
       if (!id) return { state: 'waiting_for_user' };
@@ -620,7 +631,7 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
       if (isActive(r)) throw new UserError(409, '아직 끝나지 않은 일이다');
       notBusy(r);
       if (!r.copy || !r.commit || !r.run.changes) throw new UserError(409, '합칠 것이 없다');
-      if (r.run.changes.merge === 'merged') throw new UserError(409, '이미 합쳤다');
+      if (!unmerged(r)) throw new UserError(409, r.run.changes.merge === 'by-hand' ? '이미 맞춰 넣었다' : '이미 합쳤다');
       await openAsk(r);
       return view(r);
     },
@@ -653,6 +664,7 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
         await moved(r, res, { merge: 'undone', undoable: false });
         return res;
       });
+      if (got.ok) r.x.answer = null;            // 합쳤다는 답은 이제 사실이 아니다
       emit(r);
       if (!got.ok && !got.conflicts.length) throw new UserError(500, got.message);
       return view(r);
@@ -661,7 +673,9 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
       const r = by === 'user' ? need(runId) : ownRun(by.leaderChatId, runId), c = r.run.changes;
       notBusy(r);
       if (isActive(r) || r.run.ask || !unmerged(r) || !c?.conflicts.length) throw new UserError(409, by === 'user' ? '안 맞는 파일이 있는 일이 아니다' : 'This run has no unresolved conflict. Call merge_run without `resolved`.');
-      Object.assign(c, { merge: 'by-hand', conflicts: [] });
+      // 합치다 만 채로 끝내지 않는다. 합치기를 다시 하면 먼저 원래대로 돌려놓는다
+      if (halfway(r)) throw new UserError(409, by === 'user' ? '합치다 만 파일이 있다. `합치기`를 한 번 더 눌러서 먼저 원래대로 돌려놓는다' : 'The last merge stopped halfway and is not undone yet, so this run cannot be marked as resolved. Call merge_run without `resolved` first; it puts the project files back.');
+      Object.assign(c, { merge: 'by-hand', conflicts: [], blocked: null });
       r.x.answer = null;
       save(r);
       emit(r);

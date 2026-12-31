@@ -183,6 +183,9 @@ export const roleOf = (c: Capabilities, cfg: { worker?: unknown }): Role[] =>
   [ ...(c.session && c.permissionCards && c.resume ? ['main' as const] : []),
     ...(c.oneshot && cfg.worker ? ['worker' as const] : []) ];
 
+// 같은 대화를 새 프로세스로 다시 띄울 때 넘기는 것: "이 세션 동안 허용"의 키와, 아직 AI 에게 전하지 못한 거부 이유
+export interface Memory { allowed: string[]; reasons: string[] }
+
 export interface Driver {
   kind: DriverKind;
   /** --version·--help 결과로 기능을 정한다. P2 에서 구현 */
@@ -192,6 +195,8 @@ export interface Driver {
   answerPermission(requestId: string, o: PermissionOutcome): unknown;  // 하네스에 쓸 원문
   answerQuestion(requestId: string, o: QuestionOutcome): unknown;
   interrupt(): unknown | null;
+  /** 지금 기억하는 것. 새 드라이버를 만들 때 memory 로 넣으면 이어진다 */
+  memory(): Memory;
   initialize(): unknown;                      // P1: 동작 보존 — 시작 때 쓰는 첫 요청 원문
   prompt(text: string): unknown;              // P1: 동작 보존 — 사용자 글 원문
   /** 드라이버가 스스로 이어서 보낼 원문들(JSON-RPC 핸드셰이크·밀린 글). 매니저가 initialize·prompt·decode·interrupt 뒤에 불러 차례로 쓴다. 부르면 비워진다.

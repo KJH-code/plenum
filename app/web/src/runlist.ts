@@ -90,7 +90,7 @@ export function mergeText(r: RunInfo): { text: string; hint: string } | null {
 // 합치기·되돌리기가 안 됐을 때: 무슨 일인지, 어느 파일인지, 무엇을 하면 되는지
 export function problemOf(r: RunInfo): { why: string; files: string[]; todo: string } | null {
   const c = r.changes, back = c?.merge === 'merged', what = back ? '되돌리지' : '합치지';
-  if (!c) return null;
+  if (!c || c.merge === 'by-hand') return null;
   if (c.stuck) return { why: `${what} 못했고, 아래 파일은 원래대로 돌려놓지도 못했다`, files: c.stuck.files, todo: `원래 내용은 여기에 남겨 두었다: ${c.stuck.dir}` };
   if (c.blocked) return { why: `${what} 못했다. 네 폴더는 그대로다. ${c.blocked.why}`, files: c.blocked.files, todo: '그 파일을 연 프로그램이 있으면 닫고 다시 누른다' };
   if (!c.conflicts.length) return null;

@@ -6,6 +6,7 @@ import type { RunInfo } from '../server/chatTypes.ts';
 import { activityOf, KEEP_DAYS, taskText } from '../server/orchestra.ts';
 import { createCopies, type CopiesOptions } from '../server/copies.ts';
 import { withLocalDirect } from '../server/chat.ts';
+import { finishedRun } from '../server/mcp.ts';
 import { isAlive, ownerStartTime } from '../server/proc.ts';
 import { readWorkers } from '../server/workers.ts';
 import { spawn } from 'node:child_process';
@@ -318,6 +319,33 @@ describe('git 이 없는 컴퓨터', () => {
   });
 });
 
+describe('이 폴더에 바로 쓴 일의 결과', () => {
+  it.each<[string, Record<string, unknown>[], object | null]>([
+    ['파일을 고쳤다', [{ edit: [{ path: 'b.txt', new: 'x' }], apply: true }, { update: { sessionUpdate: 'tool_call', toolCallId: 't1', kind: 'execute', title: 'ls', status: 'completed', rawInput: { command: 'ls' } } }], { files: [], merge: null, conflicts: [], undoable: false, leftover: 0 }],
+    ['명령만 돌렸다', [{ update: { sessionUpdate: 'tool_call', toolCallId: 't1', kind: 'execute', title: 'npm test', status: 'completed', rawInput: { command: 'npm test' } } }], { files: [], merge: null, conflicts: [], undoable: false, leftover: 0, onlyRan: true }],
+    ['읽기만 했다', [{ update: { sessionUpdate: 'tool_call', toolCallId: 't1', kind: 'read', title: 'Read', status: 'completed', locations: [{ path: 'a.txt' }] } }], null],
+    ['도구를 안 썼다', [{ say: '말만' }], null],
+  ])('%s', async (_, list, changes) => {
+    const s = await serve(makeBox());
+    await s.hire({ permission: 'here' });
+    const l = await s.lead(), r = await s.over((await s.give(l.id, list)).id);
+    expect(r).toMatchObject({ state: 'done' });
+    expect(r.changes).toEqual(changes);
+  });
+});
+
+describe('복사본을 못 만들 때', () => {
+  it.each(['too-big', 'git-failed'] as const)('%s 는 AI 를 못 켠 것이 아니라 copy 다', async (problem) => {
+    const b = makeBox(), real = createCopies({ cfgDir: b.cfgDir, env: b.env });
+    const s = await serve(b, { copies: { ...real, create: async () => ({ ok: false, problem, message: '너무 크다' }) } });
+    await s.hire();
+    const l = await s.lead(), r = await s.over((await s.give(l.id, [])).id);
+    expect(r).toMatchObject({ state: 'failed', reason: 'copy', notes: ['너무 크다'], changes: null });
+    expect(finishedRun(r).next).toMatch(/notes/);
+    expect(b.acp.argsCalls()).toHaveLength(1);
+  });
+});
+
 describe('기다리기', () => {
   it('도는 것이 없으면 바로, 하나라도 끝나면 바로 돌아온다. 준 것은 다시 주지 않는다', async () => {
     const b = makeBox(), s = await serve(b);
@@ -420,6 +448,48 @@ describe('합치기', () => {
     expect(await s.orchestra.merge(l.id, id, never())).toEqual({ state: 'waiting_for_user' });
     expect((await ask())!.requestId).not.toBe(first);
     expect(read(b, 'a.txt')).toBe('하나 고침\n');
+  });
+  it('되돌린 뒤에는 묵은 "합침"을 전하지 않고 새로 묻는다', async () => {
+    const { b, s, l, id, ask, reply } = await ready({ waitMs: 150 });
+    expect(await s.orchestra.merge(l.id, id, never())).toEqual({ state: 'waiting_for_user' });
+    const first = (await ask())!.requestId;
+    await reply('allow');                                     // 지휘자가 돌아간 뒤에 눌렀다
+    await s.post(`/api/runs/${id}/undo`);
+    expect(await s.orchestra.merge(l.id, id, never())).toEqual({ state: 'waiting_for_user' });
+    expect((await ask())!.requestId).not.toBe(first);
+    expect(read(b, 'a.txt')).toBe('하나 고침\n');
+  });
+  it('사용자가 새 글을 보낸 뒤에는 묵은 "거부"를 전하지 않고 새로 묻는다. 그 뒤에 누른 거부는 전한다', async () => {
+    const { s, l, id, ask, reply } = await ready({ waitMs: 150 });
+    await s.orchestra.merge(l.id, id, never());
+    const first = (await ask())!.requestId;
+    await reply('deny');
+    s.chats.send(l.id, '마음이 바뀌었다. 합쳐 줘');
+    expect(await s.orchestra.merge(l.id, id, never())).toEqual({ state: 'waiting_for_user' });
+    expect((await ask())!.requestId).not.toBe(first);
+    await reply('deny');
+    expect(await s.orchestra.merge(l.id, id, never())).toEqual({ state: 'denied' });
+  });
+  it('안 맞은 파일은 새 글을 보낸 뒤에도 전한다', async () => {
+    const { b, s, l, id, reply } = await ready({ waitMs: 150 });
+    await s.orchestra.merge(l.id, id, never());
+    fs.writeFileSync(path.join(b.dir, 'a.txt'), '또 고침\n');
+    await reply('allow');
+    s.chats.send(l.id, '안 맞는 파일을 맞춰서 합쳐 줘');
+    expect(await s.orchestra.merge(l.id, id, never())).toEqual({ state: 'conflict', files: ['a.txt'] });
+  });
+  it('직접 맞춰 넣었다고 적으면 합칠 것이 없다. 안 맞은 파일이 없는 일이면 거절한다', async () => {
+    const { b, s, l, id, reply, get } = await ready(), by = { leaderChatId: l.id };
+    await expect(s.orchestra.byHand(id, by)).rejects.toThrow(/no unresolved conflict/);
+    fs.writeFileSync(path.join(b.dir, 'a.txt'), '또 고침\n');
+    const m = s.orchestra.merge(l.id, id, never());
+    await reply('allow');
+    await m;
+    await s.orchestra.byHand(id, by);
+    expect(get().changes).toMatchObject({ merge: 'by-hand', conflicts: [] });
+    expect(await s.orchestra.merge(l.id, id, never())).toEqual({ state: 'nothing' });
+    expect(get().ask).toBeNull();
+    expect(await s.orchestra.review(l.id, id)).toContain('+워커');
   });
   it('합친 뒤 사용자가 고쳤으면 되돌리지 않는다: merged 인 채로 conflicts', async () => {
     const { b, s, id, reply } = await ready();
@@ -598,6 +668,21 @@ describe('옮기지 못했을 때', () => {
     expect(s.orchestra.get(x.id)!.changes).toMatchObject({ merge: 'pending', stuck: null, blocked: null });
   });
 
+  it('합치다 만 채로는 "다 맞췄다"로 끝내지 못한다. 다시 합쳐서 돌려놓은 뒤에는 된다', async () => {
+    let b!: Box, on = true;
+    const x = await mergeable((step, f) => { if (on && step === 'place' && f === '새.txt') { fs.writeFileSync(path.join(b.dir, 'a.txt'), '방금 저장\n'); fs.writeFileSync(path.join(b.dir, '새.txt'), '내 것\n'); } });
+    b = x.b;
+    const first = (await x.merge()).body.run as RunInfo;
+    expect(first.changes).toMatchObject({ merge: 'pending', conflicts: [], stuck: { files: expect.arrayContaining(['a.txt']) } });
+    expect(await x.s.post(`/api/runs/${x.id}/by-hand`)).toMatchObject({ status: 409 });
+    on = false;
+    const again = (await x.merge()).body.run as RunInfo;
+    expect(again.changes!.conflicts.slice().sort()).toEqual(['a.txt', '새.txt'].sort());
+    expect((await x.s.post(`/api/runs/${x.id}/by-hand`)).body.run.changes).toMatchObject({ merge: 'by-hand', conflicts: [] });
+    expect([read(b, 'a.txt'), read(b, '새.txt')]).toEqual(['방금 저장\n', '내 것\n']);
+    expect((await x.reboot()).orchestra.get(x.id)!.changes!.merge).toBe('by-hand');
+  });
+
   it('합친 일이 stuck 이면 오래돼도 정리하지 않고, 지우기는 force 로만 된다', async () => {
     const x = await mergeable();
     await x.merge();
@@ -646,9 +731,12 @@ describe('끄고 다시 켜기', () => {
       if (n === 1) await s.close();
     }
     expect(fs.existsSync(copyDirOf(b, r.id))).toBe(false);
-    // 이어하기로 연 지휘자: 보이고, 기다리기로는 안 오고, 보기·합치기는 된다
+    // 이어하기로 연 지휘자: 보이고, 못 받은 결과를 기다리기로 한 번 받고, 보기·합치기는 된다
     const again = await s.lead({ resume: l.sid });
     await until(() => s.sent(again.id).length === 1, '옛 일');
+    const missed = await s.orchestra.wait(again.id, never());
+    expect(missed.finished).toMatchObject([{ id: r.id, reason: 'server-closed', message: '하는 중', changes: { files: [{ path: '반.txt' }] } }]);
+    missed.delivered();
     expect((await s.orchestra.wait(again.id, never())).finished).toEqual([]);
     expect(await s.orchestra.review(again.id, r.id)).toContain('+반');
     const m = s.orchestra.merge(again.id, r.id, never());
@@ -687,6 +775,29 @@ describe('끄고 다시 켜기', () => {
     await until(() => !kids(b).length, '프로세스 0');
     expect(has(b, '반.txt')).toBe(false);
   }, 60000);
+
+  it('이미 전한 결과는 다시 켜도 다시 주지 않고, 끝났는데 못 전한 것만 준다. 읽기만인 일의 말도 다시 읽는다', async () => {
+    const b = makeBox();
+    let s = await serve(b);
+    await s.hire({ permission: 'read' });
+    const l = await s.lead(), a = await s.over((await s.give(l.id, [{ say: '들은 말' }])).id);
+    (await s.orchestra.wait(l.id, never())).delivered();
+    const c = await s.over((await s.give(l.id, [{ say: '못 들은 말' }])).id);
+    await s.close();
+    s = await serve(b);
+    await s.orchestra.recover();
+    const again = await s.lead({ resume: l.sid });
+    await until(() => s.sent(again.id).length === 2, '옛 일');
+    const w = await s.orchestra.wait(again.id, never());
+    expect(w.finished.map((r) => [r.id, r.message])).toEqual([[c.id, '못 들은 말']]);
+    w.delivered();
+    expect(await s.orchestra.review(again.id, a.id)).toMatch(/changed no files[\s\S]*들은 말/);
+    // 앱은 켜 둔 채 대화만 닫았다 이어도 같다
+    await s.chats.close(again.id);
+    const third = await s.lead({ resume: l.sid });
+    await until(() => s.sent(third.id).length === 2, '옛 일');
+    expect((await s.orchestra.wait(third.id, never())).finished).toEqual([]);
+  });
 
   it('다른 살아 있는 서버의 일은 건드리지 않는다', async () => {
     const b = makeBox();

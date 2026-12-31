@@ -80,6 +80,7 @@ describe('말', () => {
     const locked = done({ changes: changes({ blocked: { files: ['b'], why: '다른 프로그램이 쓰고 있다' } }) }), stuck = done({ changes: changes({ conflicts: ['a'], stuck: { files: ['c'], dir: '/설정/before' } }) });
     expect([problemOf(locked)!.files, /네 폴더에서도/.test(problemOf(locked)!.why), /다른 프로그램이 쓰고 있다/.test(problemOf(locked)!.why)]).toEqual([['b'], false, true]);
     expect([problemOf(stuck)!.files, /그대로다/.test(problemOf(stuck)!.why + mergeText(stuck)!.hint), problemOf(stuck)!.todo]).toEqual([['c'], false, '원래 내용은 여기에 남겨 두었다: /설정/before']);
+    expect(problemOf(done({ changes: changes({ merge: 'by-hand', stuck: { files: ['c'], dir: '/설정/before' } }) }))).toBeNull();
     expect([leftText(done()), leftText(done({ changes: changes({ leftover: 2 }) }))]).toEqual([null, 'git이 무시하는 파일 2개는 합치지 않는다. 복사본에만 있다']);
   });
   it('좁은 화면 한 줄', () => {

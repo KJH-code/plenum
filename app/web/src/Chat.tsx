@@ -423,6 +423,7 @@ export function Chat(props: ChatProps) {
   const [err, setErr] = useState<string | null>(null);
   const [termBlocked, setTermBlocked] = useState<{ text: string | null; sid: string } | null>(null); // 터미널에서 열려 있어 409 로 막힌 세션. text 는 입력창 밖에서 보낸 글(단추), null 이면 입력창의 글
   const [cardBlocked, setCardBlocked] = useState<{ chatId: string; message: string } | null>(null); // 이어할 채팅이 카드 답을 기다려 409
+  const [posting, setPosting] = useState<'now' | 'slow' | null>(null); // 도는 채팅에 글을 보내고 답을 기다린다
   const [down, setDown] = useState(false);
   const [meta, setMeta] = useState<{ model: string | null; effort: string | null } | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -692,7 +693,7 @@ export function Chat(props: ChatProps) {
   const mode = v.mode ?? session?.mode ?? null;
   const mainModel = meta?.model ?? liveInfo?.model ?? v.model;
   const mainEffort = meta?.effort ?? liveInfo?.effort ?? null;
-  const canPick = !chatId || v.state === 'ended';   // 도는 AI 의 모델은 못 바꾼다
+  const canPick = !chatId || (v.state === 'ended' && !posting);   // 도는 AI 의 모델은 못 바꾼다
 
   // 다음 글이 AI 를 새로 띄울 때만 막는다. 확인이 안 끝났거나 목록을 못 받았으면 막지 않는다(서버가 판단한다)
   const problem = canPick ? aiInfo?.info?.problem ?? null : null;
@@ -707,6 +708,22 @@ export function Chat(props: ChatProps) {
     return () => { window.removeEventListener('focus', back); document.removeEventListener('visibilitychange', back); };
   }, [askAgain, recheck]);
 
+  // 이 화면의 대화가 새 채팅으로 이어졌다. 앞 줄은 그대로 둔다
+  function goOn(r: { chat: ChatInfo; warnings: string[] }, from: string) {
+    drafts.move(from, chatDraft(r.chat.chatId));
+    const old = viewRef.current, provider = r.chat.provider ?? CLAUDE;
+    endChat(old);
+    viewRef.current = { ...emptyView(), items: old.items, workers: old.workers, mode: old.mode, sessionId: old.sessionId, gen: old.gen + 1, runs: old.runs };
+    startedSid.current = r.chat.sessionId;
+    newModels.current = provider !== CLAUDE;
+    setStartedAi(provider);
+    setMeta({ model: r.chat.model, effort: r.chat.effort });
+    setChatId(r.chat.chatId);
+    setWarn(r.warnings);
+    cbRef.current.onStarted(r.chat);
+    cbRef.current.onChanged();
+  }
+
   // raw: 입력창에 있던 그대로. 성공하면 그것만 지운다(기다리는 동안 더 쓴 글은 이어지는 채팅의 글이 된다)
   async function start(raw: string, resume: string | null) {
     const body = raw.trim(), from = draftKey;
@@ -718,19 +735,7 @@ export function Chat(props: ChatProps) {
     drafts.sent(from, raw);
     if (r.forwarded) { cbRef.current.onChanged(); if (mounted.current) cbRef.current.onOpenChat(r.chat.chatId); return; }
     if (!mounted.current) { cbRef.current.onChanged(); return; }
-    drafts.move(from, chatDraft(r.chat.chatId));
-    // 같은 세션을 다시 시작해도 앞 줄은 그대로 둔다
-    const old = viewRef.current;
-    endChat(old);
-    viewRef.current = { ...emptyView(), items: old.items, workers: old.workers, mode: old.mode, sessionId: old.sessionId, gen: old.gen + 1, runs: old.runs };
-    startedSid.current = r.chat.sessionId;
-    newModels.current = provider !== CLAUDE;
-    setStartedAi(r.chat.provider ?? CLAUDE);
-    setMeta({ model: r.chat.model, effort: r.chat.effort });
-    setChatId(r.chat.chatId);
-    setWarn(r.warnings);
-    cbRef.current.onStarted(r.chat);
-    cbRef.current.onChanged();
+    goOn(r, from);
   }
 
   async function send(body = text) {
@@ -741,9 +746,15 @@ export function Chat(props: ChatProps) {
     const resume = sidNow();
     try {
       if (chatId && v.state !== 'ended') {
-        const r = await api.send(chatId, t);
-        drafts.sent(draftKey, body);
-        setWarn(r.warnings);
+        // 서버가 AI 를 다시 띄워 보낼 때는 몇 초 걸린다(등록하기 전에 연 대화에 맡기는 도구를 붙인다)
+        setPosting('now');
+        const slow = setTimeout(() => setPosting((p) => p && 'slow'), 300);
+        try {
+          const r = await api.send(chatId, t);
+          if (r.chat.chatId !== chatId && r.chat.sessionId) drafts.link(r.chat.chatId, r.chat.sessionId);
+          drafts.sent(draftKey, body);
+          if (r.chat.chatId === chatId) setWarn(r.warnings); else if (mounted.current) goOn(r, draftKey); else cbRef.current.onChanged();
+        } finally { clearTimeout(slow); setPosting(null); }
       } else {
         await start(body, resume);
       }
@@ -772,7 +783,7 @@ export function Chat(props: ChatProps) {
   const openTerm = sessionId && isClaude ? () => props.onTerminal(sessionId) : null;
 
   // 위 줄 상태: 왼쪽 목록과 같은 말. 끝났거나 서버가 꺼져 지금 상태를 모르면 비운다(한도는 막힘 안내와 목록 아래 막대가 말한다)
-  const status = down ? { text: '', cls: '' } : v.state === 'waiting' || runs.some(isAsking) ? { text: '확인 필요', cls: 's-ask' } : running || runs.some(isActive) ? { text: '작업 중', cls: 's-run' } : { text: '', cls: '' };
+  const status = down ? { text: '', cls: '' } : posting === 'slow' ? { text: '작업 중', cls: 's-run' } : v.state === 'waiting' || runs.some(isAsking) ? { text: '확인 필요', cls: 's-ask' } : running || runs.some(isActive) ? { text: '작업 중', cls: 's-run' } : { text: '', cls: '' };
   const said = new Set(v.items.flatMap((x) => (x.k === 'notice' ? [x.message] : []))); // 대화에 이미 나온 경고는 입력창 위에 또 쓰지 않는다
 
   // 메시지 줄
@@ -831,6 +842,7 @@ export function Chat(props: ChatProps) {
           {pastErr && <Line level="error">{pastErr}</Line>}
           {!!past?.length && <PastItems items={past} name={name} titleOf={titleOf} />}
           {rows}
+          {posting === 'slow' && <p className="hint" role="status" data-testid="posting">보내는 중…</p>}
           {limitCard}
         </div>
       </div>}
