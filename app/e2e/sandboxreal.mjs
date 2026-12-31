@@ -10,13 +10,13 @@ import path from 'node:path';
 import { sandboxConfig } from '../server/provider/sandbox.ts';
 
 const win = process.platform === 'win32';
+const codexPath = process.env.CODEX_PATH;
+if (!codexPath) throw new Error('CODEX_PATH 가 없다');
 const root = fs.mkdtempSync(path.join(os.homedir(), 'plenum 홍길동-'));
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-sandbox-'));
 const dirs = [root, temp];
 const git = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8' });
 const adapter = path.resolve(import.meta.dirname, '../vendor/codex-acp/index.js');
-const codexPath = process.env.CODEX_PATH;
-if (!codexPath) throw new Error('CODEX_PATH 가 없다');
 const { workerModes, permissionMode, sandboxEnv } = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, '../providers/codex.json'), 'utf8'));
 
 // ── 가짜 모델 ── "@[...]" 의 단계를 도구 결과 수만큼 앞으로 간다. GET /ping 은 워커가 네트워크로 닿았는지 센다
