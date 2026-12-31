@@ -469,8 +469,9 @@ describe('샌드박스 설정(CODEX_CONFIG)', () => {
     const s = setup();                                       // 프로젝트가 임시 폴더 아래다
     const m = manager(s);
     const a = await m.start(s.project, { ...CODEX, text: '해' });
+    await idle(m, a.chat.chatId);                            // 기록은 프로세스가 켜진 순서다. 앞이 켜진 뒤에 띄운다
     const b = await m.start(s.project, { ...CODEX, text: '해' }, as(s, 'copy'));
-    await idle(m, a.chat.chatId); await idle(m, b.chat.chatId);
+    await idle(m, b.chat.chatId);
     expect(s.acp.argsCalls().map((c) => JSON.parse(c.env.CODEX_CONFIG))).toEqual([
       { sandbox_workspace_write: noTemp }, { ...(win ? { windows: { sandbox: 'unelevated' } } : {}), sandbox_workspace_write: noTemp }]);
   });
