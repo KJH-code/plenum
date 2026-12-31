@@ -626,7 +626,7 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
     const l = launchFor(cfg, { env: chatEnv(env), platform, chatId });
     if ('problem' in l) throw new UserError(400, l.hint);
     const cwd = worker?.cwd ?? project.path;
-    const sandbox = cfg.sandboxEnv ? sandboxConfig(cfg.sandboxEnv, { env: l.env, platform, dirs: [cwd, project.path] }) : null;
+    const sandbox = cfg.sandboxEnv ? sandboxConfig(cfg.sandboxEnv, { env: l.env, platform, dirs: [cwd, project.path], worker: !!worker }) : null;
     if (sandbox !== null) l.env[cfg.sandboxEnv!] = sandbox;
     const child = spawn(l.cmd, l.args, {
       cwd, env: l.env, stdio: ['pipe', 'pipe', 'pipe'],

@@ -423,10 +423,10 @@ describe('샌드박스 설정(CODEX_CONFIG)', () => {
 
   const home = 'C:\\Users\\홍길동', project = `${home}\\프로젝트`, tmpdir = `${home}\\AppData\\Local\\Temp`;
   const noTemp = { exclude_tmpdir_env_var: true, exclude_slash_tmp: true };
-  function on(platform: NodeJS.Platform, o: { config?: string; toml?: string; dirs?: string[]; env?: NodeJS.ProcessEnv; tmpdir?: string } = {}) {
+  function on(platform: NodeJS.Platform, o: { config?: string; toml?: string; dirs?: string[]; env?: NodeJS.ProcessEnv; tmpdir?: string; worker?: boolean } = {}) {
     const codexHome = tmpDir('홍길동 코덱스 집-');
     if (o.toml !== undefined) fs.writeFileSync(path.join(codexHome, 'config.toml'), o.toml);
-    const r = sandboxConfig('CODEX_CONFIG', { platform, dirs: o.dirs ?? [project], homedir: codexHome, tmpdir: o.tmpdir ?? tmpdir, env: { CODEX_HOME: codexHome, ...(o.config !== undefined ? { CODEX_CONFIG: o.config } : {}), ...o.env } });
+    const r = sandboxConfig('CODEX_CONFIG', { platform, dirs: o.dirs ?? [project], worker: o.worker ?? true, homedir: codexHome, tmpdir: o.tmpdir ?? tmpdir, env: { CODEX_HOME: codexHome, ...(o.config !== undefined ? { CODEX_CONFIG: o.config } : {}), ...o.env } });
     return r === null ? null : JSON.parse(r);
   }
   it('Windows: 사용자가 안 정했을 때만 unelevated. 있던 CODEX_CONFIG 와 합친다', () => {
@@ -440,11 +440,15 @@ describe('샌드박스 설정(CODEX_CONFIG)', () => {
     expect(on('linux', { dirs: ['/home/a/p'] })).toBeNull();
     expect(on('darwin', { dirs: ['/Users/a/p'] })).toBeNull();
   });
+  it('Windows 라도 직접 하는 채팅에는 샌드박스를 켜지 않는다: 읽기만이면 한글이 깨진 채 모델에 간다', () => {
+    expect(on('win32', { worker: false })).toBeNull();
+    expect(on('win32', { worker: false, dirs: [`${tmpdir}\\p`] })).toEqual({ sandbox_workspace_write: noTemp });
+  });
   it('config.toml 은 CODEX_HOME, 없으면 홈의 .codex. 읽을 수 없으면 건드리지 않는다', () => {
     const homedir = tmpDir('홍길동 집-');
     fs.mkdirSync(path.join(homedir, '.codex'));
     const file = path.join(homedir, '.codex', 'config.toml');
-    const ask = () => sandboxConfig('CODEX_CONFIG', { platform: 'win32', dirs: [project], homedir, tmpdir, env: {} });
+    const ask = () => sandboxConfig('CODEX_CONFIG', { platform: 'win32', dirs: [project], worker: true, homedir, tmpdir, env: {} });
     expect(ask()).toBe('{"windows":{"sandbox":"unelevated"}}');
     fs.writeFileSync(file, 'windows.sandbox = "elevated"');
     expect(ask()).toBeNull();
@@ -461,13 +465,13 @@ describe('샌드박스 설정(CODEX_CONFIG)', () => {
     expect(on('linux', { dirs: ['/home/a', '/z/p'], tmpdir: '/var/x', env: { TMPDIR: '/z' } })).toEqual({ sandbox_workspace_write: noTemp });
     expect(on('linux', { dirs: ['/tmp/p'], config: '{"sandbox_workspace_write":{"network_access":true,"exclude_slash_tmp":false},"a":1}' })).toEqual({ a: 1, sandbox_workspace_write: { network_access: true, ...noTemp } });
   });
-  it('채팅과 워커 둘 다 그 환경 변수로 띄운다', async () => {
+  it('채팅과 워커를 그 환경 변수로 띄운다. Windows 샌드박스는 워커만', async () => {
     const s = setup();                                       // 프로젝트가 임시 폴더 아래다
     const m = manager(s);
     const a = await m.start(s.project, { ...CODEX, text: '해' });
     const b = await m.start(s.project, { ...CODEX, text: '해' }, as(s, 'copy'));
     await idle(m, a.chat.chatId); await idle(m, b.chat.chatId);
-    const want = { ...(win ? { windows: { sandbox: 'unelevated' } } : {}), sandbox_workspace_write: noTemp };
-    expect(s.acp.argsCalls().map((c) => JSON.parse(c.env.CODEX_CONFIG))).toEqual([want, want]);
+    expect(s.acp.argsCalls().map((c) => JSON.parse(c.env.CODEX_CONFIG))).toEqual([
+      { sandbox_workspace_write: noTemp }, { ...(win ? { windows: { sandbox: 'unelevated' } } : {}), sandbox_workspace_write: noTemp }]);
   });
 });
