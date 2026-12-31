@@ -21,6 +21,7 @@ export interface ProviderConfig {
   install?: { npm: string; role: 'cli' | 'adapter' | 'schema'; watch: string }[];
   minVersion?: string;       // CLI(oneshot.bin, 없으면 command.bin)의 버전. 어댑터 버전 아님
   models: { id: string; label?: string; efforts?: string[]; default?: boolean }[];
+  permissionMode?: string;   // ACP 세션 모드 id. 새 세션·이어하기마다 첫 글보다 먼저 정한다. 못 정하면 채팅을 시작하지 않는다. 없으면 어댑터 기본
   modelArg?: string[];
   effortArg?: string[];
   capabilities?: Partial<Capabilities>;
@@ -61,6 +62,7 @@ const SHAPE: Shape = {
   install,
   minVersion: version,
   models,
+  permissionMode: str,
   modelArg: strings,
   effortArg: strings,
   capabilities: Object.fromEntries(CAPABILITIES.map((k) => [k, bool])),

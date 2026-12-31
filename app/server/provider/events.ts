@@ -64,7 +64,8 @@ export type PermissionRequestEvent = Base & {
   requestId: string;
   toolCall: Pick<ToolCallEvent, 'toolCallId' | 'title' | 'kind' | 'toolName' | 'rawInput' | 'locations'>;
   options: PermissionOption[];                // 드라이버가 하네스에서 안전한 것만 골라 만든다
-  diff?: { path: string; old: string; new: string }[];
+  /** kind: 하네스가 말한 것만(ACP 어댑터의 _meta.kind). 옮기기·덮어쓰기는 앱이 locations 와 디스크를 보고 가른다(changes.ts) */
+  diff?: { path: string; old: string; new: string; kind?: 'add' | 'update' | 'delete' }[];
   reason?: string;                            // 하네스가 붙인 설명(샌드박스 밖 쓰기 등)
   // P1: 동작 보존 — 지금 permission 카드의 sessionRules·toolUseId(tool_use_id 원값, 없으면 undefined)
   ext?: { claude?: { sessionRules: { toolName: string; ruleContent?: string }[]; toolUseId?: string;
@@ -96,7 +97,7 @@ export type QuestionEvent = Base & {
   mode: 'form';                               // ACP 의 url 모드는 지금 다루지 않음(오면 unknown)
   requestId: string;
   questions: { question: string; header?: string; multiSelect: boolean;
-               options: { label: string; description?: string; recommended: boolean }[]; allowFreeText: boolean }[];
+               options: { label: string; description?: string; recommended: boolean }[]; allowFreeText: boolean; required?: false }[];
   ext?: { claude: { toolUseId?: string } };   // P1: 동작 보존 — 지금 question 카드의 toolUseId
 };
 export type QuestionOutcome = { action: 'accept'; answers: Record<string, string> } | { action: 'decline' } | { action: 'cancel' };
@@ -196,4 +197,8 @@ export interface Driver {
   /** 드라이버가 스스로 이어서 보낼 원문들(JSON-RPC 핸드셰이크·밀린 글). 매니저가 initialize·prompt·decode·interrupt 뒤에 불러 차례로 쓴다. 부르면 비워진다.
    *  이 메서드가 있는 드라이버의 initialize()·prompt() 는 지금 바로 보낼 것이 없으면 null 을 돌려준다(매니저는 null 을 쓰지 않는다) */
   drain?(): unknown[];
+  /** 받아 두었지만 하네스에 아직 안 보낸 글(보낸 차례대로). 프로세스가 끝났을 때 매니저가 부른다 */
+  unsent?(): string[];
+  /** 답을 질문 칸의 형에 맞출 수 없으면 이유(한 문장). 맞으면 null. 카드는 그대로 두고 사용자에게 돌려준다 */
+  invalidAnswer?(requestId: string, answers: Record<string, string>): string | null;
 }

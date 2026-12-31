@@ -54,8 +54,13 @@ export interface ProviderLimits { meters: ProviderMeter[]; receivedAt: number }
 
 // ── 채팅 카드 ─────────────────────────────────────────
 export interface QuestionOption { label: string; description?: string; recommended: boolean } // recommended: label에 "(추천)"/"(Recommended)"
-export interface Question { question: string; header?: string; multiSelect: boolean; options: QuestionOption[] }
+// allowFreeText: false = 보기 말고 직접 쓰는 칸을 보이지 않는다(예·아니오). required: false = 비워 두고 보내도 된다
+export interface Question { question: string; header?: string; multiSelect: boolean; options: QuestionOption[]; allowFreeText?: false; required?: false }
 export interface SessionRule { toolName: string; ruleContent?: string }
+// ACP 파일 변경 하나. 서버가 디스크까지 보고 정한다(provider/changes.ts)
+//   op: add 새로 만듦 · update 고침 · delete 지움 · move 옮김(from → path, 내용이 바뀌면 old·new 도 다르다) · unknown 무엇을 하는지 받지 못했다(지우는 것일 수도 있다)
+//   replaces: path 에 이미 있던 내용이 없어진다(yes) · 없어질 수 있다(maybe). 없으면 해당 없음
+export interface Change { path: string; old: string; new: string; op: 'add' | 'update' | 'delete' | 'move' | 'unknown'; from?: string; replaces?: 'yes' | 'maybe' }
 export type Card =
   | { kind: 'question'; requestId: string; toolUseId?: string; questions: Question[]; isModeQuestion: boolean }
   | { kind: 'permission'; requestId: string; toolUseId?: string; toolName: string; input: unknown; description?: string;
@@ -70,7 +75,9 @@ export type Card =
       // 명령이 실제로 도는 폴더(앞에서 cd 했으면 프로젝트 폴더와 다르다). 훅이 안 알려 줘서 모르면 없음
       cwd?: string;
       outside?: boolean;         // cwd 가 프로젝트 폴더 밖
-      diff?: { path: string; old: string; new: string } }    // Edit/Write/MultiEdit 접힌 diff
+      diff?: { path: string; old: string; new: string };     // Claude 의 Edit/Write/MultiEdit
+      changes?: Change[];        // ACP: 바뀌는 파일 전부
+      canAllow?: false }         // 한 번만 허용하는 선택지가 없다 → 거부만 된다
   | { kind: 'unknown'; requestId: string; subtype: string; version: string | null }; // 처리 못 하는 control_request → 터미널로 열기 안내
 
 // 카드 답 (POST /api/chats/:chatId/respond)
@@ -101,6 +108,7 @@ export type ChatEvent = { seq: number; at: number } & (
   | { type: 'state'; state: ChatState }
   | { type: 'result'; subtype: string; isError: boolean; text: string | null; denials: number }
   | { type: 'notice'; level: 'info' | 'warn' | 'error'; code: 'version-old' | 'concurrent' | 'unknown-request' | 'exit' | 'limit-rejected' | 'other'; message: string }
+  | { type: 'unsent'; count: number }                                           // AI 에게 못 보낸 글이 있다 → POST /api/chats/:chatId/unsent 로 가져간다
   | { type: 'exit'; code: number | null; signal: string | null }
 );
 
@@ -195,7 +203,12 @@ export interface ProjectSessions {
   sessions: SessionSummary[];
   chats: ChatInfo[];         // 살아 있는 채팅(GET /api/projects/:id/chats 와 같음)
   error?: string;            // 이 프로젝트만 읽지 못했을 때의 문구
+  unsent?: UnsentChat[];     // 못 보낸 글을 아직 아무도 안 가져간 채팅
 }
+
+// 못 보낸 글: 시작에 실패했거나, AI 가 도는 중에 보낸 글이 전달되기 전에 AI 가 끝났다. 서버가 들고 있다가 화면이 한 번 가져간다
+// POST /api/chats/:chatId/unsent → { texts: string[] } 주고 지운다(두 번째부터는 빈 목록). sessionId: 이어 쓸 세션, null 이면 새 세션 입력창으로
+export interface UnsentChat { chatId: string; sessionId: string | null }
 
 // 모듈 사이 연결(app.ts 가 만든다). 단위 테스트는 가짜를 넣는다.
 export interface ChatRegistry {
