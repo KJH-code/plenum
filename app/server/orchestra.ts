@@ -196,13 +196,13 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
   const note = (r: Run, text: string) => { const t = cut(text.trim(), NOTE_MAX); if (t && !r.run.notes.includes(t)) r.run.notes.push(t); };
 
   function onWorker(r: Run, l: Live, chat: ChatInfo, ev: ChatEvent): void {
-    if (ev.type === 'assistant-text' && ev.text.trim()) r.run.message = ev.text; // 멈춘 뒤에 오는 마지막 말도 남긴다
+    if (ev.type === 'assistant-text' && ev.text.trim()) { r.run.message = ev.text; save(r); } // 멈춘 뒤에 오는 마지막 말도, 강제로 꺼지기 전의 말도 남긴다
     r.run.chatId ??= chat.chatId;
-    if (l.ending) return;
+    if (l.ending || closing) return;
     switch (ev.type) {
       case 'init': l.started = true; return;
       case 'state':
-        if (ev.state === 'running' && !l.cards.length && r.run.state !== 'running') { r.run.state = 'running'; emit(r); }
+        if (ev.state === 'running' && !l.cards.length && r.run.state !== 'running') { r.run.state = 'running'; save(r); emit(r); }
         return;
       case 'tool':
         if (!READ_TOOLS.has(ev.name)) l.wrote = true;
@@ -326,7 +326,7 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
 
   // ── 채팅의 소식 ──
   chats.onEvent((chat, ev) => {
-    if (closing) return;
+    if (closing && !(chat.worker && ev.type === 'assistant-text')) return; // 끄는 중에는 마지막 말만 남긴다
     if (chat.worker) {
       tests.get(chat.worker.runId)?.(ev);
       const r = runs.get(chat.worker.runId);
