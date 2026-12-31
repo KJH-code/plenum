@@ -623,10 +623,15 @@ describe('글', () => {
     expect(activityOf('other', null)).toBe('other');
   });
   it('규칙은 권한마다 다르고 맡긴 글은 그대로다', () => {
-    const t = (p: 'read' | 'copy' | 'here') => taskText(p, '/원래/폴더', ['node_modules 없음'], ' 할 일\n@[x] ');
+    const t = (p: 'read' | 'copy' | 'here') => taskText(p, '/원래/폴더', ['node_modules 없음'], ' 할 일\n@[x] ', 'codex', 'linux');
     for (const p of ['read', 'copy', 'here'] as const) expect(t(p).endsWith('[Task]\n 할 일\n@[x] ')).toBe(true);
     expect(t('copy')).toMatch(/\/원래\/폴더[\s\S]*git history[\s\S]*node_modules 없음/);
     expect(t('read')).toContain('Do not ask for permission to write');
     expect(t('here')).not.toContain('copy');
+  });
+  it('PowerShell 의 깨진 글자 안내는 Windows 의 읽기만인 ACP 워커에게만', () => {
+    const has = (p: 'read' | 'copy' | 'here', provider: string, platform: NodeJS.Platform) => taskText(p, 'C:\\일', [], '할 일', provider, platform).includes('cmd /c type');
+    expect(has('read', 'codex', 'win32')).toBe(true);
+    expect([has('read', 'codex', 'linux'), has('copy', 'codex', 'win32'), has('here', 'codex', 'win32'), has('read', 'claude', 'win32')]).toEqual([false, false, false, false]);
   });
 });
