@@ -48,7 +48,7 @@ test.each([['hang', '응답이 없다'], ['garbage', '응답이 없다'], ['die'
   const got = codexOf(await createProviders({ cfgDir, env: fake.env(mode), timeoutMs: 5000 }).list());
   expect(Date.now() - t0).toBeLessThan(7000);
   expect(got).toMatchObject({ installed: true, login: 'unknown', problem: 'failed' });
-  expect(got.hint).toContain(why);
+  expect(got.hint).toBe(`Codex 의 로그인을 확인하지 못했다(${why}). 터미널에서 codex login status 명령으로 로그인됐는지 보고 다시 확인한다`);
   expect(fake.pids().length).toBeGreaterThan(0);
   await expectGone(fake.pids());
 });
@@ -82,17 +82,18 @@ test.skipIf(process.platform === 'win32')('버전 경계: 최소 버전과 같�
   const t0 = Date.now();
   const { providers } = await createProviders({ cfgDir, env: fake.env('authenticated'), timeoutMs: 1000 }).list();
   expect(Date.now() - t0).toBeLessThan(1500);
-  expect(providers.map((p) => [p.id, p.installed, p.problem])).toEqual([['claude', true, 'failed'], ['codex', true, 'failed']]);
+  const hint = (name: string, cmd: string) => `${name} 상태를 확인하지 못했다(응답이 없다). 터미널에서 ${cmd} --version 이 되는지 보고 다시 확인한다`;
+  expect(providers.map((p) => [p.id, p.installed, p.problem, p.hint])).toEqual([['claude', true, 'failed', hint('Claude Code', 'claude')], ['codex', true, 'failed', hint('Codex', 'codex')]]);
 });
 
 test('겹친 요청은 한 번만 돌고, 30초 캐시, fresh 면 새로 본다', async () => {
   const { cfgDir, fake } = setup();
   const p = createProviders({ cfgDir, env: fake.env('authenticated') });
-  await Promise.all([p.list(), p.list(), p.list(true)]);
+  await Promise.all([p.list(), p.list()]);
   expect(fake.pids()).toHaveLength(2);
   await p.list();
   expect(fake.pids()).toHaveLength(2);
-  await p.list(true);
+  await Promise.all([p.list(true), p.list(true)]);
   expect(fake.pids()).toHaveLength(4);
   await expectGone(fake.pids());
 });
@@ -112,6 +113,18 @@ test('rememberModels: 캐시 중에도 다음 목록부터 나온다. 빈 목록
   const saved = JSON.parse(fs.readFileSync(path.join(cfgDir, 'provider-models.json'), 'utf8'));
   expect(Object.keys(saved)).toEqual(['codex']);
   expect(Math.abs(saved.codex.receivedAt - Date.now())).toBeLessThan(60000);
+});
+
+test('사용자가 설정에 적은 모델은 받아 둔 목록보다 먼저다. 빈 목록이면 받아 둔 것', async () => {
+  const { cfgDir, fake } = setup();
+  const user = (models: unknown[]) => fs.writeFileSync(path.join(cfgDir, 'providers', 'codex.json'), JSON.stringify({ id: 'codex', models }));
+  fs.mkdirSync(path.join(cfgDir, 'providers'), { recursive: true });
+  rememberModels('codex', [{ id: 'm1', label: '모델 1', efforts: ['low'], isDefault: true }], cfgDir);
+  const p = createProviders({ cfgDir, env: fake.env('authenticated') });
+  user([{ id: 'mine', default: true }]);
+  expect(codexOf(await p.list())).toMatchObject({ models: [{ id: 'mine', label: 'mine', efforts: [], isDefault: true }], effortSelect: false });
+  user([]);
+  expect(codexOf(await p.list(true)).models.map((m) => m.id)).toEqual(['m1']);
 });
 
 test('GET /api/providers: 헤더가 없으면 403, 버린 새 설정 파일은 warnings', async () => {

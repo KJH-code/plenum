@@ -2,7 +2,7 @@
 // GET 이 아닌 요청의 X-Plenum 검사·Host 검사는 app.ts 가 먼저 한다. Access-Control-* 헤더는 보내지 않는다.
 import type { RouteCtx } from './app.ts';
 import type { ChatManager } from './chat.ts';
-import { claudeCaps } from './claudecaps.ts';
+import type { ClaudeCaps } from './claudecaps.ts';
 import { UserError } from './errors.ts';
 import { findProject } from './projects.ts';
 
@@ -29,12 +29,12 @@ function events(ctx: RouteCtx, mgr: ChatManager, chatId: string) {
   res.once('close', stop);
 }
 
-export async function handleChat(ctx: RouteCtx, mgr: ChatManager): Promise<boolean> {
+export async function handleChat(ctx: RouteCtx, mgr: ChatManager, claudeCaps: () => Promise<ClaudeCaps>): Promise<boolean> {
   const { method, parts } = ctx;
   const [a, b, c, d] = parts;
 
   if (a === 'limits' && !b && method === 'GET') { ctx.send(200, { limits: mgr.getLimits(), providers: mgr.getProviderLimits() }); return true; }
-  if (a === 'claude' && b === 'capabilities' && !c && method === 'GET') { ctx.send(200, await claudeCaps(ctx.env)); return true; }
+  if (a === 'claude' && b === 'capabilities' && !c && method === 'GET') { ctx.send(200, await claudeCaps()); return true; }
 
   if (a === 'projects' && b && c === 'chats' && !d) {
     if (method === 'GET') { findProject(ctx.cfg, b); ctx.send(200, mgr.list(b)); return true; }
@@ -53,6 +53,7 @@ export async function handleChat(ctx: RouteCtx, mgr: ChatManager): Promise<boole
     if (method !== 'POST') return false;
     if (c === 'send') { const body = await ctx.body(); const r = mgr.send(b, body.text); ctx.send(200, { ok: true, chat: r.chat, warnings: r.warnings }); return true; }
     if (c === 'respond') { const body = await ctx.body(); ctx.send(200, mgr.respond(b, body)); return true; }
+    if (c === 'unsent') { ctx.send(200, { texts: mgr.takeUnsent(b) }); return true; }
     if (c === 'interrupt') { ctx.send(200, mgr.interrupt(b)); return true; }
     if (c === 'close') {
       if (!mgr.get(b)) throw new UserError(404, '없는 채팅');

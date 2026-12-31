@@ -97,10 +97,10 @@ it('04: 같은 명령은 대신 허용하고 다른 명령은 다시 묻는다',
 it('05: 승인 카드에 앞서 온 바뀌는 내용이 모두 들어 있다', () => {
   const card: any = replay('05-edit').events.find((e) => e.type === 'requestPermission');
   expect(card.diff).toEqual([
-    { path: '/tmp/홍길동/프로젝트/메모.txt', old: '하나\n둘\n셋\n', new: '하나\n두울\n셋\n' },
-    { path: '/tmp/홍길동/프로젝트/새.txt', old: '', new: '새 파일\n' },
+    { path: '/tmp/홍길동/프로젝트/메모.txt', old: '하나\n둘\n셋\n', new: '하나\n두울\n셋\n', kind: 'update' },
+    { path: '/tmp/홍길동/프로젝트/새.txt', old: '', new: '새 파일\n', kind: 'add' },
   ]);
-  expect(card.toolCall.rawInput.otherChanges).toEqual(card.diff.slice(1)); // 카드는 첫 diff 만 그린다
+  expect(Object.keys(card.toolCall.rawInput)).toEqual(['paths']); // 바뀌는 내용은 diff 로만 간다
   expect(card.options.map((o: any) => [o.optionId, o.scope])).toEqual([['allow_once', 'once'], ['allow_session', 'session'], ['reject_once', 'once']]);
   expect(card.ext.acp.remembers).toBe(false);
 });

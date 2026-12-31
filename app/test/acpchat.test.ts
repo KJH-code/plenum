@@ -200,6 +200,106 @@ describe('시작 실패', () => {
     await ended(m, id);
     expect(notices(m, id)[0][1]).toContain('Session not found');
   });
+
+  it('승인 방식을 못 정하면 시작하지 않는다', async () => {
+    const s = setup({ FAKE_ACP_REJECT_MODE: '1' });
+    const m = manager(s);
+    const { chat: { chatId: id } } = await m.start(s.project, { ...CODEX, text: steps('고쳐', [{ edit: [{ path: 'a', new: 'x' }] }]) });
+    await ended(m, id);
+    expect(notices(m, id)).toEqual([['error', 'Codex 가 승인 방식(read-only)을 정하지 못하게 했다. 묻지 않고 고칠 수 있어서 시작하지 않는다']]);
+    expect(s.acp.stdin().map((x) => x.method)).toEqual(['initialize', 'session/new', 'session/set_mode']);
+  });
+});
+
+describe('못 보낸 글', () => {
+  const tail = (m: ChatManager, id: string) => events(m, id).map((e) => e.type).filter((t) => t === 'unsent' || t === 'exit');
+  it('시작에 실패하면 그동안 보낸 글을 exit 보다 먼저 알리고, 한 번만 준다. 이어하기면 그 세션', async () => {
+    const s = setup({ FAKE_ACP_STUCK: 'session/load' });
+    const srv = await server(s, { chats: manager(s, { startTimeoutMs: 700 }) });
+    fs.writeFileSync(path.join(s.acp.stateDir, 'fake-old.json'), JSON.stringify({ sessionId: 'fake-old', cwd: s.project.path, log: [] }));
+    const id = (await srv.call('POST', '/api/projects/p1/chats', { ...CODEX, text: '하나', resume: 'fake-old' })).body.chat.chatId;
+    srv.chats.send(id, '둘');
+    expect((await srv.get('/api/sessions')).projects[0].unsent).toBeUndefined();
+    await ended(srv.chats, id);
+    expect(tail(srv.chats, id)).toEqual(['unsent', 'exit']);
+    expect(of(srv.chats, id, 'unsent')[0].count).toBe(2);
+    expect((await srv.get('/api/sessions')).projects[0].unsent).toEqual([{ chatId: id, sessionId: 'fake-old' }]);
+    const url = `/api/chats/${id}/unsent`;
+    expect((await srv.call('GET', url, undefined, X)).status).toBe(404);
+    expect(await srv.call('POST', url)).toEqual({ status: 200, body: { texts: ['하나', '둘'] } });
+    expect(await srv.call('POST', url)).toEqual({ status: 200, body: { texts: [] } });
+    expect((await srv.get('/api/sessions')).projects[0].unsent).toBeUndefined();
+    expect((await srv.call('POST', '/api/chats/none/unsent')).status).toBe(404);
+  });
+
+  it('새 세션이 로그인에서 막히면 sessionId 는 null', async () => {
+    const s = setup({ FAKE_ACP_LOGIN: 'needed' });
+    const m = manager(s);
+    const { chat: { chatId: id } } = await m.start(s.project, { ...CODEX, text: '하나' });
+    await ended(m, id);
+    expect(m.unsentOf('p1')).toEqual([{ chatId: id, sessionId: null }]);
+    expect(m.unsentOf('p2')).toEqual([]);
+    expect(m.takeUnsent(id)).toEqual(['하나']);
+    expect(m.unsentOf('p1')).toEqual([]);
+  });
+
+  it('턴 중에 프로세스가 죽으면 밀린 글만, 직접 닫아도 밀린 글은 남는다', async () => {
+    const s = setup();
+    const m = manager(s);
+    const a = (await m.start(s.project, { ...CODEX, text: steps('첫', [{ wait: 400 }, { exit: 1 }]) })).chat.chatId;
+    await until(() => m.get(a)!.sessionId !== null, '세션');
+    m.send(a, '밀림');
+    await ended(m, a);
+    expect(m.unsentOf('p1')).toEqual([{ chatId: a, sessionId: m.get(a)!.sessionId }]);
+    expect(m.takeUnsent(a)).toEqual(['밀림']);
+
+    const b = (await m.start(s.project, { ...CODEX, text: steps('첫', [{ hang: true }]) })).chat.chatId;
+    await until(() => m.get(b)!.sessionId !== null, '세션');
+    m.send(b, '밀림 2');
+    await m.close(b);
+    expect(m.takeUnsent(b)).toEqual(['밀림 2']);
+
+    // 시작하는 중에 닫아도(글을 더 보내 running 이 됐어도) 같다
+    const c = (await m.start(s.project, { ...CODEX, text: '셋' })).chat.chatId;
+    m.send(c, '넷');
+    await m.close(c);
+    expect(m.takeUnsent(c)).toEqual(['셋', '넷']);
+  });
+
+  it('다 보냈거나, 사용자가 중단해서 버렸거나, 끝나서 거절한 글은 아니다', async () => {
+    const s = setup();
+    const m = manager(s);
+    const a = (await m.start(s.project, { ...CODEX, text: '하나' })).chat.chatId;
+    await idle(m, a);
+    const closing = m.close(a);
+    expect(() => m.send(a, '늦은 글')).toThrow('채팅이 끝났다');   // 화면이 글을 그대로 갖고 있다
+    await closing;
+    expect(tail(m, a)).toEqual(['exit']);
+    const stuck = manager({ ...s, env: { ...s.env, FAKE_ACP_STUCK: 'session/new' } }, { startTimeoutMs: 700 });
+    const b = (await stuck.start(s.project, { ...CODEX, text: '버림' })).chat.chatId;
+    stuck.interrupt(b);
+    await ended(stuck, b);
+    expect(tail(stuck, b)).toEqual(['exit']);
+  });
+
+  it('Claude: init 을 못 받고 끝나면 보낸 글 전부, 받았으면 없다', async () => {
+    const s = setup();
+    const m = manager({ ...s, env: { ...s.env, FAKE_STREAM_SCRIPT: '' } });
+    const a = (await m.start(s.project, { text: '하나' })).chat.chatId;
+    m.send(a, '둘');
+    await m.close(a);
+    expect(tail(m, a)).toEqual(['unsent', 'exit']);
+    expect(m.takeUnsent(a)).toEqual(['하나', '둘']);
+    const b = (await m.start(s.project, { text: '버림' })).chat.chatId;
+    m.interrupt(b);
+    await ended(m, b);
+    expect(tail(m, b)).toEqual(['exit']);
+    const m2 = manager(s);
+    const c = (await m2.start(s.project, { text: '시작' })).chat.chatId;
+    await until(() => of(m2, c, 'init').length > 0, 'init');
+    await m2.close(c);
+    expect(tail(m2, c)).toEqual(['exit']);
+  });
 });
 
 describe('승인', () => {
@@ -269,14 +369,77 @@ describe('승인', () => {
       { edit: [{ path: path.join(s.project.path, 'a.txt'), old: 'ㄱ', new: 'ㄴ' }] },
       { cmd: 'x', options: [{ optionId: 'forever', name: 'F', kind: 'allow_always' }, no] }]) });
     const a = await card(m, id);
-    expect(a).toMatchObject({ toolName: 'edit', sessionAllow: true, remembers: false, diff: { old: 'ㄱ', new: 'ㄴ' } });
+    expect(a).toMatchObject({ toolName: 'edit', sessionAllow: true, remembers: false, changes: [{ path: path.join(s.project.path, 'a.txt'), old: 'ㄱ', new: 'ㄴ' }] });
+    expect([a.diff, a.canAllow]).toEqual([undefined, undefined]);
     m.respond(id, { requestId: a.requestId, action: 'allow' });
     const b = await card(m, id, 1);
-    expect(b.sessionAllow).toBe(false);
+    expect([b.sessionAllow, b.canAllow]).toEqual([false, false]);
     expect(notices(m, id)).toEqual([['warn', expect.stringContaining('모르는 허용 선택지(forever)')]]);
     expect(() => m.respond(id, { requestId: b.requestId, action: 'allow' })).toThrow('허용할 수 없다');
     m.respond(id, { requestId: b.requestId, action: 'deny' });
     await idle(m, id);
+  });
+
+  it('고치기 전에 묻는다: 새 세션과 이어한 세션 모두. 승인 방식이 바뀌면 경고하고 새 값을 알린다', async () => {
+    const s = setup();
+    const m = manager(s);
+    const text = steps('고쳐', [{ edit: [{ path: 'a.txt', new: 'x' }] }]);
+    const a = (await m.start(s.project, { ...CODEX, text })).chat.chatId;
+    m.respond(a, { requestId: (await card(m, a)).requestId, action: 'deny' });
+    await idle(m, a);
+    const resume = m.get(a)!.sessionId!;
+    await m.close(a);
+    const b = (await m.start(s.project, { ...CODEX, text, resume })).chat.chatId;
+    m.respond(b, { requestId: (await card(m, b)).requestId, action: 'allow' });
+    await idle(m, b);
+    expect(of(m, b, 'init').map((e) => e.permissionMode)).toEqual(['read-only']);
+    m.send(b, steps('바꿔', [{ mode: 'agent' }]));
+    await until(() => of(m, b, 'result').length === 2, '둘째 턴');
+    expect(of(m, b, 'init').map((e) => e.permissionMode)).toEqual(['read-only', 'agent']);
+    expect(notices(m, b)).toEqual([['warn', expect.stringContaining('read-only 에서 agent 로 바뀌었다')]]);
+    expect(state(m, b)).toBe('idle');
+  });
+
+  it('파일 카드: 하는 일을 디스크까지 보고 changes 에 싣는다', async () => {
+    const s = setup();
+    const m = manager(s);
+    const f = (n: string) => path.join(s.project.path, n);
+    for (const [n, t] of [['지울 것', '하나\n'], ['있던 것', '옛것\n'], ['앞', '하나\n'], ['뒤', '딴것\n']]) fs.writeFileSync(f(n), t);
+    const { chat: { chatId: id } } = await m.start(s.project, { ...CODEX, text: steps('해', [
+      { edit: [{ path: f('지울 것'), old: '하나\n', kind: 'delete' }, { path: f('있던 것'), new: '새것\n' }, { path: f('뒤'), from: f('앞'), old: '하나\n', new: '두울\n' }, { path: f('큰 것'), big: true }] },
+      { edit: [] }]) });
+    const a = await card(m, id);
+    expect(a.changes).toEqual([
+      { path: f('지울 것'), old: '하나\n', new: '', op: 'delete' },
+      { path: f('있던 것'), old: '', new: '새것\n', op: 'add', replaces: 'yes' },
+      { path: f('뒤'), from: f('앞'), old: '하나\n', new: '두울\n', op: 'move', replaces: 'yes' },
+      { path: f('큰 것'), old: '', new: '', op: 'unknown' }]);
+    expect(a.input).toEqual({ paths: ['지울 것', '있던 것', '앞', '뒤', '큰 것'].map(f) });
+    expect(a.description).toBe('이 세션 동안 허용의 뜻: 이 파일들은 다시 묻지 않는다');
+    m.respond(id, { requestId: a.requestId, action: 'allow' });
+    const b = await card(m, id, 1);                  // 파일을 하나도 안 알려 줬다
+    expect(b.changes).toBeUndefined();
+    expect(b.description).toContain('무엇이 바뀌는지 받지 못했다');
+    m.respond(id, { requestId: b.requestId, action: 'deny' });
+    await idle(m, id);
+  });
+
+  it('질문: 형이 안 맞는 답은 400 이고 카드가 남는다. 예·아니오와 안 골라도 되는 칸을 카드가 안다', async () => {
+    const s = setup();
+    const m = manager(s);
+    const ask = { mode: 'form', requestedSchema: { type: 'object', required: ['n'], properties: { n: { type: 'integer', title: '몇 개' }, b: { type: 'boolean', title: '할까' } } } };
+    const { chat: { chatId: id } } = await m.start(s.project, { ...CODEX, text: steps('물어', [{ ask }]) });
+    const q = await card(m, id) as unknown as Extract<Card, { kind: 'question' }>;
+    const [n, b] = q.questions;
+    expect([n.required, n.allowFreeText, b.required, b.allowFreeText]).toEqual([undefined, undefined, false, false]);
+    let err: any;
+    try { m.respond(id, { requestId: q.requestId, action: 'answer', answers: { [n.question]: '셋' } }); } catch (e) { err = e; }
+    expect(err).toMatchObject({ status: 400, message: `${n.question}: 정수로 쓴다` });
+    expect([state(m, id), resolved(m, id)]).toEqual(['waiting', []]);
+    m.respond(id, { requestId: q.requestId, action: 'answer', answers: { [n.question]: '3', [b.question]: '' } });
+    await idle(m, id);
+    expect(texts(m, id)).toEqual(['답: {"action":"accept","content":{"n":3}}']);
+    expect(of(m, id, 'card-resolved')).toMatchObject([{ outcome: 'answered', detail: '3' }]);
   });
 
   it('질문 카드에 답한다. 거부하면 decline', async () => {
@@ -417,6 +580,37 @@ describe('지난 세션 API', () => {
     for (const q of ['?provider=codex', '?provider=none']) expect((await srv.call('GET', `/api/projects/p1/sessions/${sid}/transcript${q}`, undefined, X)).status).toBe(404);
     expect((await srv.call('GET', `/api/projects/p1/sessions/${randomUUID()}/transcript`, undefined, X)).status).toBe(404);
     expect((await srv.call('GET', '/api/projects/p1/sessions/xx/transcript', undefined, X)).status).toBe(400);
+  });
+
+  it.each<[string, Record<string, string>, string]>([
+    ['로그인 안 함', { FAKE_ACP_LOGIN: 'needed' }, '터미널에서 codex login 을 하고 다시 확인한다'],
+    ['바로 죽음', { FAKE_ACP_EXIT: 'initialize' }, 'Codex 어댑터가 끝났다(1). 잠시 뒤 다시 확인한다'],
+    ['목록만 답이 없음', { FAKE_ACP_STUCK: 'session/list' }, 'session/list 의 답이 없다. 잠시 뒤 다시 확인한다'],
+  ])('목록을 못 받아 모르는 세션은 503 과 이유(%s). Claude 세션은 그대로 읽는다', async (_n, extra, why) => {
+    const s = setup(extra);
+    const sid = randomUUID();
+    const file = path.join(s.claudeHome, 'projects', 'x', `${sid}.jsonl`);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `${JSON.stringify({ type: 'user', cwd: s.project.path, timestamp: '2026-11-13T01:00:00.000Z', message: { role: 'user', content: '질문' } })}\n`);
+    const srv = await server(s, { helperOptions: { callMs: 1000 } });
+    const get = async (id: string, q = '') => { const r = await srv.call('GET', `/api/projects/p1/sessions/${id}/transcript${q}`, undefined, X); return [r.status, r.body.error]; };
+    const error = `Codex 의 지난 세션 목록을 받지 못했다: ${why}`;
+    expect(await get(randomUUID(), '?provider=codex')).toEqual([503, error]);
+    expect(await get(randomUUID())).toEqual([503, error]);
+    // 누구의 세션인지 모르면 터미널로도 열지 않는다(claude 로 넘겨짚지 않는다)
+    const term = await srv.call('POST', `/api/projects/p1/sessions/${randomUUID()}/terminal`);
+    expect([term.status, term.body.error]).toEqual([503, error]);
+    expect(await get(randomUUID(), '?provider=claude')).toEqual([404, '이 프로젝트에 없는 세션']);
+    expect((await get(sid))[0]).toBe(200);
+  });
+
+  it('안 깔린 AI: 그 AI 를 짚어 물으면 503, 아니면 없는 세션(404)', async () => {
+    const s = setup();
+    const env = { ...s.env, PATH: path.join(s.root, '빈 폴더'), Path: path.join(s.root, '빈 폴더') };
+    const srv = await server(s, { env });
+    const get = async (q: string) => { const r = await srv.call('GET', `/api/projects/p1/sessions/${randomUUID()}/transcript${q}`, undefined, X); return [r.status, r.body.error]; };
+    expect(await get('?provider=codex')).toEqual([503, 'Codex 의 지난 세션 목록을 받지 못했다: Codex 를 설치하고 다시 확인한다']);
+    expect(await get('')).toEqual([404, '이 프로젝트에 없는 세션']);
   });
 
   it('터미널에서 열린 세션의 기록은 409 로 이유를 알린다', async () => {

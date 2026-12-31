@@ -31,7 +31,13 @@ test('minVersion 은 원본과 같다(어댑터 package.json, chatTypes.ts)', ()
 test('2단은 1단을 키 단위로 덮는다(안쪽 키도)', () => {
   const codex = base.providers[1];
   const r = load({ 'codex.json': { id: 'codex', auth: { allowMethods: ['ChatGPT'] }, oneshot: { timeoutSec: 60 }, command: { env: { CODEX_HOME: 'x' } } } }).get('codex');
-  expect(r).toEqual({ ...codex, auth: { ...codex.auth, allowMethods: ['ChatGPT'] }, oneshot: { ...codex.oneshot, timeoutSec: 60 }, command: { ...codex.command, env: { CODEX_HOME: 'x' } } });
+  expect(r).toEqual({ ...codex, auth: { ...codex.auth, allowMethods: ['ChatGPT'] }, oneshot: { ...codex.oneshot, timeoutSec: 60 }, command: { ...codex.command, env: { CODEX_HOME: 'x' } }, warnings: ['내 설정 providers/codex.json: 아직 쓰지 않는 칸: auth.allowMethods'] });
+});
+
+test('쓰는 코드가 없는 칸을 사용자가 적으면 알린다. 쓰는 칸·플러그인이 읽는 칸·틀린 값은 이 경고에 없다', () => {
+  const r = load({ 'codex.json': { id: 'codex', docs: [], modelArg: ['-m'], effortArg: 3, install: [], capabilities: { effortSelect: false, resume: true }, permissionMode: 'x', minVersion: '1.0.0', auth: { loginHint: '로그인' }, limits: { stopBelowPct: 5 }, oneshot: { timeoutSec: 1 }, worker: { worktree: false } } });
+  expect(r.get('codex').warnings).toEqual(['effortArg 값이 틀려서 무시했다', '아직 쓰지 않는 칸: install, modelArg, capabilities.resume, docs'].map((w) => `내 설정 providers/codex.json: ${w}`));
+  expect(r.get('claude').warnings).toEqual([]);
 });
 
 test('키 하나만 틀리면 그 키만 버리고 경고한다. 모르는 키는 조용히 무시', () => {

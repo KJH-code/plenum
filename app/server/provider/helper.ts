@@ -12,7 +12,7 @@ import { UserError } from '../errors.ts';
 import { pathKey } from '../pathkey.ts';
 import { addPid, killTree, killTreeNow, removePid } from '../proc.ts';
 import { createPast, inUse, windowsFromQuota } from './acp.ts';
-import { APP_VERSION, loadProviders, type ProviderConfig } from './config.ts';
+import { APP_VERSION, loadProviders, loginGuide, type ProviderConfig } from './config.ts';
 import type { LimitWindow } from './events.ts';
 import { launchFor, pidMatch } from './launch.ts';
 
@@ -39,6 +39,7 @@ export interface Helpers {
   ready(provider: string): void;                                 // 쓸 수 있는 것을 확인했다 → 앞서 못 받았으면 다음 refresh 는 바로 받는다
   sessionsOf(projectPath: string): PastSession[];                // 지금 가진 값
   find(projectPath: string, sid: string, provider?: string): Promise<PastSession | null>; // 가진 값에 없으면 새로 받아 본다
+  missing(provider?: string): string | null;                     // 목록을 못 받아서 세션이 있는지 모르는 AI 와 할 일. 다 받았으면 null. provider 를 안 주면 안 깔린 AI 는 뺀다
   transcript(s: PastSession): Promise<TranscriptItem[]>;
   released(sid: string): Promise<void>;                          // 이 세션의 기록을 읽는 프로세스가 있으면 끝날 때까지
   shutdown(): Promise<void>;
@@ -62,6 +63,7 @@ interface Helper {
   cfg: ProviderConfig; conn: Promise<Conn> | null; using: number; idle?: NodeJS.Timeout;
   running: Promise<void> | null; triedAt: number; failed: boolean; stale: boolean; first: boolean; urgent: boolean;
   sessions: PastSession[];
+  why: string | null; absent: boolean; // 마지막 목록을 못 받은 까닭(받았으면 null)·안 깔림
 }
 
 export function createHelpers(o: HelperOptions): Helpers {
@@ -78,7 +80,7 @@ export function createHelpers(o: HelperOptions): Helpers {
     for (const id of helpers.keys()) if (!cfgs.some((c) => c.id === id)) helpers.get(id)!.sessions = [];
     return cfgs.map((cfg) => {
       let h = helpers.get(cfg.id);
-      if (!h) helpers.set(cfg.id, h = { cfg, conn: null, using: 0, running: null, triedAt: 0, failed: false, stale: false, first: true, urgent: false, sessions: [] });
+      if (!h) helpers.set(cfg.id, h = { cfg, conn: null, using: 0, running: null, triedAt: 0, failed: false, stale: false, first: true, urgent: false, sessions: [], why: '아직 받지 않았다', absent: false });
       h.cfg = cfg;
       return h;
     });
@@ -211,13 +213,15 @@ export function createHelpers(o: HelperOptions): Helpers {
     h.urgent = h.first || h.stale;
     h.stale = false;
     const l = launchFor(h.cfg, { env, platform });
-    if ('problem' in l) { h.sessions = []; h.failed = true; h.first = false; return Promise.resolve(); } // 안 깔렸으면 띄울 것이 없다
+    h.absent = 'problem' in l && l.problem === 'not-installed';
+    if ('problem' in l) { h.sessions = []; h.failed = true; h.first = false; h.why = l.hint; return Promise.resolve(); } // 안 깔렸으면 띄울 것이 없다
     h.running = use(h, async (c) => {
       const state = await c.call('auth/status', {}).then((r) => (isObj(r) ? r.state : null), (e) => { if (e instanceof RpcError) return e.code === -32000 ? 'unauthenticated' : null; throw e; });
       if (state === 'unauthenticated') {
         // 도는 어댑터는 터미널에서 한 로그인을 모를 수 있다 → 끄고 다음에 새로 띄운다
         h.sessions = [];
         h.failed = true;
+        h.why = loginGuide(h.cfg);
         await c.close();
         return;
       }
@@ -226,7 +230,8 @@ export function createHelpers(o: HelperOptions): Helpers {
       }
       h.sessions = await readSessions(h, c);
       h.failed = false;
-    }).catch(() => { h.failed = true; }).finally(() => { h.running = null; h.first = false; }); // 못 받으면 가진 값을 그대로 쓴다
+      h.why = null;
+    }).catch((e: any) => { h.failed = true; h.why = `${e?.message ?? e}. 잠시 뒤 다시 확인한다`; }).finally(() => { h.running = null; h.first = false; }); // 못 받으면 가진 값을 그대로 쓴다
     return h.running;
   }
 
@@ -279,6 +284,10 @@ export function createHelpers(o: HelperOptions): Helpers {
       if (now) return now;
       await Promise.all(list().filter((h) => provider === undefined || h.cfg.id === provider).map((h) => refreshOne(h, true)));
       return hit();
+    },
+    missing(provider) {
+      const lost = list().filter((h) => h.why !== null && (provider === undefined ? !h.absent : h.cfg.id === provider));
+      return lost.length ? lost.map((h) => `${h.cfg.name} 의 지난 세션 목록을 받지 못했다: ${h.why}`).join(' / ') : null;
     },
     transcript(s) {
       let l = loads.get(s.id);

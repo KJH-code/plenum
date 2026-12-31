@@ -77,7 +77,7 @@ export type Card =
       outside?: boolean;         // cwd 가 프로젝트 폴더 밖
       diff?: { path: string; old: string; new: string };     // Claude 의 Edit/Write/MultiEdit
       changes?: Change[];        // ACP: 바뀌는 파일 전부
-      canAllow?: false }         // 한 번만 허용하는 선택지가 없다 → 거부만 된다
+      canAllow?: false }         // 한 번만 허용하는 선택지가 없다 → 거부와, 있으면 세션 허용만 된다
   | { kind: 'unknown'; requestId: string; subtype: string; version: string | null }; // 처리 못 하는 control_request → 터미널로 열기 안내
 
 // 카드 답 (POST /api/chats/:chatId/respond)

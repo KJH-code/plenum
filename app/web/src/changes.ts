@@ -1,4 +1,4 @@
-// 승인 카드의 파일 변경(card.changes)을 우리말로: 제목, 파일마다 하는 일, 알고 허용해야 하는 것 (순수 함수, test/changes.test.ts)
+// 승인 카드의 파일 변경(card.changes)을 우리말로: 제목, 파일마다 하는 일, 알고 허용해야 하는 것 (순수 함수, test/changetext.test.ts)
 import type { Change } from './api';
 
 const SEP = /[\\/]/;
