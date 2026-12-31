@@ -6,6 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { chromium } from 'playwright';
 import { createHandler, listen } from '../server/app.ts';
+import type { RunInfo } from '../server/chatTypes.ts';
 import { makeFakeAcp } from '../test/fakeacp.ts';
 import { makeFakeCodex } from '../test/fakecodex.ts';
 import { APP } from '../test/helpers.ts';
@@ -86,12 +87,34 @@ const codexCard = await codexChat(physics, '감쇠를 넣어줘', [
     { path: path.join(pdir, 'pendulum.py'), old: 'def step(theta, omega, dt):\n    a = -G / L * math.sin(theta)', new: 'def step(theta, omega, dt, c=0.0):\n    a = -G / L * math.sin(theta) - c * omega' }] },
 ], 'waiting');
 
+// 맡긴 일: Claude 가 Codex 둘에게 나눠 맡겼다. 하나는 끝나서 합칠지 묻고, 하나는 도는 중이다
+const hire = (id: string, title: string) => use(id, 'mcp__plenum__start_worker', { worker: '코덱스', title, task: title });
+const tool = await project('자막 도구');
+const runsChat = await chat(tool, '되돌리기를 넣고 설명서도 써줘. 코덱스한테 나눠서 맡겨', [
+  say('r1', '서로 다른 파일을 고치는 일이라 둘로 나눠서 맡긴다.'), hire('r2', '되돌리기 넣기'), used('r2', ''), hire('r3', '설명서 쓰기'), used('r3', ''),
+  use('r4', 'mcp__plenum__wait_workers', {}), used('r4', '', 2000), use('r5', 'mcp__plenum__review_run', { run: 'r-1a2b3c4d' }), used('r5', ''),
+  say('r6', '**되돌리기 넣기**가 끝났다. 바뀐 곳을 읽어 봤고 문제가 없어서 합치려고 한다. 오른쪽 카드에서 확인해 줘.'), use('r7', 'mcp__plenum__merge_run', { run: 'r-1a2b3c4d' })], 'running');
+const leader = runsChat.split('/').pop()!, now = Date.now();
+const job = (r: Partial<RunInfo>): RunInfo => ({
+  id: 'r-1a2b3c4d', worker: '코덱스', provider: 'codex', model: null, permission: 'copy', title: '', task: '', state: 'running', reason: null, startedAt: now - 95000, endedAt: null,
+  activity: null, message: null, chatId: null, card: null, ask: null, changes: null, notes: [], ...r,
+});
+handler.chats.emitRun(leader, job({ id: 'r-5e6f7a8b', startedAt: now - 97000, title: '설명서 쓰기', task: 'README.md 에 쓰는 법을 적는다.', activity: 'README.md 고치는 중' }));
+handler.chats.emitRun(leader, job({
+  title: '되돌리기 넣기', task: 'sync.py 에 --undo 를 넣는다.', state: 'done', endedAt: now - 6000, message: '`--undo`를 넣었다. 백업 파일이 없으면 이유를 말하고 멈춘다.',
+  changes: { files: [{ path: 'sync.py', op: 'update' }], merge: 'pending', conflicts: [], undoable: false, leftover: 0 },
+  ask: { requestId: 'm1', kind: 'merge', more: 0, changes: [{ path: 'sync.py', op: 'update', old: 'def main(args):\n    shift(args.file, args.shift)\n', new: 'def main(args):\n    if args.undo:\n        return restore(args.file)\n    shift(args.file, args.shift)\n' }] },
+}));
+handler.chats.setRuns(leader, { active: 1, asking: 1 });
+
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, colorScheme: 'dark' });
-for (const [name, hash, ready] of [['chat', card, '[data-testid=permission-card]'], ['answer', answer, '.md-table'], ['codex', codexCard, '[data-testid=permission-card]'], ['new', `project/${video}/new`, '.ai-cards[data-checking=false]']]) {
+for (const [name, hash, ready] of [['chat', card, '[data-testid=permission-card]'], ['answer', answer, '.md-table'], ['codex', codexCard, '[data-testid=permission-card]'], ['new', `project/${video}/new`, '.ai-cards[data-checking=false]'],
+  ['runs', runsChat, '[data-testid=run-ask]'], ['hire', 'settings/helpers', 'main h1']]) {
   await page.goto(`${base}/#/${hash}`);
   await page.locator(ready).waitFor();
   if (name === 'new') await page.locator('.c-opts[data-caps=effort]').waitFor();
+  if (name === 'hire') { await page.getByRole('button', { name: 'AI 추가' }).click(); await page.locator('[data-testid=helper-form] .ai-cards[data-checking=false]').waitFor(); }
   await page.evaluate(() => document.fonts.ready);
   await page.waitForTimeout(400);
   await page.screenshot({ path: path.join(out, `${name}.png`) });
