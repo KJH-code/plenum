@@ -24,7 +24,7 @@ child.stdout.on('data', async (d) => {
   try {
     const bare = await fetch(`${m.base}/api/settings`);
     if (bare.status !== 401) fail(`열쇠 없이 /api/settings ${bare.status}`);
-    const headers = { Cookie: await enter(m.url) };
+    const headers = await enter(m.url);
     const s = await fetch(`${m.base}/api/settings`, { headers });
     if (s.status !== 200) fail(`/api/settings ${s.status}`);
     const k = await (await fetch(`${m.base}/api/kit/workers`, { headers })).json();

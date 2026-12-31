@@ -89,7 +89,7 @@ function codexProcesses(): string[] {
 
 // ── 서버 ── tsx 를 거치지 않고 node 로 바로 띄운다: stop 이 서버 자신을 끝내야 한다(tsx 가 감싸면 Windows 에서는 껍데기만 죽는다).
 // Linux 는 SIGTERM(정리하고 끔), Windows 는 강제 종료다 — 그때도 어댑터는 stdin 이 닫혀 스스로 끝나야 한다
-async function startServer(more: Record<string, string>): Promise<{ base: string; cookie: string; stop(): Promise<void> }> {
+async function startServer(more: Record<string, string>): Promise<{ base: string; auth: Record<string, string>; stop(): Promise<void> }> {
   const child = spawn(process.execPath, ['--import', 'tsx', 'server/main.ts'], { cwd: APP, env: { ...process.env, ...more }, stdio: ['ignore', 'pipe', 'pipe'] });
   const exited = new Promise<void>((r) => child.once('exit', () => r()));
   let out = '';
@@ -98,14 +98,14 @@ async function startServer(more: Record<string, string>): Promise<{ base: string
     if (child.exitCode !== null) throw new Error(`서버가 끝났다: ${out}`);
     return addressIn(out);
   }, '서버가 뜸');
-  return { base: at.base, cookie: await enter(at.url), stop: async () => { child.kill(); await exited; } };
+  return { base: at.base, auth: await enter(at.url), stop: async () => { child.kill(); await exited; } };
 }
 
 // ── 서버 API ──
 class Client {
-  constructor(readonly base: string, readonly cookie: string) {}
+  constructor(readonly base: string, readonly auth: Record<string, string>) {}
   async call(method: string, url: string, body?: unknown): Promise<any> {
-    const res = await fetch(this.base + url, { method, headers: { Cookie: this.cookie, 'X-Plenum': '1', 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+    const res = await fetch(this.base + url, { method, headers: { ...this.auth, 'X-Plenum': '1', 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
     const data = await res.json();
     if (!res.ok) throw new Error(`${method} ${url} → ${res.status} ${JSON.stringify(data)}`);
     return data;
@@ -120,7 +120,7 @@ class Chat {
   private stop = new AbortController();
   constructor(readonly api: Client, readonly info: ChatInfo) { void this.listen().catch(() => {}); }
   private async listen() {
-    const res = await fetch(`${this.api.base}/api/chats/${this.info.chatId}/events?after=0`, { headers: { Cookie: this.api.cookie }, signal: this.stop.signal });
+    const res = await fetch(`${this.api.base}/api/chats/${this.info.chatId}/events?after=0`, { headers: this.api.auth, signal: this.stop.signal });
     let buf = '';
     const dec = new TextDecoder();
     for await (const d of res.body as any) {
@@ -181,7 +181,7 @@ let server: Awaited<ReturnType<typeof startServer>> | null = null;
 let failed = false;
 try {
   server = await startServer(env);
-  let api = new Client(server.base, server.cookie);
+  let api = new Client(server.base, server.auth);
   const p = (await api.call('GET', '/api/providers')).providers.find((x: any) => x.id === 'codex');
   console.log(`codex ${p.version} (${p.login})`);
   check(p.installed && p.problem === null, '감지: 깔림, 문제 없음');
@@ -279,7 +279,7 @@ try {
   await until(() => !left().length, '첫 서버의 프로세스가 다 끝남', 20000);
   check(true, '서버를 끄면 남는 프로세스 0');
   server = await startServer(env);
-  api = new Client(server.base, server.cookie);
+  api = new Client(server.base, server.auth);
   const row = await until(async () => (await api.call('GET', '/api/sessions')).projects[0].sessions.find((s: any) => s.id === sid), '목록에 나옴');
   check(row.provider === 'codex' && row.title === '안녕 하나' && row.running === null, '지난 세션 목록에 나온다');
   const past: any[] = await api.call('GET', `/api/projects/p1/sessions/${sid}/transcript?provider=codex`);

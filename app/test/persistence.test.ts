@@ -18,15 +18,15 @@ describe('다시 켜도 유지', () => {
 
     const s1 = await spawnServer(env);
     for (const p of [a, b]) {
-      const r = await fetch(`${s1.base}/api/projects`, { method: 'POST', headers: { ...H, Cookie: s1.cookie }, body: JSON.stringify({ kind: 'local', path: p }) });
+      const r = await fetch(`${s1.base}/api/projects`, { method: 'POST', headers: { ...H, ...s1.auth }, body: JSON.stringify({ kind: 'local', path: p }) });
       expect(r.status).toBe(201);
     }
-    const before = await (await fetch(`${s1.base}/api/projects`, { headers: { Cookie: s1.cookie } })).json();
+    const before = await (await fetch(`${s1.base}/api/projects`, { headers: s1.auth })).json();
     await s1.stop();
 
     expect(fs.existsSync(path.join(cfgDir, 'config.json'))).toBe(true);
     const s2 = await spawnServer(env);
-    const after = await (await fetch(`${s2.base}/api/projects`, { headers: { Cookie: s2.cookie } })).json();
+    const after = await (await fetch(`${s2.base}/api/projects`, { headers: s2.auth })).json();
     await s2.stop();
 
     expect(after.map((p: any) => [p.id, p.name, p.path])).toEqual(before.map((p: any) => [p.id, p.name, p.path]));

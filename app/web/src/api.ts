@@ -86,7 +86,13 @@ export class ApiError extends Error {
   }
 }
 
-// 이 브라우저에 열쇠 쿠키가 없다(401 no-key). 어느 요청에서 알았든 화면 전체가 안내로 바뀐다(App.tsx)
+// 화면 값: 주소(?k=)로 들어올 때 서버가 넣어 둔다. 쿠키와 짝이 맞아야 서버가 답한다(server/key.ts).
+// 다른 탭이 새 주소로 들어오면 바뀌므로 부를 때마다 읽는다
+const pageKey = (): string => { try { return localStorage.getItem('plenum.page') ?? ''; } catch { return ''; } };
+// EventSource 는 헤더를 못 보내서 이벤트 주소에만 붙인다
+export const eventsUrl = (chatId: string, after: number) => `${C(chatId)}/events?after=${after}&p=${encodeURIComponent(pageKey())}`;
+
+// 이 브라우저에 맞는 열쇠가 없다(401 no-key). 어느 요청에서 알았든 화면 전체가 안내로 바뀐다(App.tsx)
 let keyless = false;
 const keyWatchers = new Set<() => void>();
 export const noKey = {
@@ -99,7 +105,7 @@ export async function call<T>(method: string, url: string, body?: unknown): Prom
   try {
     res = await fetch(url, {
       method,
-      headers: method === 'GET' ? { 'X-Plenum': '1' } : { 'Content-Type': 'application/json', 'X-Plenum': '1' },
+      headers: { ...(method === 'GET' ? {} : { 'Content-Type': 'application/json' }), 'X-Plenum': '1', 'X-Plenum-Page': pageKey() },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {

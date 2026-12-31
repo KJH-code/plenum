@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import './talk.css';
 import {
-  api, ApiError, ServerDownError, SERVER_DOWN,
+  api, ApiError, eventsUrl, ServerDownError, SERVER_DOWN,
   type Card, type CardReply, type ChatConflict, type ChatEvent, type ChatInfo, type ChatState, type Limits, type ModeName, type ProviderLimits, type SessionSummary, type TranscriptItem, type WorkerRun,
 } from './api';
 import { CARD_GREW, Line, Mark, PermissionCard, permTitle, QuestionCard, resolvedText, Safe, UnknownCard, type Resolved } from './Cards';
@@ -553,7 +553,7 @@ export function Chat(props: ChatProps) {
     };
     const connect = () => {
       if (stopped) return;
-      es = new EventSource(`/api/chats/${encodeURIComponent(chatId)}/events?after=${viewRef.current.lastSeq}`);
+      es = new EventSource(eventsUrl(chatId, viewRef.current.lastSeq));
       es.onopen = () => { fails = 0; setDown(false); };
       es.onmessage = (m) => {
         let ev: ChatEvent;

@@ -26,6 +26,7 @@ function NoKey() {
       <div className="blank">
         <h1>이 브라우저는 아직 연결되지 않았다</h1>
         <p className="muted">Plenum을 켠 창에 나온 주소(<code>?k=</code>가 붙은 것)를 한 번 열면 다음부터는 그냥 열린다.</p>
+        <p className="muted">그 주소는 처음 연 뒤 10분만 통한다. 지났으면 Plenum을 껐다 켠다. 새 주소가 나온다.</p>
         <button type="button" className="btn primary big" onClick={() => window.location.reload()}>다시 확인</button>
       </div>
     </main>
