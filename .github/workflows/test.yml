@@ -116,3 +116,42 @@ jobs:
         run: |
           npx playwright install --with-deps chromium
           npm run e2e
+
+  # 설치 파일을 만들고, 깔고, 켜고, 지워 본다. 만든 파일은 올리지 않는다(크기와 SHA256 만 찍는다)
+  desktop:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: 의존성 (app 의 postinstall 이 루트도 깐다)
+        run: |
+          (cd app && npm ci --no-audit --no-fund)
+          (cd desktop && npm ci --no-audit --no-fund)
+
+      - name: 타입 검사
+        working-directory: desktop
+        run: npm run typecheck
+
+      - name: 설치 파일 만들기 (압축에 몇 분 걸린다)
+        working-directory: desktop
+        run: npm run dist
+
+      - name: 진짜 Codex 받기
+        run: |
+          npm install --prefix "$RUNNER_TEMP/ai" --no-audit --no-fund @openai/codex@0.180.0
+          echo "CODEX_PATH=$(cygpath -w "$RUNNER_TEMP/ai/node_modules/.bin/codex.cmd")" >> "$GITHUB_ENV"
+
+      - name: 깔고, 켜고, 고치고, 끄고, 지우기 (한글 폴더, node 없는 PATH)
+        working-directory: desktop
+        run: |
+          dir="$RUNNER_TEMP/홍길동 테스트"
+          mkdir -p "$dir"
+          TEMP="$(cygpath -w "$dir")" TMP="$(cygpath -w "$dir")" npm run e2e
