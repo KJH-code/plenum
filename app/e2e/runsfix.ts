@@ -458,6 +458,7 @@ try {
     over('l-2', { title: '영상만 뽑기', changes: changes({ files: [], merge: 'none', leftover: 1, left: { dir: `${WIN}\\copies\\l-2`, files: ['out/끝.mp4'] } }) }),
     over('l-3', { title: '잠긴 파일', changes: changes({ blocked: { files: ['src/자막.ts'], why: '다른 프로그램이 쓰고 있다' } }) }),
     over('l-4', { title: '반쯤 된 것', changes: changes({ stuck: { files: ['src/자막.ts'], dir: `${WIN}\\runs\\l-4\\before\\${'a1b2c3d4'.repeat(8)}` } }) }),
+    over('l-5', { title: '끊긴 합치기', changes: changes({ blocked: { files: [], why: '폴더가 없다' }, unsure: { why: '프로젝트 폴더가 안 보여서 어디까지 바뀌었는지 모른다', dir: `${WIN}\\runs\\l-5\\before\\a1b2c3d4e5f6` } }) }),
   );
   const leftBox = (id: string) => row(id).getByTestId('run-left');
   assert.match(await leftBox('l-1').innerText(), /파일 23개는 합치지 않는다/);
@@ -470,6 +471,8 @@ try {
   assert.match(await row('l-3').getByTestId('run-conflict').innerText(), /네 폴더는 그대로다\. 다른 프로그램이 쓰고 있다/);
   assert.match(await row('l-4').getByTestId('run-conflict').innerText(), /돌려놓지도 못했다[\s\S]*before/);
   assert.doesNotMatch(await row('l-4').innerText(), /그대로다/);
+  assert.match(await row('l-5').getByTestId('run-conflict').innerText(), /합치다가 끊겼다[\s\S]*안 보여서[\s\S]*before/);
+  assert.doesNotMatch(await row('l-5').innerText(), /그대로다|`/);
   assert.doesNotMatch(await row('l-1').innerText(), /`/, '단추 이름의 표시가 글자로 보인다');
   // 단추 넷이 칸 안에 있고 글자가 잘리지 않는다. 368 = 칸이 320 일 때
   for (const width of [1440, 900, 368]) {
@@ -486,7 +489,7 @@ try {
     });
     assert.deepEqual(m.bad, [], `${width}px 에서 넘친다`);
     console.log(`    ${width}px: 칸 ${m.panel}px, 단추 넷이 ${m.rows}줄`);
-    for (const id of ['l-1', 'l-4']) { await row(id).scrollIntoViewIfNeeded(); await row(id).evaluate((e) => e.scrollIntoView({ block: 'start' })); await shot(`runs-6-${id}-${width}`); }
+    for (const id of ['l-1', 'l-4', 'l-5']) { await row(id).scrollIntoViewIfNeeded(); await row(id).evaluate((e) => e.scrollIntoView({ block: 'start' })); await shot(`runs-6-${id}-${width}`); }
     if (width < 1200) { await page.keyboard.press('Escape'); await panel().waitFor({ state: 'detached', ...T }); }
   }
   await page.setViewportSize({ width: 1440, height: 900 });

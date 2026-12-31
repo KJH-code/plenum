@@ -67,12 +67,14 @@ function extras(c: RunInfo['changes'] | undefined): Record<string, unknown> {
       count: c.leftover, files: (c.left?.files ?? []).slice(0, LEFT_FILES), ...(c.left ? { folder: c.left.dir } : {}),
       why: 'Git ignores these files, so merging does not bring them into the project. They exist only in this folder. If the user needs them, tell the user and copy them from there.',
     } } : {}),
+    ...(c?.unsure ? { project_state: { known: false, originals: c.unsure.dir, why: `A merge or undo was cut off and Plenum has not been able to check how far it got: ${c.unsure.why}. Project files may be changed. Tell the user.` } } : {}),
     ...(c?.stuck ? { not_restored: { files: c.stuck.files.slice(0, FILES), originals: c.stuck.dir, why: 'A merge or undo failed partway and Plenum could not put these project files back. Their original content is in the `originals` folder. Tell the user.' } } : {}),
   };
 }
 function nextOf(r: RunInfo): string {
   const merge = r.changes?.merge;
   if (r.changes?.stuck && merge !== 'by-hand') return 'Some project files are not in their original state (see not_restored). Tell the user before you do anything else with this run.';
+  if (r.changes?.unsure && merge !== 'by-hand') return 'A merge or undo was cut off, and nobody knows how far it got (see project_state). Do not say the project is unchanged. Tell the user before you do anything else with this run.';
   if (merge === 'none') return 'It changed nothing that can be merged. Its files exist only in the separate copy (see left_out).';
   if (merge === 'pending' || merge === 'undone') return `The project is unchanged so far. Call review_run, then merge_run.${r.state === 'done' ? '' : ' The work may be incomplete.'}`;
   if (merge === 'merged') return 'Already merged into the project.';
@@ -111,8 +113,8 @@ function mergeText(r: MergeResult, changes?: RunInfo['changes']): Record<string,
     case 'nothing': return { state: 'nothing', ...extras(changes), next: 'This run has no changes to merge.' };
     case 'waiting_for_user': return { state: 'waiting_for_user', next: 'The user has not answered the merge card yet. Tell the user it is waiting in Plenum, then call merge_run again to keep waiting.' };
     case 'blocked': return {
-      state: 'blocked', files: r.files, reason: r.why, ...extras(changes?.stuck ? { ...changes, leftover: 0 } : null),
-      next: changes?.stuck ? 'The merge failed partway, and some project files could not be put back (see not_restored). Do not edit those files yourself. Tell the user the reason, and call merge_run again after they fix it.' : 'Nothing was merged, because Plenum could not move these files. This is not a content conflict, so do not merge by hand. Tell the user the reason, and call merge_run again after they fix it.',
+      state: 'blocked', files: r.files, reason: r.why, ...extras(changes?.stuck || changes?.unsure ? { ...changes, leftover: 0 } : null),
+      next: changes?.unsure ? 'The merge was cut off, and nobody knows how far it got (see project_state). Do not say the project is unchanged, and do not edit those files yourself. Tell the user the reason, and call merge_run again after they fix it; Plenum first puts the files back.' : changes?.stuck ? 'The merge failed partway, and some project files could not be put back (see not_restored). Do not edit those files yourself. Tell the user the reason, and call merge_run again after they fix it.' : 'Nothing was merged, because Plenum could not move these files. This is not a content conflict, so do not merge by hand. Tell the user the reason, and call merge_run again after they fix it.',
     };
     case 'conflict': return {
       state: 'conflict', files: r.files,

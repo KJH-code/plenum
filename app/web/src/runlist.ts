@@ -4,12 +4,17 @@ import type { RunFile, RunInfo, RunReason } from './api';
 import { duration } from './toolsum';
 
 // ── 모으기 ────────────────────────────────────────────
-// run 이 null 이면 지운 일(늦게 온 소식으로 되살리지 않는다). sid: 이 일이 그 세션의 목록(GET)에 있었다 → 그 목록에서 빠지면 지운 것이다
+// run 이 null 이면 지운 일(늦게 온 소식으로 되살리지 않는다). sid: 이 일을 맡긴 세션(목록에 있었거나, 처음 들었을 때 이 대화의 세션) → 그 목록에서 빠지면 지운 것이다
 export interface RunEntry { run: RunInfo | null; sid?: string }
 export type Runs = Record<string, RunEntry>;
 const put = (rs: Runs, run: RunInfo): Runs => ({ ...rs, [run.id]: { ...rs[run.id], run } });
 
-export const eventRun = (rs: Runs, run: RunInfo): Runs => (rs[run.id]?.run === null ? rs : put(rs, run));
+export function eventRun(rs: Runs, run: RunInfo, sid?: string | null): Runs {
+  const cur = rs[run.id];
+  if (cur?.run === null) return rs;
+  const at = cur?.sid ?? sid;
+  return { ...rs, [run.id]: at ? { run, sid: at } : { run } };
+}
 // 목록은 물은 때(asked)보다 새것이다. 그 뒤로 이벤트나 단추의 답이 온 일은 어느 쪽이 새것인지 모르니 그대로 둔다(이벤트는 또 온다).
 // 달라진 것이 없으면 rs 를 그대로 돌려준다(다시 그리지 않게)
 export function listRuns(rs: Runs, list: RunInfo[], asked: Runs, sid: string): Runs {
@@ -85,21 +90,23 @@ export const FILES_OPEN = 5;   // 이보다 많으면 접는다
 const OP: Record<RunFile['op'], string> = { add: '새 파일', update: '고침', delete: '지움', move: '옮김' };
 export const opText = (f: RunFile): string => OP[f.op] ?? '바꿈';
 export function mergeText(r: RunInfo): { text: string; hint: string } | null {
+  const half = !!r.changes?.stuck || !!r.changes?.unsure;   // 일부만 바뀌었을 수 있다
   switch (r.changes?.merge) {
     case undefined: return null;
     case null: return r.changes!.onlyRan ? { text: '이 폴더에서 명령을 돌렸다', hint: '파일이 바뀌었을 수 있다' } : { text: '이 폴더에 바로 썼다', hint: '' };
     case 'none': return { text: '합칠 변경이 없다', hint: '' };
     case 'by-hand': return { text: '따로 맞춰 넣음', hint: '' };
-    case 'pending': return { text: '아직 안 합침', hint: r.changes!.stuck ? '' : '네 폴더는 그대로다' };
+    case 'pending': return { text: '아직 안 합침', hint: half ? '' : '네 폴더는 그대로다' };
     case 'merged': return { text: '합침', hint: '' };
-    case 'undone': return { text: '되돌림', hint: '네 폴더는 합치기 전으로 돌아갔다' };
+    case 'undone': return { text: '되돌림', hint: half ? '' : '네 폴더는 합치기 전으로 돌아갔다' };
   }
 }
 // 합치기·되돌리기가 안 됐을 때: 무슨 일인지, 어느 파일인지, 무엇을 하면 되는지
 export function problemOf(r: RunInfo): { why: string; files: string[]; todo: string } | null {
   const c = r.changes, back = c?.merge === 'merged', what = back ? '되돌리지' : '합치지';
   if (!c || c.merge === 'by-hand') return null;
-  if (c.stuck) return { why: `${what} 못했고, 아래 파일은 원래대로 돌려놓지도 못했다`, files: c.stuck.files, todo: `원래 내용은 여기에 남겨 두었다: ${c.stuck.dir}` };
+  if (c.unsure) return { why: `${back ? '되돌리다가' : '합치다가'} 끊겼다. ${c.unsure.why}`, files: [], todo: `그 문제가 풀린 뒤 \`${back ? '되돌리기' : c.merge === 'undone' ? '다시 합치기' : '합치기'}\`를 누르면 먼저 원래대로 돌려놓는다. 원래 내용은 여기에 있다: ${c.unsure.dir}` };
+  if (c.stuck) return { why: c.merge === 'undone' ? '아래 파일은 합치기 전으로 돌려놓지 못했다' : `${what} 못했고, 아래 파일은 원래대로 돌려놓지도 못했다`, files: c.stuck.files, todo: `원래 내용은 여기에 남겨 두었다: ${c.stuck.dir}` };
   if (c.blocked) return { why: `${what} 못했다. 네 폴더는 그대로다. ${c.blocked.why}`, files: c.blocked.files, todo: '그 파일을 연 프로그램이 있으면 닫고 다시 누른다' };
   if (!c.conflicts.length) return null;
   return back
@@ -127,6 +134,7 @@ export function discardAsk(r: RunInfo, force = false): string | null {
     ...(force || unmerged(r) ? [`합치지 않은 변경${r.changes?.files.length ? `(파일 ${r.changes.files.length}개)` : ''}`] : []),
     ...(r.changes?.leftover ? [`복사본에만 있는 파일 ${r.changes.leftover}개`] : []),
     ...(r.changes?.stuck ? [`합치기 전의 원래 내용(파일 ${r.changes.stuck.files.length}개)`] : []),
+    ...(r.changes?.unsure ? ['합치기 전의 원래 내용(네 폴더가 바뀐 채로 남았을 수 있다)'] : []),
     ...(r.changes?.undoable ? ['되돌리기에 쓰는 기록(이 일을 더는 되돌릴 수 없다)'] : []),
   ];
   return lost.length ? `"${r.title}" 일을 지울까? 같이 없어지는 것: ${lost.join(', ')}. 다시 살릴 수 없다.` : null;

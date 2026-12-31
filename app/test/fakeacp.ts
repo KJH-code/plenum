@@ -17,6 +17,7 @@
 //   {touch:"경로"} {until:"경로"}  빈 파일을 만든다 / 그 파일이 생길 때까지 기다린다(두 워커가 겹쳐 도는지 볼 때)
 //   {atExit:{path,text}}       프로세스가 끝나는 순간에 파일을 쓴다(끝나기 전에 거두면 놓친다)
 //   {write:{path,text}}        묻지 않고 파일을 쓴다(샌드박스 안에서 도는 명령처럼)
+//   {cmd, bg:"경로"}         허용되면 뒤에서 도는 명령: 턴은 끝나고, 그 파일이 생기면 명령이 끝났다고 알린다(진짜 codex 와 같다)
 //   {cmd, withdraw:true}       승인 요청을 보냈다가 바로 거둬들인다($/cancel_request)
 //   {error:{code,message}}     턴을 오류로 끝낸다 · {exit:n} 프로세스를 끝낸다
 // 한 세션은 한 프로세스만 연다: 다른 살아 있는 프로세스가 연 세션의 session/load 는 thread_active_writer 로 거절한다(진짜 codex 와 같다). session/close 로는 안 놓고 프로세스가 끝나야 놓는다.
@@ -132,6 +133,11 @@ async function runTurn(s, text) {
         if (e.from) fs.renameSync(e.from, e.path);
         if (e.old) fs.writeFileSync(e.path, fs.readFileSync(e.path, 'utf8').split(e.old).join(e.new || ''));
         else if (!e.from) fs.writeFileSync(e.path, e.new || '');
+      }
+      if (ok && st.bg) {
+        const t = setInterval(() => { if (fs.existsSync(st.bg)) { clearInterval(t); record({ sessionUpdate: 'tool_call_update', toolCallId, status: 'completed' }); } }, 10);
+        t.unref();
+        continue;
       }
       record({ sessionUpdate: 'tool_call_update', toolCallId, status: ok ? 'completed' : 'failed', ...(ok && st.cmd ? { _meta: { terminal_output_delta: { data: '실행: ' + st.cmd + '\n', terminal_id: toolCallId } } } : {}) });
       if (!ok) return { stopReason: 'cancelled' };

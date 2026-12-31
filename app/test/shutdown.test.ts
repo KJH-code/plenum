@@ -573,6 +573,8 @@ it('descendants: 자손과 자손의 그룹만. Windows 는 죽은 부모의 번
   // 10 = claude, 11 = 셸(자기 그룹), 12 = 그 안의 명령, 13 = 부모를 잃었지만 그 그룹, 14 = 부모를 잃었지만 claude 의 그룹
   expect(ids(descendants([p(1, 0, 1), p(10, 1, 10), p(11, 10, 11), p(12, 11, 11), p(13, 1, 11), p(14, 1, 10), p(20, 1, 20)], 10))).toEqual([11, 12, 13, 14]);
   expect(ids(descendants([p(10, 1, null, '100'), p(11, 10, null, '101'), p(12, 10, null, '99'), p(13, 12, null, '100')], 10))).toEqual([11]);
+  // claude 가 목록에 없다(막 끝났거나 목록을 읽은 뒤에 떴다): 그 번호를 전에 쓰던 남의 자식일 수 있다
+  expect(descendants([p(7777, 10, null, '50'), p(7778, 7777, null, '60')], 10)).toEqual([]);
   expect([descendants([], 10), descendants([p(10, 10, 10)], 10)]).toEqual([[], []]);
 });
 

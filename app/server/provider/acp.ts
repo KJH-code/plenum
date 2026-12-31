@@ -44,6 +44,8 @@ export type AcpDriver = Driver & {
   models(): AcpModel[];
   /** 같은 세션을 다시 열면서 도구 서버를 붙일 수 있는 어댑터다 */
   canReopenWithTools(): boolean;
+  /** 턴은 끝났는데 끝나지 않은 도구가 있다: 켜 둔 서버처럼 뒤에서 도는 명령 */
+  background(): boolean;
   /** session/load 가 다시 보내 준 지난 기록 */
   history(): TranscriptItem[];
 };
@@ -372,6 +374,7 @@ export function createAcpDriver(o: AcpDriverOptions): AcpDriver {
 
   const pending = new Map<string, Pending>();
   const allowed = new Set<string>(o.memory?.allowed);           // "이 세션 동안 허용"을 누른 요청. 이 드라이버(= 채팅 프로세스) 동안만
+  let chosen = false;                          // 어댑터가 기억하는 세션 허용을 골랐다
   const warned = new Set<string>();            // 경고한 optionId
 
   const tools = new Map<string, Tool>();
@@ -833,7 +836,8 @@ export function createAcpDriver(o: AcpDriverOptions): AcpDriver {
     busy: () => turn,
     history: () => past.items,
     canReopenWithTools: () => reopens,
-    memory: () => ({ allowed: [...allowed], reasons: [...reasons] }),
+    background: () => !turn && [...tools.values()].some((t) => t.started),
+    memory: () => ({ allowed: [...allowed], reasons: [...reasons], asksAgain: chosen }),
     models() {
       const opt = modelOption(config);
       if (!opt) return [];
@@ -866,7 +870,7 @@ export function createAcpDriver(o: AcpDriverOptions): AcpDriver {
       if (a.outcome === 'cancelled') return cancelReply(p);
       if (a.optionId === 'allow_once') return select(p.allow);
       if (a.optionId === 'allow_session' && (p.session !== null || p.key !== null)) {
-        if (p.session !== null) return select(p.session);
+        if (p.session !== null) { chosen ||= !p.ambiguous; return select(p.session); }
         if (!p.ambiguous) allowed.add(p.key!);
         return select(p.allow);
       }

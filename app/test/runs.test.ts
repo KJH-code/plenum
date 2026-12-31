@@ -15,6 +15,15 @@ const done = (o: Partial<RunInfo> = {}) => run('d', { state: 'done', endedAt: 69
 const ask = { requestId: 'q', kind: 'merge' as const, changes: [], more: 0 };
 
 describe('모으기', () => {
+  it('이벤트로만 안 일도 끊긴 동안 다른 창에서 지웠으면 그 세션의 목록을 읽을 때 뺀다. 다른 세션의 목록으로는 안 뺀다', () => {
+    const rs = eventRun(eventRun({}, run('a'), 's'), run('b'), 's');
+    expect(Object.values(listRuns(rs, [], rs, '다른 세션')).map((e) => e.run?.id)).toEqual(['a', 'b']);
+    expect(shownRuns(listRuns(rs, [run('b')], rs, 's')).map((r) => r.id)).toEqual(['b']);
+    // 대화의 세션이 바뀐 뒤 온 소식은 처음 들은 세션을 지킨다. 물은 뒤에 소식이 온 일은 그대로 둔다
+    const later = eventRun(rs, run('a', { state: 'done' }), 's2');
+    expect([later.a.sid, listRuns(later, [], rs, 's').a.run?.state]).toEqual(['s', 'done']);
+  });
+
   it('이벤트는 같은 번호를 덮고, 묻는 사이에 온 이벤트는 목록이 못 덮는다. 목록끼리는 새것이 이긴다', () => {
     const a1 = run('a'), a2 = run('a', { state: 'done' }), b1 = run('b'), b2 = run('b', { state: 'failed' });
     let rs = listRuns(eventRun({}, a2), [a1, b1], {}, 's');   // 물을 때는 없었다
@@ -58,7 +67,7 @@ describe('모으기', () => {
     expect(listRuns(rs, [saved], rs, 's').a.run).toBe(saved);
   });
   it('새로 맡긴 일이 위. 같은 때면 번호로 늘 같은 차례', () => {
-    const rs = [run('a'), run('c', { startedAt: 5 }), run('b')].reduce(eventRun, {});
+    const rs = [run('a'), run('c', { startedAt: 5 }), run('b')].reduce((all, r) => eventRun(all, r), {});
     expect(shownRuns(rs).map((r) => r.id)).toEqual(['b', 'a', 'c']);
   });
   it('대화 이벤트로 들어온다. 이미 본 번호는 버린다', () => {
@@ -102,6 +111,15 @@ describe('말', () => {
     expect([problemOf(locked)!.files, /네 폴더에서도/.test(problemOf(locked)!.why), /다른 프로그램이 쓰고 있다/.test(problemOf(locked)!.why)]).toEqual([['b'], false, true]);
     expect([problemOf(stuck)!.files, /그대로다/.test(problemOf(stuck)!.why + mergeText(stuck)!.hint), problemOf(stuck)!.todo]).toEqual([['c'], false, '원래 내용은 여기에 남겨 두었다: /설정/before']);
     expect(problemOf(done({ changes: changes({ merge: 'by-hand', stuck: { files: ['c'], dir: '/설정/before' } }) }))).toBeNull();
+    // 되돌리기가 일부 안 됐으면 "합치기 전으로 돌아갔다"고도, "합치지 못했다"고도 하지 않는다
+    const half = done({ changes: changes({ merge: 'undone', stuck: { files: ['c'], dir: '/설정/before' } }) });
+    expect([mergeText(half), problemOf(half)!.why]).toEqual([{ text: '되돌림', hint: '' }, '아래 파일은 합치기 전으로 돌려놓지 못했다']);
+    // 폴더가 사라져서 모르면 그대로라고 하지 않고, 지울 때 원래 내용이 없어진다고 말한다
+    for (const [merge, word, button] of [['pending', '합치다가', '`합치기`'], ['undone', '합치다가', '`다시 합치기`'], ['merged', '되돌리다가', '`되돌리기`']] as const) {
+      const lost = done({ changes: changes({ merge, blocked: { files: ['b'], why: '없다' }, unsure: { why: '폴더가 안 보인다', dir: '/설정/before' } }) }), p = problemOf(lost)!;
+      expect([/그대로|돌아갔다/.test(mergeText(lost)!.hint + p.why), p.why.startsWith(word), p.todo.includes(button), p.todo.includes('/설정/before')], merge).toEqual([false, true, true, true]);
+      expect(discardAsk(lost)).toMatch(/합치기 전의 원래 내용/);
+    }
     expect([leftText(done()), leftText(done({ changes: changes({ leftover: 2 }) }))]).toEqual([null, 'git이 무시하는 파일 2개는 합치지 않는다. 복사본에만 있다']);
   });
   it('좁은 화면 한 줄', () => {

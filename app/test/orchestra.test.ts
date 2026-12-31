@@ -478,6 +478,18 @@ describe('합치기', () => {
     s.chats.send(l.id, '안 맞는 파일을 맞춰서 합쳐 줘');
     expect(await s.orchestra.merge(l.id, id, never())).toEqual({ state: 'conflict', files: ['a.txt'] });
   });
+  it('새 글을 보내기 전에 사용자가 제 고침을 되돌렸으면 묵은 "안 맞음"을 주지 않고 다시 묻는다', async () => {
+    const { b, s, l, id, reply, get } = await ready({ waitMs: 150 }), was = read(b, 'a.txt');
+    await s.orchestra.merge(l.id, id, never());
+    fs.writeFileSync(path.join(b.dir, 'a.txt'), '또 고침\n');
+    await reply('allow');
+    fs.writeFileSync(path.join(b.dir, 'a.txt'), was);
+    s.chats.send(l.id, '내가 되돌렸어. 다시 합쳐 줘');
+    expect(await s.orchestra.merge(l.id, id, never())).toEqual({ state: 'waiting_for_user' });
+    expect(get().ask).not.toBeNull();
+    await reply('allow');
+    expect(await s.orchestra.merge(l.id, id, never())).toEqual({ state: 'merged' });
+  });
   it('직접 맞춰 넣었다고 적으면 합칠 것이 없다. 안 맞은 파일이 없는 일이면 거절한다', async () => {
     const { b, s, l, id, reply, get } = await ready(), by = { leaderChatId: l.id };
     await expect(s.orchestra.byHand(id, by)).rejects.toThrow(/no unresolved conflict/);
@@ -666,6 +678,40 @@ describe('옮기지 못했을 때', () => {
     s = await serve(b);
     await s.orchestra.recover();
     expect(s.orchestra.get(x.id)!.changes).toMatchObject({ merge: 'pending', stuck: null, blocked: null });
+  });
+
+  it('합치는 도중에 폴더가 사라지면(USB) 그대로라고 하지 않고 원래 내용이 있는 곳을 말한다. 다시 꽂고 누르면 돌려놓고 합친다', async () => {
+    let b!: Box, on = true;
+    const x = await mergeable((step, f) => { if (on && step === 'place' && f === '새.txt') fs.renameSync(b.dir, path.join(b.root, '뺀 USB')); });
+    b = x.b;
+    const m = x.s.orchestra.merge(x.l.id, x.id, never()), ask = await until(() => x.get().ask);
+    const got = (await x.s.post(`/api/runs/${x.id}/reply`, { requestId: ask.requestId, action: 'allow' })).body.run as RunInfo;
+    expect(got.changes).toMatchObject({ merge: 'pending', unsure: { why: expect.stringContaining('폴더가 안 보여서') } });
+    expect(fs.readFileSync(path.join(got.changes!.unsure!.dir, 'a.txt'), 'utf8')).toBe('하나 고침\n');
+    expect(await m).toMatchObject({ state: 'blocked' });
+    expect(finishedRun(got)).toMatchObject({ project_state: { known: false, originals: got.changes!.unsure!.dir }, next: expect.stringContaining('Do not say the project is unchanged') });
+    // 아직 없을 때 또 눌러도 같은 말을 한다. 그냥은 못 지운다
+    expect((await x.merge()).body.run.changes).toMatchObject({ merge: 'pending', unsure: { dir: got.changes!.unsure!.dir } });
+    expect(await x.s.post(`/api/runs/${x.id}/discard`)).toMatchObject({ status: 409, body: { reason: 'unmerged' } });
+    on = false;
+    fs.renameSync(path.join(b.root, '뺀 USB'), b.dir);
+    expect((await x.merge()).body.run.changes).toMatchObject({ merge: 'merged', unsure: null, stuck: null });
+    expect((await x.s.post(`/api/runs/${x.id}/undo`)).body.run.changes).toMatchObject({ merge: 'undone' });
+    expect([read(b, 'a.txt'), has(b, '새.txt'), fs.readdirSync(b.dir).filter((f) => f.startsWith('.plenum'))]).toEqual(['하나 고침\n', false, []]);
+  });
+
+  it('돌려놓지 못한 파일을 사용자가 직접 되살렸으면 그냥 지워진다', async () => {
+    let b!: Box, on = true;
+    const x = await mergeable((step, f) => { if (on && step === 'place' && f === '새.txt') { fs.writeFileSync(path.join(b.dir, 'a.txt'), '방금 저장\n'); throw busy(); } });
+    b = x.b;
+    await x.merge();
+    on = false;
+    expect((await x.merge()).body.run.changes).toMatchObject({ conflicts: ['a.txt'], stuck: { files: ['a.txt'] } });
+    fs.writeFileSync(path.join(b.dir, 'a.txt'), '하나 고침\n');
+    fs.writeFileSync(path.join(b.dir, '새.txt'), '내 것\n');
+    expect((await x.merge()).body.run.changes).toMatchObject({ conflicts: ['새.txt'], stuck: null });
+    await x.s.post(`/api/runs/${x.id}/by-hand`);
+    expect(await x.s.post(`/api/runs/${x.id}/discard`)).toEqual({ status: 200, body: { ok: true } });
   });
 
   it('합치다 만 채로는 "다 맞췄다"로 끝내지 못한다. 다시 합쳐서 돌려놓은 뒤에는 된다', async () => {
@@ -867,9 +913,10 @@ describe('끄고 다시 켜기', () => {
       s = await serve(x.b);
       await s.orchestra.recover();
       expect([x.state(), read(x.b, 'a.txt'), s.orchestra.get(x.id)!.notes, runsFile(x.b).find((v) => v.run.id === x.id).op]).toEqual(['applying', '워커\n', [], 'merge']);
+      expect(s.orchestra.get(x.id)!.changes!.unsure).toMatchObject({ why: expect.stringContaining('다른 Plenum') });
       if (press) {
         const { ask } = await s.orchestra.askMerge(x.id);
-        expect((await s.post(`/api/runs/${x.id}/reply`, { requestId: ask!.requestId, action: 'allow' })).body.run.changes).toMatchObject({ merge: 'merged', stuck: null });
+        expect((await s.post(`/api/runs/${x.id}/reply`, { requestId: ask!.requestId, action: 'allow' })).body.run.changes).toMatchObject({ merge: 'merged', stuck: null, unsure: null });
         expect((await s.post(`/api/runs/${x.id}/undo`)).body.run.changes).toMatchObject({ merge: 'undone' });
       } else {
         await s.close();
@@ -881,11 +928,11 @@ describe('끄고 다시 켜기', () => {
       expect([read(x.b, 'a.txt'), has(x.b, '새.txt')]).toEqual(['하나 고침\n', false]);
     }
   });
-  it('프로젝트 폴더가 없으면 그대로 두고 한 번만 알린다. 다시 보이면 돌려놓고 그 말을 지운다', async () => {
+  it('프로젝트 폴더가 없으면 그대로 두고 모른다고 한다. 다시 보이면 돌려놓고 그 말을 지운다', async () => {
     const x = await crashed(), away = path.join(x.b.root, '뺀 USB');
     let s = await x.reboot((rec) => { x.crash(rec); fs.renameSync(x.b.dir, away); });
     for (let i = 0; i < 2; i++) {
-      expect(s.orchestra.get(x.id)).toMatchObject({ changes: { merge: 'pending' }, notes: [expect.stringContaining('폴더가 없어서')] });
+      expect(s.orchestra.get(x.id)).toMatchObject({ changes: { merge: 'pending', unsure: { why: expect.stringContaining('폴더가 안 보여서'), dir: expect.stringContaining(path.join('runs', x.id, 'before')) } }, notes: [] });
       expect([x.state(), runsFile(x.b)[0].op]).toEqual(['applying', 'merge']);
       expect(await s.post(`/api/runs/${x.id}/discard`)).toMatchObject({ status: 409, body: { reason: 'unmerged' } });
       await s.close();
@@ -896,7 +943,7 @@ describe('끄고 다시 켜기', () => {
     fs.renameSync(away, x.b.dir);
     s = await serve(x.b);
     await s.orchestra.recover();
-    expect(s.orchestra.get(x.id)).toMatchObject({ changes: { merge: 'pending', stuck: null }, notes: ['합치는 도중에 Plenum 이 꺼져서 합치기 전으로 돌려놓았다'] });
+    expect(s.orchestra.get(x.id)).toMatchObject({ changes: { merge: 'pending', stuck: null, unsure: null }, notes: ['합치는 도중에 Plenum 이 꺼져서 합치기 전으로 돌려놓았다'] });
     expect([x.state(), runsFile(x.b)[0].op, read(x.b, 'a.txt')]).toEqual(['undone', null, '하나 고침\n']);
   });
 

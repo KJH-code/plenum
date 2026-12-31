@@ -67,6 +67,39 @@ describe('Codex', () => {
     expect(b.acp.stdin().filter((m) => m.method === 'session/prompt').at(-1).params.prompt[0].text).toMatch(/거부한 이유[\s\S]*지우지 마[\s\S]*다시/);
   });
 
+  it('AI 쪽이 기억하던 세션 허용은 넘길 수 없다 → 한 번 더 묻는다고 알린다. 그런 것이 없으면 말하지 않는다', async () => {
+    for (const [action, told] of [['allow-session', true], ['allow', false]] as const) {
+      const b = makeBox(), s = await serve(b), l = await s.lead({ text: steps('해', [{ say: '준비' }]) });
+      await say(s, l.id, steps('고쳐', [{ edit: [{ path: path.join(b.dir, 'a.txt'), old: '하나', new: '둘' }] }]));
+      s.chats.respond(l.id, { requestId: (await card(s, l.id)).card.requestId, action });
+      await idle(s, l.id);
+      await s.hire();
+      const r = await say(s, l.id, '다음');
+      expect(r.chat.chatId).not.toBe(l.id);
+      expect(r.body.warnings, action).toEqual(told ? [expect.stringContaining('한 번 더 묻는다')] : []);
+    }
+  });
+
+  it('뒤에서 도는 명령이 있으면 말없이 끄지 않는다. 왜 못 맡기는지 알리고, 그 명령이 끝나면 도구를 붙인다', async () => {
+    const b = makeBox(), s = await serve(b), l = await s.lead({ text: steps('해', [{ say: '준비' }]) }), over = path.join(b.root, '끝');
+    await say(s, l.id, steps('개발 서버', [{ cmd: 'npm run dev', bg: over }]));
+    s.chats.respond(l.id, { requestId: (await card(s, l.id)).card.requestId, action: 'allow' });
+    await until(() => of(s, l.id, 'result').length === 2);
+    expect((await say(s, l.id, '등록하기 전')).body.warnings).toEqual([]);   // 붙일 도구가 없으면 알릴 것도 없다
+    await until(() => of(s, l.id, 'result').length === 3);
+    await s.hire();
+    const r = await say(s, l.id, '등록한 뒤');
+    expect([r.chat.chatId, r.body.warnings]).toEqual([l.id, [expect.stringContaining('뒤에서 도는 명령')]]);
+    await until(() => of(s, l.id, 'result').length === 4);
+    const again = await s.post('/api/projects/p1/chats', { provider: 'codex', text: '이어서', resume: l.sid });
+    expect([again.body.chat.chatId, again.body.warnings]).toEqual([l.id, [expect.stringContaining('뒤에서 도는 명령')]]);
+    await until(() => of(s, l.id, 'result').length === 5);
+    fs.writeFileSync(over, '');
+    await until(() => of(s, l.id, 'tool-result').length === 1);
+    const next = await say(s, l.id, '이제');
+    expect([next.chat.chatId === l.id, next.body.warnings]).toEqual([false, []]);
+  });
+
   it('지난 세션에서 이어하기로 보내도 같다(살아 있는 채팅으로 넘길 때)', async () => {
     const b = makeBox(), s = await serve(b), l = await s.lead();
     await s.hire();
@@ -183,6 +216,17 @@ describe('Claude', () => {
     expect((await s.orchestra.wait(chat.chatId, never())).running).toEqual([]);
   });
 
+  it('claude 에게 규칙으로 준 세션 허용은 넘길 수 없다 → 한 번 더 묻는다고 알린다', async () => {
+    const rules = [{ type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'npm test' }], behavior: 'allow', destination: 'localSettings' }];
+    const { s, id } = await open((x) => [...bash(x).map((l: any) => (l.msg.type === 'control_request' ? { ...l, msg: { ...l.msg, request: { ...l.msg.request, permission_suggestions: rules } } } : l)), end]);
+    await card(s, id);
+    s.chats.respond(id, { requestId: 'r-1', action: 'allow-session' });
+    await idle(s, id);
+    await s.hire();
+    const r = await say(s, id, '둘');
+    expect([r.chat.chatId === id, r.body.warnings]).toEqual([false, [expect.stringContaining('한 번 더 묻는다')]]);
+  });
+
   it('모델을 안 골랐으면 고르지 않은 채로 띄운다', async () => {
     const { b, s, id } = await open(() => [end]);
     await idle(s, id);
@@ -196,7 +240,8 @@ describe('Claude', () => {
     const bg = await open(() => [out({ type: 'system', subtype: 'task_started', task_id: 't', tool_use_id: 'tu-9', session_id: SID, description: '서버', is_backgrounded: true }), end, user]);
     await idle(bg.s, bg.id);
     await bg.s.hire();
-    expect((await say(bg.s, bg.id, '둘')).chat.chatId).toBe(bg.id);
+    const r = await say(bg.s, bg.id, '둘');
+    expect([r.chat.chatId, r.body.warnings]).toEqual([bg.id, [expect.stringContaining('뒤에서 도는 명령')]]);
 
     const mid = await open((x) => [...bash(x), end, user, end, user]);
     await card(mid.s, mid.id);

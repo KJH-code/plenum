@@ -29,7 +29,8 @@ const TEST_MS = 60000;
 const ACTIVITY_MS = 1000;
 const ALL_CHANGES = 5000;                       // "마저 보기"에 싣는 파일 수
 const NOTE_MAX = 500;
-const NO_FOLDER = '프로젝트 폴더가 없어서 합치기가 어디까지 됐는지 확인하지 못했다. 폴더가 다시 보일 때 Plenum 을 켜면 확인한다';
+const NO_FOLDER = '프로젝트 폴더가 안 보여서 어디까지 바뀌었는지 모른다';
+const NO_JOURNAL = '합치던 기록을 읽지 못해서 어디까지 바뀌었는지 모른다';
 
 export interface OrchestraOptions {
   cfgDir: string;
@@ -77,7 +78,7 @@ interface Live {
   later?: NodeJS.Timeout;
 }
 // 합치기 카드의 답
-interface Answer { requestId: string; result: MergeResult | null; error: string | null }
+interface Answer { requestId: string; result: MergeResult | null; error: string | null; old?: boolean } // old: 이 답 뒤에 사용자가 새로 말했다
 interface Extra { live: Live | null; busy: boolean; opening: Promise<void> | null; byLeader: boolean; waiting: number; answer: Answer | null }
 type Run = Rec & { x: Extra };
 
@@ -331,8 +332,8 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
     }
   }
 
-  // 사용자가 새로 말했다: 그 전에 누른 답은 묵은 것이라 다음 merge_run 이 다시 묻는다. 안 맞은 파일은 지금도 할 일이라 전한다(직접 맞췄으면 byHand 가 지운다)
-  const dropOld = (r: Run) => { if (r.x.answer?.result?.state !== 'conflict') r.x.answer = null; };
+  // 사용자가 새로 말했다: 그 전에 누른 답은 묵은 것이라 다음 merge_run 이 다시 묻는다. 안 맞은 파일은 지금도 안 맞으면 전한다(merge 가 다시 본다)
+  const dropOld = (r: Run) => { if (r.x.answer?.result?.state === 'conflict') r.x.answer.old = true; else r.x.answer = null; };
 
   // ── 채팅의 소식 ──
   chats.onEvent((chat, ev) => {
@@ -395,14 +396,19 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
     save(r);
     return track(fn().finally(() => { r.x.busy = false; r.op = null; save(r); }));
   }
+  // 끊긴 합치기를 아직 확인하지 못했다. 폴더가 그대로라고 말하면 안 된다
+  const unsure = (r: Rec, why: string): RunChanges['unsure'] => ({ why, dir: path.join(cfgDir, 'runs', r.run.id, 'before', r.commit!.slice(0, 12)) });
   // 합치기·되돌리기의 끝을 적는다. 앞에서 못 옮긴 것(blocked)은 지운다
   async function moved(r: Run, res: { ok: true } | NotMoved, done: Partial<RunChanges>): Promise<void> {
-    const c = r.run.changes!, stuck = await copies.stuck(r.copy!, r.commit!).catch(() => undefined);
+    const c = r.run.changes!;
+    let why = NO_FOLDER;
+    const stuck = await copies.stuck(r.copy!, r.commit!).catch(() => { why = NO_JOURNAL; return undefined; });
     c.blocked = null;
     if (res.ok) Object.assign(c, done, { conflicts: [] });
     else if (res.blocked) Object.assign(c, { conflicts: [], blocked: { files: res.conflicts, why: res.why ?? res.message } });
     else if (res.conflicts.length) c.conflicts = res.conflicts;
-    if (stuck !== undefined) c.stuck = stuck; // undefined = 폴더가 없어서 모른다
+    c.unsure = stuck === undefined ? unsure(r, why) : null;
+    if (stuck !== undefined) c.stuck = stuck;
   }
   async function mergeNow(r: Run): Promise<Omit<Answer, 'requestId'>> {
     const got = await moving(r, 'merge', async () => {
@@ -410,7 +416,8 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
       await moved(r, res, { merge: 'merged', undoable: true });
       return res;
     });
-    if (!got.ok && got.blocked) return { result: { state: 'blocked', files: got.conflicts, why: got.why ?? got.message }, error: null };
+    const c = r.run.changes!;
+    if (!got.ok && (got.blocked || (!got.conflicts.length && (c.stuck || c.unsure)))) return { result: { state: 'blocked', files: got.conflicts, why: got.why ?? got.message }, error: null };
     return got.ok ? { result: { state: 'merged' }, error: null } : got.conflicts.length ? { result: { state: 'conflict', files: got.conflicts }, error: null } : { result: null, error: got.message };
   }
 
@@ -429,15 +436,15 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
   async function matchJournal(r: Run, skipped: boolean): Promise<void> {
     const c = r.run.changes, j = r.commit && c ? journal(r) : null, state = j?.state;
     if (!c || !r.copy || !r.commit) { r.op = null; return; }
-    if (!r.op && !c.stuck && !j?.stuck && !halfway(r) && !(c.merge === 'merged' && state === 'undone')) return;
-    if (skipped && halfway(r)) return;          // 그대로 두고 다음에 켤 때 한다
+    if (!r.op && !c.stuck && !j?.stuck && !c.unsure && !halfway(r) && !(c.merge === 'merged' && state === 'undone')) return;
+    if (skipped && halfway(r)) { c.unsure = unsure(r, '다른 Plenum이 파일을 옮기는 중이라 어디까지 바뀌었는지 아직 확인하지 못했다'); return; } // 그대로 두고 다음에 켤 때 한다
     let stuck: RunChanges['stuck'];
-    try { stuck = await copies.stuck(r.copy, r.commit); } catch { return; } // 기록을 못 읽는다. 다음에 다시 본다
-    if (stuck === undefined) { note(r, NO_FOLDER); return; }
-    r.run.notes = r.run.notes.filter((n) => n !== NO_FOLDER);
+    try { stuck = await copies.stuck(r.copy, r.commit); } catch { c.unsure = unsure(r, NO_JOURNAL); return; } // 다음에 다시 본다
+    if (stuck === undefined) { c.unsure = unsure(r, NO_FOLDER); return; }
+    c.unsure = null;
     if (r.op || c.merge === 'merged') {
       const merged = state === 'merged' || state === 'undoing', what = r.op === 'merge' ? '합치는' : '되돌리는';
-      Object.assign(c, { merge: merged ? 'merged' : r.op === 'merge' ? 'pending' : 'undone', undoable: merged });
+      Object.assign(c, { merge: merged ? 'merged' : r.op === 'merge' ? 'pending' : 'undone', undoable: merged, conflicts: [] });
       if (r.op && stuck) note(r, `${what} 도중에 Plenum 이 꺼졌다. 원래대로 돌려놓지 못한 파일이 있다`);
       else if (r.op === 'merge' && !merged) note(r, '합치는 도중에 Plenum 이 꺼져서 합치기 전으로 돌려놓았다');
     }
@@ -477,7 +484,7 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
         if (r.run.permission === 'copy' && !r.copy) await copies.discard({ id: r.run.id, projectId: r.projectId, projectPath: '', gitDir: path.join(cfgDir, 'git', `${r.projectId}.git`), dir: path.join(cfgDir, 'copies', r.run.id), base: '0'.repeat(40), notes: [] }).catch(() => {});
       }
       await matchJournal(r, skipped);
-      if (r.run.changes?.stuck || r.run.notes.includes(NO_FOLDER)) told = true;
+      if (r.run.changes?.stuck || r.run.changes?.unsure) told = true;
       await relist(r);
       await gather(r);
       if (r.copy && r.commit && !r.run.changes?.leftover && fs.existsSync(r.copy.dir)) await copies.removeDir(r.copy).catch(() => {});
@@ -489,7 +496,7 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
   // 오래된 것 정리. 안 합친 변경과 복사본에만 남은 파일이 있는 일은 세지도 지우지도 않는다
   async function forget(): Promise<void> {
     const old = Date.now() - KEEP_DAYS * 86400000, at = (r: Rec) => r.run.endedAt ?? r.run.startedAt;
-    const settled = [...runs.values()].filter((r) => !isActive(r) && !unmerged(r) && !r.run.changes?.leftover && !r.run.changes?.stuck && !halfway(r)).sort((a, b) => at(b) - at(a));
+    const settled = [...runs.values()].filter((r) => !isActive(r) && !unmerged(r) && !r.run.changes?.leftover && !r.run.changes?.stuck && !r.run.changes?.unsure && !halfway(r)).sort((a, b) => at(b) - at(a));
     for (const [i, r] of settled.entries()) {
       if (i < KEEP_RUNS && at(r) >= old) continue;
       try { if (r.copy) await copies.discard(r.copy); } catch { continue; }
@@ -606,6 +613,11 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
         if (a.result) return a.result;
         throw new UserError(500, `Nothing was merged: ${a.error}. Tell the user, and try merge_run again after that is fixed.`);
       };
+      if (r.x.answer?.old && r.copy && r.commit && r.run.changes) {
+        // 그 뒤에 사용자가 고쳤을 수 있다. 지금 폴더로 다시 본다
+        const files = await copies.clashes(r.copy, r.commit).catch(() => []);
+        if (r.x.answer?.old) r.x.answer = files.length ? { ...r.x.answer, result: { state: 'conflict', files } } : null;
+      }
       if (r.x.answer) return give(r.x.answer);   // 지난번에 기다리다 돌아간 뒤에 답했다
       if (!r.copy || !r.commit || !r.run.changes) return { state: 'nothing' };
       if (r.run.changes.merge === 'merged') return { state: 'merged' };
@@ -690,7 +702,7 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
       if (isActive(r)) throw new UserError(409, '도는 중인 일이다. 먼저 중단한다');
       notBusy(r);
       if (unmerged(r) && !force) throw new UserError(409, '안 합친 변경이 있다', 'unmerged');
-      if ((r.run.changes?.stuck || halfway(r)) && !force) throw new UserError(409, '원래대로 돌려놓지 못한 파일이 있다', 'unmerged');
+      if ((r.run.changes?.stuck || r.run.changes?.unsure || halfway(r)) && !force) throw new UserError(409, '원래대로 돌려놓지 못한 파일이 있다', 'unmerged');
       r.x.busy = true;
       try { if (r.copy) await track(copies.discard(r.copy, force)); } catch (e) { r.x.busy = false; throw new UserError(500, say(e)); }
       runs.delete(runId);

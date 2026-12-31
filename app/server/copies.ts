@@ -43,7 +43,7 @@ export interface CopiesOptions {
 // recover: 합치거나 되돌리는 도중에 Plenum 이 죽었으면 합치기 전으로 돌려놓는다. 서버가 켜질 때 부른다. 준 값 = 돌려놓지 못한 파일
 // stuck: 이 합치기에서 아직 원래대로 돌려놓지 못한 파일. undefined = 프로젝트 폴더가 없어서 모른다
 export type Stuck = NonNullable<NotMoved['stuck']>;
-export type CopiesWithRecover = Copies & { recover(): Promise<string[]>; stuck(copy: Copy, commit: string): Promise<Stuck | null | undefined> };
+export type CopiesWithRecover = Copies & { recover(): Promise<string[]>; stuck(copy: Copy, commit: string): Promise<Stuck | null | undefined>; clashes(copy: Copy, commit: string): Promise<string[]> };
 
 // ── 작은 도구 ──
 const lines = (b: Buffer) => b.toString('utf8').split('\0').filter((s) => s !== '');
@@ -830,16 +830,12 @@ export function createCopies(opts: CopiesOptions = {}): CopiesWithRecover {
     return stuck ? { ...res, stuck } : res;
   };
 
-  async function applyInner(c: Copy, commit: string): ReturnType<Copies['apply']> {
+  // 합칠 파일을 지금 폴더와 견준다. 아무것도 안 쓴다
+  async function look(c: Copy, commit: string, done: Journal | null) {
     const root = c.projectPath;
-    if (!await isDir(root)) return no([], `폴더가 없다: ${root}`);
-    await ensureRepo(c.gitDir);
-    await knownCommit(c, commit);
-    const prev = await settled(c, commit), done = prev?.state === 'merged' ? prev : null;
     const es = await entries(c, commit, false), gone = new Set(es.filter((e) => e.op === 'delete').map((e) => e.path));
     const target = async (sha: string) => linkText((await git(c.gitDir, ['cat-file', 'blob', sha])).toString('utf8'));
 
-    // 1. 모두 본다. 아직 아무것도 안 쓴다
     const outside: string[] = [], conflicts: string[] = [], unread: string[] = [], todo: { e: Entry; from: State; to: State }[] = [];
     let why = '';
     const folder = new Folder(root, gone, done?.items);
@@ -858,6 +854,25 @@ export function createCopies(opts: CopiesOptions = {}): CopiesWithRecover {
       const asBase = e.op === 'add' ? cur === null : e.oldMode === '120000' ? cur?.t === 'l' && cur.to === await target(e.oldSha) : cur?.t === 'f' && cur.sha === e.oldSha;
       if (asBase) todo.push({ e, from: cur, to: want }); else conflicts.push(e.path);
     }
+    return { outside, conflicts, unread, why, todo, folder };
+  }
+  // 지금 합치면 안 맞을 파일. 합치다 만 것이 있거나 폴더가 없으면 모르니 빈 목록
+  async function clashesInner(c: Copy, commit: string): Promise<string[]> {
+    if (!await isDir(c.projectPath)) return [];
+    await knownCommit(c, commit);
+    const j = await readJournal(c.id, commit);
+    return j && half(j) ? [] : (await look(c, commit, j?.state === 'merged' ? j : null)).conflicts;
+  }
+
+  async function applyInner(c: Copy, commit: string): ReturnType<Copies['apply']> {
+    const root = c.projectPath;
+    if (!await isDir(root)) return no([], `폴더가 없다: ${root}`);
+    await ensureRepo(c.gitDir);
+    await knownCommit(c, commit);
+    const prev = await settled(c, commit), done = prev?.state === 'merged' ? prev : null;
+
+    // 1. 모두 본다. 아직 아무것도 안 쓴다
+    const { outside, conflicts, unread, why, todo, folder } = await look(c, commit, done);
     if (outside.length) return no(outside, `이 폴더에 둘 수 없는 이름이거나 폴더 밖을 가리키는 링크다: ${names(outside)}. 아무것도 바꾸지 않았다`);
     if (conflicts.length) return no(conflicts, `맡긴 뒤에 이 폴더에서 달라진 파일이다: ${names(conflicts)}. 아무것도 바꾸지 않았다`);
     if (unread.length) return failed(new Undone(unread, `${names(unread)}: ${why}. 아무것도 바꾸지 않았다`, why, true));
@@ -938,7 +953,7 @@ export function createCopies(opts: CopiesOptions = {}): CopiesWithRecover {
         const j = await readJournal(id, commit);
         if (!j) return;
         check(j.copy, j.commit);
-        if (!half(j)) { if (only && j.stuck) left.push(...(await stuckNow(j.copy, j.commit))?.files ?? j.stuck); return sweep(j); } // 못 지우고 남은 임시 폴더
+        if (!half(j)) { if (only && j.stuck) { const s = await stuckNow(j.copy, j.commit); left.push(...(s === undefined ? j.stuck : s?.files ?? [])); } return sweep(j); } // 못 지우고 남은 임시 폴더
         if (!await isDir(j.copy.projectPath)) { left.push(...j.items.map((i) => i.path)); return; } // USB 를 뺐다. 다시 꽂으면 한다
         try { left.push(...await putBack(j)); } catch (e) { if (!(e instanceof Undone)) throw e; left.push(...e.stuck); }
       };
@@ -957,6 +972,7 @@ export function createCopies(opts: CopiesOptions = {}): CopiesWithRecover {
     apply: (c, commit) => inLock(c, async () => withStuck(c, commit, await applyInner(c, commit).catch(failed)), commit),
     undo: (c, commit) => inLock(c, async () => withStuck(c, commit, await undoInner(c, commit)), commit),
     stuck: (c, commit) => inLock(c, () => stuckNow(c, commit), commit),
+    clashes: (c, commit) => inLock(c, () => clashesInner(c, commit), commit),
     // 지우기 전에 한 번 더 거둔다. 부르는 쪽이 잊었거나 그 사이 바뀐 것도 남는다. 거두지 못하면 지우지 않는다
     removeDir: (c) => inLock(c, async () => {
       if (await lstat(c.dir) && !await lstat(own(c, c.id, 'removed'))) {

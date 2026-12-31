@@ -88,9 +88,12 @@ const CONCURRENT = '같은 프로젝트에서 응답 중인 세션이 있다 —
 const SHUTDOWN_CAP_MS = 10000;
 const START_TIMEOUT_MS = 30000;
 const SETTLE_MS = 3000;                                    // 도는 중에 보낸 글이 있으면 턴이 끝난 뒤 이만큼은 claude 가 그 글로 새 턴을 열 수 있다
-const LIST_MS = 1500;                                      // 끝내기 전에 배경 명령을 적어 두는 시간의 상한. 창을 닫으면 3초 안에 끝나야 한다
+const LIST_MS = 5000;                                      // 끝내기 전에 배경 명령을 적어 두는 시간의 상한(느린 Windows 에서 2초를 넘는다)
+const LIST_STOPPING_MS = 1500;                             // 앱을 끄는 중이면 이만큼. 창을 닫으면 3초 안에 끝나야 한다
 const FAILED_CLOSE_MS = 3000;                              // 시작하지 못한 프로세스가 스스로 끝나기를 기다리는 시간(codex-acp 는 약 2초)
 export const LIMIT_UNKNOWN_RESET = '사용 한도에 걸렸다는 신호가 왔지만 리셋 시각을 모른다 — 보내기는 막지 않는다';
+const ASKS_AGAIN = '일을 맡길 수 있게 AI를 다시 켰다. "이 세션 동안 허용"한 것 중 일부는 한 번 더 묻는다';
+const KEEPS_RUNNING = '뒤에서 도는 명령이 있어서 AI를 다시 켜지 않았다. 이 대화에서 다른 AI에게 맡기려면 그 명령을 끝내고 글을 다시 보내거나 새 세션을 연다';
 const CARD_PENDING = '답을 기다리는 카드가 있다 — 그 채팅에서 먼저 답하기';
 // 409 이유(화면이 이것으로 분기한다)
 const AWAITING_CARD: ChatConflict = 'awaiting-card';
@@ -605,8 +608,10 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
     }
     if (provider.cfg && typeof opts?.resume === 'string') await deps.released(opts.resume);
     const live = typeof opts?.resume === 'string' ? liveBySession(opts.resume) : null;
-    if (live && typeof opts.text === 'string' && opts.text.trim() && lacksTools(live)) return { ...await reopen(live, opts.text), forwarded: true };
-    return startNow(project, opts, provider, !!caps && caps.found && caps.hookEvents, internal ?? null, memory);
+    const how = live && typeof opts.text === 'string' && opts.text.trim() ? lacksTools(live) : null;
+    if (how === 'yes') return { ...await reopen(live!, opts.text), forwarded: true };
+    const r = startNow(project, opts, provider, !!caps && caps.found && caps.hookEvents, internal ?? null, memory);
+    return how === 'busy' ? { ...r, warnings: [...r.warnings, KEEPS_RUNNING] } : r;
   }
 
   interface Started { child: ChildProcess; driver: ClaudeDriver | AcpDriver; hook: { nonce: string; path: string } | null; mcpFile?: string; warns: string[]; pidOpts: { kind: PidKind; match?: string } }
@@ -848,24 +853,29 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
     return { chat: info(c), warnings };
   }
 
-  // 도구 없이 뜬 쉬는 채팅이고 지금은 도구를 붙일 수 있다. 닫으면 잃는 것(도는 턴·카드·안 보낸 글·배경에서 도는 작업)이 있으면 아니다
-  function lacksTools(c: Chat): boolean {
+  // 도구 없이 뜬 쉬는 채팅이고 지금은 도구를 붙일 수 있다 → 'yes'. 닫으면 잃는 것(도는 턴·카드·안 보낸 글)이 있으면 null.
+  // 'busy': 뒤에서 도는 명령만 걸린다. 말없이 끄지 않고 그대로 두며, 왜 못 맡기는지 알린다
+  function lacksTools(c: Chat): 'yes' | 'busy' | null {
     const sid = c.info.sessionId;
-    if (c.tools || c.worker || !sid || c.info.state !== 'idle' || isClosing(c) || pendingCount(c) || Date.now() < c.settledAt) return false;
-    if (c.acp ? c.acp.busy() || c.acp.unsent().length > 0 || !c.acp.canReopenWithTools() : !!c.early?.length || deps.terminalAlive(sid)) return false;
-    if ([...c.workers.values()].some((w) => w.state === 'running')) return false;
-    return !!deps.leaderMcp?.(c.info.chatId);              // 이 값은 쓰지 않는다. 채팅이 끝나면 지워진다
+    if (c.tools || c.worker || !sid || c.info.state !== 'idle' || isClosing(c) || pendingCount(c) || Date.now() < c.settledAt) return null;
+    if (c.acp ? c.acp.busy() || c.acp.unsent().length > 0 || !c.acp.canReopenWithTools() : !!c.early?.length || deps.terminalAlive(sid)) return null;
+    if (!deps.leaderMcp?.(c.info.chatId)) return null;     // 이 값은 쓰지 않는다. 채팅이 끝나면 지워진다
+    return c.acp?.background() || [...c.workers.values()].some((w) => w.state === 'running') ? 'busy' : 'yes';
   }
   async function reopen(c: Chat, text: string): Promise<{ chat: ChatInfo; warnings: string[] }> {
     gate(c.provider);                                      // 보낼 수 없으면 닫지도 않는다
     const memory = c.driver.memory();
     await close(c.info.chatId);
     if (stopping) throw new UserError(409, 'Plenum 이 꺼지는 중이다');
-    return start({ id: c.projectId, path: c.cwd }, { text, provider: c.provider.id, ...c.asked, resume: c.info.sessionId! }, undefined, memory);
+    const r = await start({ id: c.projectId, path: c.cwd }, { text, provider: c.provider.id, ...c.asked, resume: c.info.sessionId! }, undefined, memory);
+    return memory.asksAgain ? { ...r, warnings: [...r.warnings, ASKS_AGAIN] } : r;
   }
   async function say(chatId: string, text: string) {
     const c = must(chatId);
-    return typeof text === 'string' && text.trim() && lacksTools(c) ? reopen(c, text) : send(chatId, text);
+    const how = typeof text === 'string' && text.trim() ? lacksTools(c) : null;
+    if (how === 'yes') return reopen(c, text);
+    const r = send(chatId, text);
+    return how === 'busy' ? { ...r, warnings: [...r.warnings, KEEPS_RUNNING] } : r;
   }
 
   function interrupt(chatId: string): ChatInfo {
@@ -884,7 +894,7 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
   async function commandsOf(c: Chat): Promise<Proc[]> {
     if (!c.child.pid) return [];
     let timer: NodeJS.Timeout | undefined;
-    const all = await Promise.race([listProcs(platform), new Promise<null>((r) => { timer = setTimeout(() => r(null), LIST_MS); })]);
+    const all = await Promise.race([listProcs(platform), new Promise<null>((r) => { timer = setTimeout(() => r(null), stopping ? LIST_STOPPING_MS : LIST_MS); })]);
     clearTimeout(timer);
     return all ? descendants(all, c.child.pid) : [];
   }

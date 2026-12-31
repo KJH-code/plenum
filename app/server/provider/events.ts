@@ -184,7 +184,8 @@ export const roleOf = (c: Capabilities, cfg: { worker?: unknown }): Role[] =>
     ...(c.oneshot && cfg.worker ? ['worker' as const] : []) ];
 
 // 같은 대화를 새 프로세스로 다시 띄울 때 넘기는 것: "이 세션 동안 허용"의 키와, 아직 AI 에게 전하지 못한 거부 이유
-export interface Memory { allowed: string[]; reasons: string[] }
+// asksAgain: AI 쪽이 기억하는 세션 허용(규칙·파일)이 있다. 그것은 넘길 수 없어서 한 번 더 묻는다
+export interface Memory { allowed: string[]; reasons: string[]; asksAgain: boolean }
 
 export interface Driver {
   kind: DriverKind;

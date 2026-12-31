@@ -143,7 +143,7 @@ export function applyEvent(v: ChatView, ev: ChatEvent): boolean {
       (v.turnWorkers as Extract<Item, { k: 'workers' }>).ids.push(ev.worker.id);
       break;
     }
-    case 'run': v.runs = eventRun(v.runs, ev.run); break;
+    case 'run': v.runs = eventRun(v.runs, ev.run, v.sessionId); break;
     case 'run-gone': v.runs = dropRun(v.runs, ev.runId); break;
     case 'autoAllowed': pushAsked(v, { k: 'auto', key, summary: ev.summary }, ev.toolUseId); break;
     case 'mode': v.mode = ev.mode; break;

@@ -185,6 +185,7 @@ export function createClaudeDriver(opts: { hookNonce?: string | null; memory?: M
   const pending = new Map<string, { input: unknown; sessionRules: SessionRule[]; key?: string }>();
   // "이 세션 동안 허용"을 누른 (도구, 입력, 실제 폴더, blocked_path). 이 드라이버(= 채팅 프로세스) 동안만. 이어하기면 새 드라이버라 비어 있다(memory 를 받았으면 그것부터)
   const sessionAllowed = new Set<string>(opts.memory?.allowed);
+  let ruled = false;                           // claude 에게 규칙으로 준 세션 허용이 있다
   // tool_use_id → 우리 PreToolUse 훅이 알려 준 셸의 실제 폴더. null = 같은 id 에 다른 값이 와서 모름(자동 허용 안 함)
   const cwdByToolUse = new Map<string, string | null>();
   let intN = 0;
@@ -422,6 +423,7 @@ export function createClaudeDriver(opts: { hookNonce?: string | null; memory?: M
         if (p?.key !== undefined) sessionAllowed.add(p.key);
         const rules = p?.sessionRules ?? [];
         if (!rules.length) return success(requestId, { behavior: 'allow', updatedInput: p?.input });
+        ruled = true;
         return success(requestId, { behavior: 'allow', updatedInput: p?.input, updatedPermissions: [{ type: 'addRules', rules, behavior: 'allow', destination: 'session' }] });
       }
       // 거부(그리고 cancelled·모르는 optionId): "사용자가" 를 밝힌다 — 그냥 message 만 주면 Claude 가 훅이 막은 것으로 이해했다(노트북 2.1.248)
@@ -439,7 +441,7 @@ export function createClaudeDriver(opts: { hookNonce?: string | null; memory?: M
       interrupted = true;
       return { type: 'control_request', request_id: `int-${intN}`, request: { subtype: 'interrupt' } };
     },
-    memory: () => ({ allowed: [...sessionAllowed], reasons: [] }),
+    memory: () => ({ allowed: [...sessionAllowed], reasons: [], asksAgain: ruled }),
     initialize() {
       return { type: 'control_request', request_id: 'init-1', request: { subtype: 'initialize' } };
     },

@@ -144,6 +144,7 @@ export interface RunChanges {
   left?: { dir: string; files: string[] };                 // leftover > 0: 그 복사본 폴더와 파일 이름(앞 20개)
   blocked?: { files: string[]; why: string } | null;       // 마지막 합치기·되돌리기가 내용이 달라서가 아니라 파일을 옮기지 못해서 안 됐다(잠김·권한·디스크). conflicts 는 []
   stuck?: { files: string[]; dir: string } | null;         // 도중에 실패했는데 원래대로 돌려놓지 못한 파일. 원래 내용은 dir 에 있다. 이때 폴더는 그대로가 아니다
+  unsure?: { why: string; dir: string } | null;            // 합치기·되돌리기가 끊겼는데 어디까지 됐는지 아직 확인하지 못했다(폴더가 안 보인다). 폴더는 그대로가 아닐 수 있다. 원래 내용은 dir 에 있다
   onlyRan?: boolean;          // merge null 일 때: 파일을 고치는 도구는 안 쓰고 명령만 돌렸다(바뀌었는지 모른다)
 }
 // Plenum 이 묻는 카드. 워커가 묻는 카드(card)와 따로다

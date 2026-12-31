@@ -114,7 +114,8 @@ export function listProcs(platform: NodeJS.Platform = process.platform): Promise
     return list.length ? list : null;
   })().finally(() => { reading = null; });
 }
-// root 의 자손과, 그 자손의 그룹에 남은 것. Windows 는 부모가 죽어도 부모 번호가 그대로라, 부모보다 먼저 뜬 것은 번호를 물려받은 남의 부모다
+// root 의 자손과, 그 자손의 그룹에 남은 것. Windows 는 부모가 죽어도 부모 번호가 그대로라, 부모보다 먼저 뜬 것은 번호를 물려받은 남의 부모다.
+// 부모가 목록에 없으면(막 끝났거나 목록을 읽은 뒤에 떴다) 대조할 수 없으니 아무것도 고르지 않는다
 export function descendants(all: Proc[], root: number): Proc[] {
   const mine = new Map<number, Proc | null>([[root, all.find((p) => p.pid === root) ?? null]]);
   for (let grew = true; grew;) {
@@ -122,7 +123,7 @@ export function descendants(all: Proc[], root: number): Proc[] {
     for (const p of all) {
       if (mine.has(p.pid)) continue;
       const parent = mine.get(p.ppid);
-      const child = mine.has(p.ppid) && (p.pgid !== null || !parent || Number(p.start) >= Number(parent.start));
+      const child = mine.has(p.ppid) && (p.pgid !== null || (!!parent && Number(p.start) >= Number(parent.start)));
       if (child || (p.pgid !== null && mine.has(p.pgid))) { mine.set(p.pid, p); grew = true; }
     }
   }

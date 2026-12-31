@@ -192,7 +192,7 @@ const Row = memo(function Row({ run, name, projectPath, busy, err, off, act }: R
             {merge && !run.ask && <p className={`r-merge ${run.changes.merge ?? ''}`} data-testid="run-merge"><b>{merge.text}</b>{merge.hint && ` · ${merge.hint}`}</p>}
             {clash && (
               <div className="c-line warn" role="alert" data-testid="run-conflict"><Mark kind="warn" />
-                <div>{clash.why}<ul className="r-clash">{clash.files.map((f, i) => <li key={i} className="mono">{f}</li>)}</ul><Words text={clash.todo} /></div>
+                <div>{clash.why}{clash.files.length ? <ul className="r-clash">{clash.files.map((f, i) => <li key={i} className="mono">{f}</li>)}</ul> : '. '}<Words text={clash.todo} /></div>
               </div>
             )}
             {left && <Left run={run} text={left} />}
