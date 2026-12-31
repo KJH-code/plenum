@@ -14,7 +14,9 @@ try {
 const start = process.env.PLENUM_PORT ? Number(process.env.PLENUM_PORT) : 4317;
 const key = createAppKey(cfgDir);
 const handler = createHandler({ cfgDir, key });
-const { chats, helpers, providers } = handler;
+const { chats, helpers, providers, orchestra } = handler;
+// 지난 실행이 하던 맡긴 일: 합치다 만 것을 돌려놓고, 돌던 일의 변경을 거둔다. 그 일의 프로세스는 위에서 끝냈다
+try { await orchestra.recover(); } catch (e: any) { console.error(`Plenum: 지난번에 맡긴 일을 읽지 못했다: ${e && e.message ? e.message : e}`); }
 const { server, port } = await listen(handler, start);
 // 훅 스크립트가 지금 포트를 읽는 파일. 끝날 때 내가 쓴 것만 지운다
 writeServerFile(cfgDir, port);
@@ -30,7 +32,10 @@ async function shutdown(sig: string) {
   if (stopping) { console.log(`Plenum: ${sig} 다시 받음 — 채팅 claude 를 바로 끝낸다`); chats.killAllNow(); helpers.killNow(); providers.killNow(); process.exit(1); }
   stopping = true;
   console.log(`Plenum: ${sig} 받음 — 채팅 claude 를 정리하고 끈다`);
-  try { await Promise.all([chats.shutdownAll(sig === 'SIGHUP' ? 3000 : undefined), helpers.shutdown(), providers.shutdown()]); } catch { /* 무시 */ }
+  // 맡긴 일이 먼저 손을 떼야 새 채팅이 안 뜬다. 상한을 나눠 쓴다
+  const cap = sig === 'SIGHUP' ? 3000 : 10000, end = Date.now() + cap;
+  const talk = async () => { await orchestra.shutdown(cap / 3).catch(() => {}); await chats.shutdownAll(end - Date.now()); };
+  try { await Promise.all([talk(), helpers.shutdown(), providers.shutdown()]); } catch { /* 무시 */ }
   console.log('Plenum: 정리 끝, 서버를 끈다');
   server.closeAllConnections?.();
   server.close(() => process.exit(0));

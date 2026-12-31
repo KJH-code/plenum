@@ -28,6 +28,9 @@ import { handleChat } from './chatRoutes.ts';
 import { createProviders } from './provider/detect.ts';
 import { createHelpers, type HelperOptions } from './provider/helper.ts';
 import { findSessionFile } from './history.ts';
+import { createOrchestra, type OrchestraOptions } from './orchestra.ts';
+import { createMcp } from './mcp.ts';
+import { handleWorkers } from './workerRoutes.ts';
 import { enter, hasKey, type AppKey } from './key.ts';
 
 const DIST = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist');
@@ -41,6 +44,7 @@ export interface ServerOptions {
   workerModel?: (agentType: string) => string | null;  // 훅 agent_type → 모델. 없으면 kit 레포 워커 정의에서 읽는다
   chats?: ChatManager;                 // 채팅 매니저(main.ts 가 만들어 넣어 종료 때 정리). 없으면 여기서 만든다
   chatDeps?: Partial<ChatDeps>;        // chats 를 여기서 만들 때 쓸 연결(테스트·다른 단위)
+  orchestraOptions?: Partial<Omit<OrchestraOptions, 'cfgDir' | 'env' | 'chats'>> & { pingMs?: number }; // 맡긴 일의 시간(테스트)
   helperOptions?: Partial<Omit<HelperOptions, 'cfgDir' | 'env' | 'onQuota'>>; // ACP 도우미의 시간(테스트)
 }
 
@@ -115,7 +119,10 @@ export function createHandler(opts: ServerOptions = {}) {
   let activityRef: ReturnType<typeof createActivity> | null = null;
   // ACP(Codex 등)의 지난 세션·한도를 물어보는 도우미. 한도는 채팅 매니저가 한곳에 둔다
   const helpers = createHelpers({ cfgDir, env, ...opts.helperOptions, onQuota: (id, windows) => chats.setProviderLimits(id, windows) });
-  const chats: ChatManager = opts.chats ?? createChatManager({ cfgDir, env, deps: { caps: providers.claude, released: helpers.released, workerModel: kitModel, terminalAlive: (sid) => activityRef?.terminalAlive(sid) ?? false, ...opts.chatDeps } });
+  const chats: ChatManager = opts.chats ?? createChatManager({ cfgDir, env, deps: { caps: providers.claude, released: helpers.released, workerModel: kitModel, terminalAlive: (sid) => activityRef?.terminalAlive(sid) ?? false, leaderMcp: (id) => orchestra.leaderMcp(id), ...opts.chatDeps } });
+  // 다른 AI 에게 일 맡기기. 도구 서버 /mcp 는 지휘하는 채팅의 비밀 값으로 막는다
+  const orchestra = createOrchestra({ cfgDir, env, chats, providers: async () => (await providers.list()).providers, ...opts.orchestraOptions });
+  const mcp = createMcp({ orchestra, chats, pingMs: opts.orchestraOptions?.pingMs });
   const activity = createActivity({ cfgDir, chats, workerModel: kitModel });
   activityRef = activity;
   // 작동 중 칸은 채팅을 프로젝트 경로로 묶는다 — 채팅 init 때 그 채팅의 프로젝트 경로를 알려 준다
@@ -269,6 +276,7 @@ export function createHandler(opts: ServerOptions = {}) {
     if (await handleActivity(ctx, { activity, chats, launcher, providerOf: sessionProvider })) return;
     if (a === 'limits' && !b && method === 'GET' && req.headers['x-plenum'] === '1') helpers.refresh(); // 답은 가진 값. 새 값은 다음에 부를 때
     if (await handleChat(ctx, chats, providers.claude)) return;
+    if (await handleWorkers(ctx, orchestra)) return;
     // ── 3단계 라우트 끝 ──
     throw new UserError(404, `없는 API: ${method} /api/${parts.join('/')}`);
   }
@@ -278,7 +286,8 @@ export function createHandler(opts: ServerOptions = {}) {
     try {
       if (!hostAllowed(req.headers.host)) throw new UserError(403, 'Host가 127.0.0.1·localhost가 아니다');
       const url = new URL(req.url || '/', 'http://127.0.0.1');
-      if (url.pathname.startsWith('/api/')) {
+      if (url.pathname === '/mcp') await mcp(req, res);
+      else if (url.pathname.startsWith('/api/')) {
         const parts = url.pathname.slice(5).split('/').filter(Boolean).map(decodeURIComponent);
         const isHook = req.method === 'POST' && parts.length === 1 && parts[0] === 'hook';
         const isStream = req.method === 'GET' && parts.length === 3 && parts[0] === 'chats' && parts[2] === 'events';
@@ -294,10 +303,10 @@ export function createHandler(opts: ServerOptions = {}) {
     }
   };
   // main.ts 가 끌 때 채팅·도우미·감지를 정리하려고 꺼내 쓴다
-  return Object.assign(handler, { chats, activity, helpers, providers });
+  return Object.assign(handler, { chats, activity, helpers, providers, orchestra });
 }
 
-// 4317부터 빈 포트를 찾는다 (최대 20칸).
+// 4317부터 빈 포트를 찾는다 (최대 20칸). 찾으면 도구 서버의 주소를 알려 준다.
 export function listen(handler: http.RequestListener, startPort = 4317, host = '127.0.0.1'): Promise<{ server: http.Server; port: number }> {
   return new Promise((resolve, reject) => {
     let port = startPort;
@@ -307,7 +316,11 @@ export function listen(handler: http.RequestListener, startPort = 4317, host = '
         if (e.code === 'EADDRINUSE' && port < startPort + 20 && startPort !== 0) { port++; tryPort(); }
         else reject(e);
       });
-      server.listen(port, host, () => resolve({ server, port: (server.address() as any).port }));
+      server.listen(port, host, () => {
+        const found: number = (server.address() as any).port;
+        (handler as Partial<ReturnType<typeof createHandler>>).orchestra?.setPort(found);
+        resolve({ server, port: found });
+      });
     };
     tryPort();
   });
