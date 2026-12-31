@@ -46,6 +46,9 @@ async function transcript(ctx: RouteCtx, projectPath: string, sid: string, deps:
       const s = trusted(ctx) ? await deps.helpers.find(projectPath, sid, provider) : null;
       // 찾는 사이에 이어하기가 시작됐으면 그 채팅의 것
       if (s) return await deps.pastOf?.(sid) ?? deps.helpers.transcript(s);
+      // 없는 것과 목록을 못 받아서 모르는 것은 다르다
+      const missing = trusted(ctx) ? deps.helpers.missing(provider) : null;
+      if (missing) throw new UserError(503, missing);
       if (provider !== undefined) throw new UserError(404, '이 프로젝트에 없는 세션');
     }
   }

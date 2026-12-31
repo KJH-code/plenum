@@ -419,6 +419,34 @@ describe('지난 세션 API', () => {
     expect((await srv.call('GET', '/api/projects/p1/sessions/xx/transcript', undefined, X)).status).toBe(400);
   });
 
+  it.each<[string, Record<string, string>, string]>([
+    ['로그인 안 함', { FAKE_ACP_LOGIN: 'needed' }, '터미널에서 codex login 을 하고 다시 확인한다'],
+    ['바로 죽음', { FAKE_ACP_EXIT: 'initialize' }, 'Codex 어댑터가 끝났다(1). 잠시 뒤 다시 확인한다'],
+    ['목록만 답이 없음', { FAKE_ACP_STUCK: 'session/list' }, 'session/list 의 답이 없다. 잠시 뒤 다시 확인한다'],
+  ])('목록을 못 받아 모르는 세션은 503 과 이유(%s). Claude 세션은 그대로 읽는다', async (_n, extra, why) => {
+    const s = setup(extra);
+    const sid = randomUUID();
+    const file = path.join(s.claudeHome, 'projects', 'x', `${sid}.jsonl`);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `${JSON.stringify({ type: 'user', cwd: s.project.path, timestamp: '2026-11-13T01:00:00.000Z', message: { role: 'user', content: '질문' } })}\n`);
+    const srv = await server(s, { helperOptions: { callMs: 1000 } });
+    const get = async (id: string, q = '') => { const r = await srv.call('GET', `/api/projects/p1/sessions/${id}/transcript${q}`, undefined, X); return [r.status, r.body.error]; };
+    const error = `Codex 의 지난 세션 목록을 받지 못했다: ${why}`;
+    expect(await get(randomUUID(), '?provider=codex')).toEqual([503, error]);
+    expect(await get(randomUUID())).toEqual([503, error]);
+    expect(await get(randomUUID(), '?provider=claude')).toEqual([404, '이 프로젝트에 없는 세션']);
+    expect((await get(sid))[0]).toBe(200);
+  });
+
+  it('안 깔린 AI: 그 AI 를 짚어 물으면 503, 아니면 없는 세션(404)', async () => {
+    const s = setup();
+    const env = { ...s.env, PATH: path.join(s.root, '빈 폴더'), Path: path.join(s.root, '빈 폴더') };
+    const srv = await server(s, { env });
+    const get = async (q: string) => { const r = await srv.call('GET', `/api/projects/p1/sessions/${randomUUID()}/transcript${q}`, undefined, X); return [r.status, r.body.error]; };
+    expect(await get('?provider=codex')).toEqual([503, 'Codex 의 지난 세션 목록을 받지 못했다: Codex 를 설치하고 다시 확인한다']);
+    expect(await get('')).toEqual([404, '이 프로젝트에 없는 세션']);
+  });
+
   it('터미널에서 열린 세션의 기록은 409 로 이유를 알린다', async () => {
     const s = setup();
     const outside = manager(s);                      // 이 서버가 모르는 다른 프로세스

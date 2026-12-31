@@ -12,7 +12,7 @@ try {
 
 const start = process.env.PLENUM_PORT ? Number(process.env.PLENUM_PORT) : 4317;
 const handler = createHandler({ cfgDir });
-const { chats, helpers } = handler;
+const { chats, helpers, providers } = handler;
 const { server, port } = await listen(handler, start);
 // 훅 스크립트가 지금 포트를 읽는 파일. 끝날 때 내가 쓴 것만 지운다
 writeServerFile(cfgDir, port);
@@ -25,10 +25,10 @@ console.log(`Plenum: http://127.0.0.1:${port}  (설정 ${cfgDir})`);
 // 두 번째 신호면 기다리지 않고 트리째 죽이고 끝낸다.
 let stopping = false;
 async function shutdown(sig: string) {
-  if (stopping) { console.log(`Plenum: ${sig} 다시 받음 — 채팅 claude 를 바로 끝낸다`); chats.killAllNow(); helpers.killNow(); process.exit(1); }
+  if (stopping) { console.log(`Plenum: ${sig} 다시 받음 — 채팅 claude 를 바로 끝낸다`); chats.killAllNow(); helpers.killNow(); providers.killNow(); process.exit(1); }
   stopping = true;
   console.log(`Plenum: ${sig} 받음 — 채팅 claude 를 정리하고 끈다`);
-  try { await Promise.all([chats.shutdownAll(sig === 'SIGHUP' ? 3000 : undefined), helpers.shutdown()]); } catch { /* 무시 */ }
+  try { await Promise.all([chats.shutdownAll(sig === 'SIGHUP' ? 3000 : undefined), helpers.shutdown(), providers.shutdown()]); } catch { /* 무시 */ }
   console.log('Plenum: 정리 끝, 서버를 끈다');
   server.closeAllConnections?.();
   server.close(() => process.exit(0));

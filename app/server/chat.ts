@@ -14,14 +14,14 @@ import {
 } from './chatTypes.ts';
 import { createAcpDriver, type AcpDriver } from './provider/acp.ts';
 import { createClaudeDriver, HOOK_MARK, limitsFromUsage, type ClaudeDriver } from './provider/claude.ts';
-import { APP_DIR, APP_VERSION, loadOptionTable, loadProviders, type ProviderConfig } from './provider/config.ts';
+import { APP_DIR, APP_VERSION, claudeCommand, loadOptionTable, loadProviders, type ProviderConfig } from './provider/config.ts';
 import { rememberModels } from './provider/detect.ts';
 import type { LimitWindow as MeterWindow, ProviderEvent } from './provider/events.ts';
-import { launchFor, pidMatch } from './provider/launch.ts';
+import { launchFor, pidMatch, programFor } from './provider/launch.ts';
 import { claudeCaps, type ClaudeCaps } from './claudecaps.ts';
 import { UserError } from './errors.ts';
 import { oneLine } from './history.ts';
-import { commandFor, resolveCommand } from './open.ts';
+import { resolveCommand } from './open.ts';
 import { insidePath } from './pathkey.ts';
 import { addPid, isAlive, killTree, killTreeNow, ownerStartTime, removePid, type PidKind } from './proc.ts';
 import { readLimits, readProviderLimits, saveLimits, saveProviderLimits, updateSession } from './store.ts';
@@ -505,8 +505,10 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
   interface Started { child: ChildProcess; driver: ClaudeDriver | AcpDriver; hook: { nonce: string; path: string } | null; hookWarn: string | null; pidOpts: { kind: PidKind; match?: string } }
   type Picked = Pick<StartOptions, 'model' | 'effort' | 'resume'>;
   function launchClaude(project: { path: string }, chatId: string, { model, effort, resume }: Picked, hookEvents: boolean): Started {
-    const resolved = resolveCommand('claude', env, platform);
-    if (!resolved) throw new UserError(400, 'claude 를 PATH 에서 못 찾았다 — Claude Code 를 설치하고 Plenum 을 다시 시작');
+    const command = claudeCommand(cfgDir);
+    const claudeEnv = { ...env, ...command.env };
+    const resolved = resolveCommand(command.bin, claudeEnv, platform);
+    if (!resolved) throw new UserError(400, `${command.bin} 를 PATH 에서 못 찾았다 — Claude Code 를 설치하고 Plenum 을 다시 시작`);
     // 폴더 훅: 설정 파일을 <설정 폴더>/hooks/<chatId>.json 에 쓰고 경로를 넘긴다. 경로에 " % 가 있거나 못 쓰면 훅 없이(자동 허용 꺼짐) + 안내
     let hook: { nonce: string; path: string } | null = null;
     let hookWarn: string | null = null;
@@ -519,11 +521,11 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
     }
     const dropHook = () => { if (hook) { try { fs.unlinkSync(hook.path); } catch { /* 무시 */ } } };
     let cmd;
-    try { cmd = commandFor(resolved, chatArgs({ model, effort, resume, hookSettingsPath: hook?.path ?? null }, env, platform), platform); } catch (e: any) { dropHook(); throw new UserError(400, e.message); }
+    try { cmd = programFor(resolved, [...command.args, ...chatArgs({ model, effort, resume, hookSettingsPath: hook?.path ?? null }, claudeEnv, platform)], platform); } catch (e: any) { dropHook(); throw new UserError(400, e.message); }
     let child: ChildProcess;
     try {
       child = spawn(cmd.cmd, cmd.args, {
-        cwd: project.path, env: chatEnv(env), stdio: ['pipe', 'pipe', 'pipe'],
+        cwd: project.path, env: chatEnv(claudeEnv), stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true, windowsVerbatimArguments: !!cmd.verbatim, detached: platform !== 'win32',
       });
     } catch (e) { dropHook(); throw e; }
