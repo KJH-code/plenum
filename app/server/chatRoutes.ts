@@ -53,6 +53,7 @@ export async function handleChat(ctx: RouteCtx, mgr: ChatManager, claudeCaps: ()
     if (method !== 'POST') return false;
     if (c === 'send') { const body = await ctx.body(); const r = mgr.send(b, body.text); ctx.send(200, { ok: true, chat: r.chat, warnings: r.warnings }); return true; }
     if (c === 'respond') { const body = await ctx.body(); ctx.send(200, mgr.respond(b, body)); return true; }
+    if (c === 'unsent') { ctx.send(200, { texts: mgr.takeUnsent(b) }); return true; }
     if (c === 'interrupt') { ctx.send(200, mgr.interrupt(b)); return true; }
     if (c === 'close') {
       if (!mgr.get(b)) throw new UserError(404, '없는 채팅');

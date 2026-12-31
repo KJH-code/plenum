@@ -4,7 +4,7 @@
 //   GET /api/projects/:id/sessions/:sid/transcript[?provider=<id>] → TranscriptItem[]
 // Codex 등 ACP 의 세션은 도우미(provider/helper.ts)가 가진 목록에서 섞는다. 목록은 도우미를 기다리지 않는다.
 import type { RouteCtx } from './app.ts';
-import type { ChatInfo, ProjectSessions, SessionSummary, TranscriptItem } from './chatTypes.ts';
+import type { ChatInfo, ProjectSessions, SessionSummary, TranscriptItem, UnsentChat } from './chatTypes.ts';
 import { UserError } from './errors.ts';
 import { byLastAt, findSessionFile, listSessions, listSessionsOf, oneLine, readTranscript, type HistoryOptions } from './history.ts';
 import { findProject } from './projects.ts';
@@ -15,6 +15,7 @@ export interface HistoryDeps {
   claudeHome?: string;                                         // 없으면 claudeHome(ctx.env)
   runningOf?(sessionId: string): 'chat' | 'terminal' | null;
   chatsOf?(projectId: string): ChatInfo[];                     // 그 프로젝트의 살아 있는 채팅. 없으면 빈 목록
+  unsentOf?(projectId: string): UnsentChat[];                  // 못 보낸 글을 아직 안 가져간 채팅
   platform?: NodeJS.Platform;
   helpers?: Helpers;                                           // ACP 세션. 없으면 Claude 세션만
   pastOf?(sessionId: string): Promise<TranscriptItem[] | null>; // 살아 있는 ACP 채팅이 시작되기 전의 기록(chat.ts)
@@ -64,7 +65,8 @@ async function allSessions(ctx: RouteCtx, deps: HistoryDeps, opts: HistoryOption
     if (r.error !== undefined) errors.push(`세션을 읽지 못했다: ${message(r.error)}`);
     let chats: ChatInfo[] = [];
     try { chats = deps.chatsOf?.(p.id) ?? []; } catch (e) { errors.push(`채팅 목록을 읽지 못했다: ${message(e)}`); }
-    return { projectId: p.id, sessions: withAcp(p.path, r.sessions, deps), chats, ...(errors.length ? { error: errors.join(' / ') } : {}) };
+    const unsent = deps.unsentOf?.(p.id) ?? [];
+    return { projectId: p.id, sessions: withAcp(p.path, r.sessions, deps), chats, ...(unsent.length ? { unsent } : {}), ...(errors.length ? { error: errors.join(' / ') } : {}) };
   });
 }
 

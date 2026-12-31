@@ -5,7 +5,9 @@
 // 보내는 글로 할 일을 정한다. 글 안의 "@[...]" 가 JSON 단계 목록이다(없으면 "끝났다" 한마디):
 //   {say:"글"}                 글(한 글자씩 조각)
 //   {cmd:"명령", cwd?}         명령 승인 요청(allow_once·accept_execpolicy_amendment·cancel) → 허용이면 실행한 척하고, 거부면 턴이 cancelled 로 끝난다
-//   {edit:[{path,old,new}]}    파일 변경 승인 요청(allow_once·allow_for_session·cancel)
+//   {edit:[{path,old,new,kind?,from?,big?}]}  파일 변경 승인 요청(allow_once·allow_for_session·cancel). 승인 방식이 agent·workspace-write·agent-full-access 면 안 묻는다(진짜와 같다)
+//      kind 가 없으면 old 가 있을 때 update, 없으면 add. from = 옮기기 전 경로. big = 1MB 가 넘어 내용 없이 경로만 온다
+//   {mode:"이름"}              승인 방식을 스스로 바꾼다(config_option_update)
 //   {options:[...], cmd}       승인 선택지를 바꾼다
 //   {ask:{...}}                elicitation/create 를 그 params 로 보내고 답을 글로 적는다
 //   {request:"메서드"}         모르는 요청을 보내고 오류 코드를 글로 적는다
@@ -18,7 +20,7 @@
 //   FAKE_ACP_STUCK=<메서드>(그 요청에 답하지 않음), FAKE_ACP_EXIT=<메서드>(그 요청을 받으면 종료 1), FAKE_ACP_SPLIT=1(출력을 1바이트씩 나눠 씀),
 //   FAKE_ACP_QUOTA=<JSON>(quota/status 의 pools. 턴이 시작될 때 quota/status_update 로도 보낸다),
 //   FAKE_ACP_LINGER=<ms>(stdin 이 닫힌 뒤 이만큼 있다가 끝난다. 진짜는 약 2초),
-//   FAKE_ACP_REJECT_CONFIG=1(session/set_config_option 거절), FAKE_ACP_STEPS=<JSON>(글에 @[...] 가 없을 때 할 일. 화면을 찍을 때 글을 깨끗하게)
+//   FAKE_ACP_REJECT_CONFIG=1(session/set_config_option 거절), FAKE_ACP_REJECT_MODE=1(session/set_mode 거절. 정하기 전의 승인 방식은 agent), FAKE_ACP_STEPS=<JSON>(글에 @[...] 가 없을 때 할 일. 화면을 찍을 때 글을 깨끗하게)
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -50,15 +52,19 @@ const holder = (sid) => { try { const p = Number(fs.readFileSync(lockOf(sid), 'u
 const POOLS = env.FAKE_ACP_QUOTA ? JSON.parse(env.FAKE_ACP_QUOTA) : null;
 const live = new Map();       // sid → { model, effort, cancel, log }
 const MODELS = { 'fake-1': ['low', 'high'], 'fake-2': ['low', 'medium'] };
+const MODE_IDS = ['read-only', 'workspace-write', 'agent', 'agent-full-access'];
 const configOf = (s) => [
+  { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: s.mode, options: MODE_IDS.map((m) => ({ value: m, name: m })) },
   { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: s.model, options: Object.keys(MODELS).map((m) => ({ value: m, name: 'Fake ' + m.slice(5), description: null })) },
   { id: 'reasoning_effort', name: 'Reasoning effort', category: 'thought_level', type: 'select', currentValue: s.effort, options: MODELS[s.model].map((e) => ({ value: e, name: e })) },
 ];
 const opened = (s) => ({
   models: { currentModelId: s.model + '[' + s.effort + ']', availableModels: Object.keys(MODELS).flatMap((m) => MODELS[m].map((e) => ({ modelId: m + '[' + e + ']', name: m }))) },
-  modes: { currentModeId: 'read-only', availableModes: [{ id: 'read-only', name: 'Read-only' }] }, configOptions: configOf(s),
+  modes: { currentModeId: s.mode, availableModes: MODE_IDS.map((id) => ({ id, name: id })) }, configOptions: configOf(s),
 });
 const update = (sid, u) => send({ method: 'session/update', params: { sessionId: sid, update: u } });
+
+const setMode = (s, mode) => { if (s.mode === mode) return; s.mode = mode; update(s.sessionId, { sessionUpdate: 'config_option_update', configOptions: configOf(s) }); };
 
 const COMMAND_OPTIONS = [
   { optionId: 'allow_once', name: 'Yes, proceed', kind: 'allow_once' },
@@ -92,6 +98,7 @@ async function runTurn(s, text) {
     if (st.hang) await cancelled;
     if (st.exit !== undefined) { await writing; process.exit(st.exit); }
     if (st.error) return { error: st.error };
+    if (st.mode) setMode(s, st.mode);
     if (st.update) update(s.sessionId, st.update);
     if (st.raw) line(st.raw);
     if (st.request) { const r = await request(st.request, { sessionId: s.sessionId }); say('답: ' + (r.error ? r.error.code : 'ok')); }
@@ -104,12 +111,13 @@ async function runTurn(s, text) {
         call = { toolCallId, kind: 'execute', title: Array.isArray(st.cmd) ? st.cmd.join(' ') : st.cmd, status: 'pending', rawInput };
         start = { ...call, sessionUpdate: 'tool_call', status: 'in_progress', content: [{ type: 'terminal', terminalId: toolCallId }], _meta: { terminal_info: { cwd: rawInput.cwd, terminal_id: toolCallId } } };
       } else {
-        const locations = st.edit.map((e) => ({ path: e.path }));
+        const locations = [...new Set(st.edit.flatMap((e) => (e.from ? [e.from, e.path] : [e.path])))].map((p) => ({ path: p }));
+        const kindOf = (e) => e.kind || (e.from || e.old ? 'update' : 'add');
         call = { toolCallId, kind: 'edit', title: 'Edit files', status: 'pending', locations };
-        start = { ...call, sessionUpdate: 'tool_call', status: 'in_progress', content: st.edit.map((e) => ({ type: 'diff', path: e.path, oldText: e.old || null, newText: e.new })) };
+        start = { ...call, sessionUpdate: 'tool_call', status: 'in_progress', content: st.edit.filter((e) => !e.big).map((e) => ({ type: 'diff', path: e.path, oldText: kindOf(e) === 'add' ? null : e.old || '', newText: e.new || '', _meta: { kind: kindOf(e) } })) };
       }
       record(start);
-      const ok = await allowed(call, st.options || (st.cmd ? COMMAND_OPTIONS : FILE_OPTIONS), st.withdraw);
+      const ok = (st.edit && s.mode !== 'read-only') || await allowed(call, st.options || (st.cmd ? COMMAND_OPTIONS : FILE_OPTIONS), st.withdraw);
       record({ sessionUpdate: 'tool_call_update', toolCallId, status: ok ? 'completed' : 'failed', ...(ok && st.cmd ? { _meta: { terminal_output_delta: { data: '실행: ' + st.cmd + '\n', terminal_id: toolCallId } } } : {}) });
       if (!ok) return { stopReason: 'cancelled' };
     }
@@ -133,7 +141,7 @@ function handle(m) {
     case 'quota/status': return login ? no(AUTH) : ok({ pools: POOLS || [{ poolId: 'codex', meters: [{ meterId: 'primary', window: 'PT5H', usedPercent: 12, status: 'ok' }] }] });
     case 'session/new': {
       if (login) return no(AUTH);
-      const s = { sessionId: 'fake-' + process.pid + '-' + Date.now().toString(36) + '-' + live.size, cwd: p.cwd, title: null, model: 'fake-1', effort: 'low', log: [] };
+      const s = { sessionId: 'fake-' + process.pid + '-' + Date.now().toString(36) + '-' + live.size, cwd: p.cwd, title: null, model: 'fake-1', effort: 'low', mode: 'agent', log: [] };
       live.set(s.sessionId, s);
       fs.writeFileSync(lockOf(s.sessionId), String(process.pid));
       return ok({ sessionId: s.sessionId, ...opened(s) });
@@ -149,12 +157,19 @@ function handle(m) {
       if (!s) return no({ code: -32002, message: 'Session not found: ' + p.sessionId });
       const other = holder(s.sessionId);
       if (other && other !== process.pid) return no({ code: -32600, message: 'Invalid request: in use', data: { reason: 'thread_active_writer', threadId: s.sessionId } });
+      s.mode = 'agent';
       live.set(s.sessionId, s);
       fs.writeFileSync(lockOf(s.sessionId), String(process.pid));
       if (m.method === 'session/load') for (const u of s.log) update(s.sessionId, u);
       return ok(opened(s));
     }
     case 'session/close': { live.delete(p.sessionId); return ok({}); }
+    case 'session/set_mode': {
+      const s = live.get(p.sessionId);
+      if (env.FAKE_ACP_REJECT_MODE === '1' || !s || !MODE_IDS.includes(p.modeId)) return no({ code: -32602, message: 'Invalid params' });
+      setMode(s, p.modeId);
+      return ok({});
+    }
     case 'session/set_config_option': {
       const s = live.get(p.sessionId);
       const o = s && configOf(s).find((x) => x.id === p.configId);

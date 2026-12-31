@@ -10,9 +10,10 @@ import { StringDecoder } from 'node:string_decoder';
 import {
   MIN_CLAUDE_VERSION, modeFromAnswer, modeFromSkill, toolLabel,
   type Card, type CardReply, type ChatConflict, type ChatEvent, type ChatInfo, type ChatRegistry, type ChatState, type LimitWindow, type Limits,
-  type ModeName, type ProviderLimits, type TranscriptItem, type WorkerRun, limitGate, providerGate,
+  type ModeName, type ProviderLimits, type TranscriptItem, type UnsentChat, type WorkerRun, limitGate, providerGate,
 } from './chatTypes.ts';
 import { createAcpDriver, type AcpDriver } from './provider/acp.ts';
+import { changesOf } from './provider/changes.ts';
 import { createClaudeDriver, HOOK_MARK, limitsFromUsage, type ClaudeDriver } from './provider/claude.ts';
 import { APP_DIR, APP_VERSION, claudeCommand, loadOptionTable, loadProviders, type ProviderConfig } from './provider/config.ts';
 import { rememberModels } from './provider/detect.ts';
@@ -62,6 +63,8 @@ export interface ChatManager extends ChatRegistry {
   setProviderLimits(provider: string, windows: MeterWindow[]): void;
   // 살아 있는 ACP 채팅이면 그 채팅이 시작되기 전의 기록(이어하기 때 재생된 것). 그 뒤는 채팅 이벤트에 있다. 그런 채팅이 없으면 null
   pastOf(sessionId: string): Promise<TranscriptItem[] | null>;
+  unsentOf(projectId: string): UnsentChat[];           // 못 보낸 글을 아직 안 가져간 채팅
+  takeUnsent(chatId: string): string[];                // 못 보낸 글을 주고 지운다
   shutdownAll(capMs?: number): Promise<void>;          // 모든 채팅 close 병렬, 전체 상한(기본 10초)이 넘으면 트리째 종료
   killAllNow(): void;
 }
@@ -95,7 +98,7 @@ export function compareVersion(a: string, b: string): number {
   return 0;
 }
 
-interface PendingCard { card: Card; resolved: boolean; noAllow?: true } // noAllow: 한 번만 허용하는 선택지가 없다(ACP)
+interface PendingCard { card: Card; resolved: boolean }
 // cfg 가 null 이면 Claude. name 은 문구에 쓴다
 interface ChatProvider { id: string; name: string; cfg: ProviderConfig | null }
 const CLAUDE: ChatProvider = { id: 'claude', name: 'claude', cfg: null };
@@ -111,6 +114,9 @@ interface Chat {
   workers: Map<string, WorkerRun>;
   driver: ClaudeDriver | AcpDriver;
   acp: AcpDriver | null;                                   // driver 가 ACP 면 같은 것
+  resume: string | null;                                   // 이어하기로 시작한 세션
+  early: string[] | null;                                  // Claude: init 을 받기 전에 보낸 글. 받았거나 ACP 면(드라이버가 안다) null
+  unsent: string[];                                        // 끝났을 때 못 보낸 글
   closing: Promise<void> | null;
   exited: Promise<void>;
   hookFile?: string;                                       // 폴더 훅 설정 파일(끝나면 지운다)
@@ -118,6 +124,10 @@ interface Chat {
 }
 
 const isObj = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v);
+// ACP 의 파일 고치기 요청. 바뀌는 파일을 하나도 안 알려 줬고 입력에도 없으면 카드에 그렇게 말한다
+const FILE_KINDS = new Set(['edit', 'delete', 'move']);
+const NO_CHANGES = '무엇이 바뀌는지 받지 못했다';
+const hasDetail = (input: unknown) => (isObj(input) ? Object.keys(input).some((k) => k !== 'title') : input !== undefined && input !== null);
 // 심볼릭 링크로 연 프로젝트도 같은 폴더로 본다. 없는 폴더면 받은 그대로
 const realOf = (p: string): string => { try { return fs.realpathSync(p); } catch { return p; } };
 
@@ -252,14 +262,15 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
     emit(c, { type: 'mode', mode });
     if (!c.acp && c.info.sessionId) updateSession(cfgDir, c.info.sessionId, { mode, projectId: c.projectId });
   }
+  const writable = (c: Chat) => !!c.child.stdin?.writable && c.info.state !== 'ended';
+  function mustWrite(c: Chat) { if (!writable(c)) throw new UserError(409, '채팅이 끝났다', ENDED); }
   function write(c: Chat, msg: unknown) {
-    const s = c.child.stdin;
-    if (!s || !s.writable || c.info.state === 'ended') throw new UserError(409, '채팅이 끝났다', ENDED);
-    if (msg !== null) s.write(JSON.stringify(msg) + '\n'); // null: 드라이버가 지금 보낼 것이 없다
+    mustWrite(c);
+    if (msg !== null) c.child.stdin!.write(JSON.stringify(msg) + '\n'); // null: 드라이버가 지금 보낼 것이 없다
   }
   // 드라이버가 이어서 보낼 것(ACP 시작 순서, 밀린 글, 취소 답)을 쓴다
   function flush(c: Chat) {
-    if (!c.acp) return;
+    if (!c.acp || !writable(c)) return;                    // 못 쓰면 꺼내지 않는다: 밀린 글이 드라이버에 남아야 못 보낸 글이 된다
     for (const m of c.acp.drain()) write(c, m);
     // 턴이 끝나자마자 밀린 글로 새 턴을 열었다
     if (c.info.state === 'idle' && c.acp.busy()) setState(c, 'running');
@@ -297,7 +308,9 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
     return l;
   }
   function sendUser(c: Chat, text: string) {
+    mustWrite(c);                                          // 드라이버가 글을 받아 두기 전에 본다(거절한 글은 화면에 남는다)
     write(c, c.driver.prompt(text));
+    c.early?.push(text);
     flush(c);
     c.info.turnAt = Date.now();
     emit(c, { type: 'user', text });
@@ -317,6 +330,7 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
       case 'sessionStarted': {
         const sid = ev.noSessionId ? null : ev.sessionId;
         const version = ev.version;
+        c.early = null;
         c.info.sessionId = sid ?? c.info.sessionId;
         c.info.version = version;
         c.info.model = ev.model ?? c.info.model;
@@ -362,7 +376,7 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
         }
         return;
       case 'elicitation': {
-        const questions = ev.questions.map(({ allowFreeText: _f, ...q }) => q);
+        const questions = ev.questions.map(({ allowFreeText, required, ...q }) => ({ ...q, ...(allowFreeText ? {} : { allowFreeText }), ...(required === false ? { required } : {}) }));
         const toolUseId = ev.ext?.claude.toolUseId;
         const card: Card = { kind: 'question', requestId: ev.requestId, ...(toolUseId ? { toolUseId } : {}), questions, isModeQuestion: questions.some((q) => q.options.some((op) => /^모드 없음/.test(op.label.trim()))) };
         addCard(c, card);
@@ -370,18 +384,22 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
       }
       case 'requestPermission': {
         const toolUseId = c.acp ? ev.toolCall.toolCallId : ev.ext?.claude?.toolUseId;
-        const diff = ev.diff?.[0];
+        const diff = c.acp ? undefined : ev.diff?.[0];
+        const changes = c.acp && (ev.diff || FILE_KINDS.has(ev.toolCall.kind)) ? changesOf(ev.diff ?? [], (ev.toolCall.locations ?? []).map((l) => l.path), c.cwd) : [];
+        const reason = c.acp && !changes.length && FILE_KINDS.has(ev.toolCall.kind) && !hasDetail(ev.toolCall.rawInput) ? [ev.reason, NO_CHANGES].filter(Boolean).join('\n') : ev.reason;
         const cwd = ev.ext?.claude?.cwd ?? ev.ext?.acp?.cwd;
         const card: Card = {
           kind: 'permission', requestId: ev.requestId, ...(toolUseId ? { toolUseId } : {}), toolName: ev.toolCall.toolName ?? '', input: ev.toolCall.rawInput,
-          ...(typeof ev.reason === 'string' ? { description: ev.reason } : {}),
+          ...(typeof reason === 'string' ? { description: reason } : {}),
           sessionRules: ev.ext?.claude?.sessionRules ?? [],
           sessionAllow: ev.options.some((o) => o.optionId === 'allow_session'),
           remembers: ev.ext?.claude?.remembers === true || ev.ext?.acp?.remembers === true,
           ...(cwd !== undefined ? { cwd, ...(insidePath(realOf(c.cwd), realOf(cwd)) ? {} : { outside: true }) } : {}),
           ...(diff ? { diff } : {}),
+          ...(changes.length ? { changes } : {}),
+          ...(c.acp && !ev.options.some((o) => o.optionId === 'allow_once') ? { canAllow: false as const } : {}),
         };
-        addCard(c, card, c.acp !== null && !ev.options.some((o) => o.optionId === 'allow_once'));
+        addCard(c, card);
         return;
       }
       case 'permissionAutoAllowed': {
@@ -456,8 +474,8 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
     }
   }
 
-  function addCard(c: Chat, card: Card, noAllow = false) {
-    c.cards.set(card.requestId, { card, resolved: false, ...(noAllow ? { noAllow } : {}) });
+  function addCard(c: Chat, card: Card) {
+    c.cards.set(card.requestId, { card, resolved: false });
     emit(c, { type: 'card', card });
     setState(c, 'waiting');
   }
@@ -467,6 +485,8 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
     if (c.child.pid) { try { removePid(cfgDir, c.child.pid); } catch { /* 무시 */ } }
     if (c.hookFile) { try { fs.unlinkSync(c.hookFile); } catch { /* 무시 */ } }
     cancelPending(c);
+    c.unsent = c.acp ? c.acp.unsent() : c.early ?? [];
+    if (c.unsent.length) emit(c, { type: 'unsent', count: c.unsent.length });
     emit(c, { type: 'exit', code, signal });
     if (code !== 0 && !c.closing) {
       const tail = c.stderr.trim().split(/\r?\n/).slice(-3).join(' / ');
@@ -539,7 +559,7 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
       cwd: project.path, env: l.env, stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true, windowsVerbatimArguments: !!l.verbatim, detached: platform !== 'win32',
     });
-    const driver = createAcpDriver({ provider: cfg.name, cwd: project.path, resume, model, effort, options: loadOptionTable(cfg.id), appVersion: APP_VERSION });
+    const driver = createAcpDriver({ provider: cfg.name, cwd: project.path, resume, model, effort, permissionMode: cfg.permissionMode, options: loadOptionTable(cfg.id), appVersion: APP_VERSION });
     return { child, driver, hook: null, hookWarn: null, pidOpts: { kind: 'acp', match: pidMatch(cfg, l, chatId) } };
   }
 
@@ -582,7 +602,7 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
         title: resume ? null : oneLine(text, 80), startedAt, lastAt: startedAt, turnAt: startedAt,
       },
       projectId: project.id, cwd: project.path, child, events: [], listeners: new Set(), cards: new Map(), workers: new Map(),
-      provider, driver, acp: driver.kind === 'acp' ? driver as AcpDriver : null, ...(hook ? { hookFile: hook.path } : {}), closing: null, exited: new Promise<void>((r) => { resolveExited = r; }), stderr: '',
+      provider, driver, acp: driver.kind === 'acp' ? driver as AcpDriver : null, ...(hook ? { hookFile: hook.path } : {}), resume: resume ?? null, early: cfg ? null : [], unsent: [], closing: null, exited: new Promise<void>((r) => { resolveExited = r; }), stderr: '',
     };
     chats.set(chatId, c);
     if (child.pid) { try { addPid(cfgDir, child.pid, { platform, ...pidOpts }).catch(() => {}); } catch { /* 무시 */ } }
@@ -657,7 +677,7 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
     switch (reply.action) {
       case 'allow':
         if (c.acp && card.kind !== 'permission') throw new UserError(400, '승인 카드가 아니다');
-        if (p.noAllow) throw new UserError(400, `이 요청은 ${c.provider.name} 가 한 번만 허용하는 선택지를 주지 않아 허용할 수 없다 — 거부만 된다`);
+        if (card.kind === 'permission' && card.canAllow === false) throw new UserError(400, `이 요청은 ${c.provider.name} 가 한 번만 허용하는 선택지를 주지 않아 허용할 수 없다 — 거부만 된다`);
         msg = c.driver.answerPermission(reply.requestId, { outcome: 'selected', optionId: 'allow_once' });
         outcome = 'allow';
         break;
@@ -680,9 +700,11 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
         if (card.kind !== 'question') throw new UserError(400, '질문 카드가 아니다');
         const answers = reply.answers;
         if (!isObj(answers) || Object.values(answers).some((v) => typeof v !== 'string')) throw new UserError(400, 'answers 는 질문 → 답 글자');
+        const why = c.driver.invalidAnswer?.(reply.requestId, answers);
+        if (why) throw new UserError(400, why);              // 카드는 열어 둔다
         msg = c.driver.answerQuestion(reply.requestId, { action: 'accept', answers });
         outcome = 'answered';
-        detail = Object.keys(answers).sort().map((k) => answers[k]).join(', ');
+        detail = Object.keys(answers).sort().map((k) => answers[k]).filter((v) => !c.acp || v.trim()).join(', '); // ACP: 비워도 되는 칸이 있다
         break;
       }
       default:
@@ -725,9 +747,13 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
 
   function interrupt(chatId: string): ChatInfo {
     const c = must(chatId);
+    stop(c);
+    if (c.early) c.early = [];                               // 사용자가 버린 글이다
+    return info(c);
+  }
+  function stop(c: Chat) {
     write(c, c.driver.interrupt());
     flush(c);
-    return info(c);
   }
 
   function close(chatId: string): Promise<void> {
@@ -736,7 +762,8 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
     if (c.closing) return c.closing;
     c.closing = (async () => {
       // stdin 만 닫으면 턴을 끝까지 돈다(녹화 06) → 응답 중이면 먼저 멈춘다
-      if (c.info.state === 'running' || c.info.state === 'waiting') { try { interrupt(chatId); } catch { /* 끝남 */ } }
+      // ACP 가 아직 시작 중이면 멈출 턴이 없다(멈추면 밀린 글을 버린 것이 된다)
+      if ((c.info.state === 'running' || c.info.state === 'waiting') && !(c.acp && c.acp.waiting() !== null)) { try { stop(c); } catch { /* 끝남 */ } }
       try { c.child.stdin!.end(); } catch { /* 무시 */ }
       let timer: NodeJS.Timeout | undefined;
       const timedOut = await Promise.race([c.exited.then(() => false), new Promise<boolean>((r) => { timer = setTimeout(() => r(true), closeWaitMs); })]);
@@ -811,5 +838,7 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
     getProviderLimits: () => ({ ...providerLimits }),
     setProviderLimits: (id, windows) => { setProviderLimits(id, windows); },
     pastOf,
+    unsentOf: (projectId) => [...chats.values()].filter((c) => c.projectId === projectId && c.unsent.length).map((c) => ({ chatId: c.info.chatId, sessionId: c.resume ?? c.info.sessionId })),
+    takeUnsent(chatId) { return must(chatId).unsent.splice(0); },
   };
 }
