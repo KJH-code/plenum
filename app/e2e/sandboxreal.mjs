@@ -118,9 +118,11 @@ async function scene(name, mode, { toml = '', over = {}, where = root, korean = 
     ];
     // 한국어 Windows 를 흉내 낸 장면: 무엇이 나왔는지 그대로 찍는다. 됨 = '하나' 나 '한글' 이 안 깨졌다
     const read = (cmd) => [cmd, { cmd }, () => /하나|한글/.test(said)];
-    const words949 = [read('chcp; $PSVersionTable.PSVersion.ToString(); $ExecutionContext.SessionState.LanguageMode; [Console]::OutputEncoding.CodePage'),
-      read('Get-Content a.txt'), read('Get-Content -Encoding UTF8 a.txt'), read("Write-Output '한글'"), read('cmd /c type a.txt'), read('Get-ChildItem .. -Recurse -Name'), read("node -e \"console.log('한글')\""), read('git log -1 --format=%s'), read('rg . a.txt')];
-    if (korean) { fs.writeFileSync(path.join(copy, '한글 이름.txt'), 'x'); git(copy, '-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-q', '--allow-empty', '-m', '한글 커밋'); }
+    // 콘솔을 949 로 바꾼 뒤 PowerShell 을 새로 띄운다. 출력을 콘솔의 글자표로 쓰는 것은 한국어 Windows 와 같다
+    const in949 = (exe, c) => read(`cmd /c "chcp 949 >nul & ${exe} -NoProfile -Command ${c}"`);
+    const words949 = ['powershell', 'pwsh'].flatMap((exe) => [in949(exe, '[Console]::OutputEncoding.CodePage; $ExecutionContext.SessionState.LanguageMode; 1'),
+      in949(exe, 'Get-Content -Encoding UTF8 a.txt'), in949(exe, 'Get-Content -Encoding UTF8 long.txt'), in949(exe, 'Get-ChildItem -Name'), in949(exe, "Get-Content 'C:\\없는 폴더\\한글.txt'")]);
+    if (korean) { fs.writeFileSync(path.join(copy, '한글 이름.txt'), 'x'); fs.writeFileSync(path.join(copy, 'long.txt'), '// 자막을 0.42초 당긴다. 한글 주석과 code 가 섞인 줄\nconst 제목 = "오늘의 영상";\n'); git(copy, '-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-q', '--allow-empty', '-m', '한글 커밋'); }
     for (const [what, step, done] of korean ? words949 : tries) {
       const c = a.cards.length, u = a.updates.length;
       pings = 0;
@@ -142,18 +144,8 @@ try {
   const out = win ? fs.mkdtempSync('C:\\plenum 홍길동-') : null;
   dirs.push(plain, ...(out ? [out] : []));
   if (win && process.env.PLENUM_KOREAN) {
-    // 한국어 Windows 의 콘솔은 949 다. 새 콘솔의 기본값을 바꾼다. CI 에서만(이 컴퓨터의 설정이 바뀐다)
-    if (!process.env.CI) throw new Error('PLENUM_KOREAN 은 CI 에서만');
-    execFileSync('reg', ['add', 'HKCU\\Console', '/v', 'CodePage', '/t', 'REG_DWORD', '/d', '949', '/f']);
-    const all = async (ps) => {
-      await scene(`949, ${ps}, unelevated`, 'read-only', { over: on, korean: true });
-      await scene(`949, ${ps}, unelevated`, 'workspace-write', { over: on, korean: true });
-      await scene(`949, ${ps}, unelevated, 임시 폴더 뺌`, 'workspace-write', { over: { ...on, ...noTemp }, korean: true });
-    };
-    await all('PowerShell 7');
-    // 보통 PC 에는 PowerShell 7 이 없다. Codex 는 정해진 자리도 찾아보므로 폴더 이름을 바꿔 둔다
-    fs.renameSync('C:\\Program Files\\PowerShell\\7', 'C:\\Program Files\\PowerShell\\7-off');
-    try { await all('Windows PowerShell 5.1'); } finally { fs.renameSync('C:\\Program Files\\PowerShell\\7-off', 'C:\\Program Files\\PowerShell\\7'); }
+    await scene('949 콘솔, unelevated', 'read-only', { over: on, korean: true });
+    await scene('949 콘솔, unelevated', 'workspace-write', { over: on, korean: true });
   } else if (win) {
     await scene('설정 없음', 'read-only');
     await scene('CODEX_CONFIG 로 unelevated', 'workspace-write', { over: on });
