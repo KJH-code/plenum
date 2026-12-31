@@ -87,21 +87,28 @@ jobs:
           npm run typecheck
           npm test
 
-      # 어댑터는 레포에 넣은 것(app/vendor/codex-acp), Codex 본체만 임시 폴더에 받는다(레포 의존성이 아니다). 모델은 가짜 서버, 로그인 없음
+      # 어댑터는 레포에 넣은 것(app/vendor/codex-acp), Codex 와 Claude Code 본체만 임시 폴더에 받는다(레포 의존성이 아니다). 모델은 가짜 서버, 로그인·과금 없음
+      - name: 진짜 Codex·Claude Code 받기
+        run: |
+          npm install --prefix "$PLENUM_TEMP/ai" --no-audit --no-fund @openai/codex@0.180.0 @anthropic-ai/claude-code@2.1.358
+          bin="$PLENUM_TEMP/ai/node_modules/.bin"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            { echo "CODEX_PATH=$(cygpath -w "$bin/codex.cmd")"; echo "CLAUDE_PATH=$(cygpath -w "$bin/claude.cmd")"; } >> "$GITHUB_ENV"
+          else
+            { echo "CODEX_PATH=$bin/codex"; echo "CLAUDE_PATH=$bin/claude"; } >> "$GITHUB_ENV"
+          fi
+
       - name: 진짜 Codex 로 채팅 흐름
         working-directory: app
-        run: |
-          mkdir -p "$PLENUM_TEMP/codex"
-          npm install --prefix "$PLENUM_TEMP/codex" --no-audit --no-fund @openai/codex@0.180.0
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            CODEX_PATH="$(cygpath -w "$PLENUM_TEMP/codex/node_modules/.bin/codex.cmd")"
-          else
-            CODEX_PATH="$PLENUM_TEMP/codex/node_modules/.bin/codex"
-          fi
-          export CODEX_PATH
-          npm run e2e:codex
-          node e2e/sandboxreal.mjs
-          if [ "$RUNNER_OS" = "Windows" ]; then PLENUM_KOREAN=1 node e2e/sandboxreal.mjs; fi
+        run: npm run e2e:codex
+
+      - name: Codex 샌드박스가 폴더 밖을 막는지
+        working-directory: app
+        run: npm run e2e:sandbox
+
+      - name: 진짜 Claude Code·Codex 로 맡기기와 합치기
+        working-directory: app
+        run: npm run e2e:orch
 
       - name: 브라우저 흐름 (Linux만)
         if: runner.os == 'Linux'
