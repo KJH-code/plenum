@@ -17,6 +17,7 @@ import type { Copy, MergeResult, Orchestra, WorkerSummary } from './orchestraTyp
 import { isAlive, ownerStartTime, procStartTime } from './proc.ts';
 import { findProject } from './projects.ts';
 import type { ProviderConfig } from './provider/config.ts';
+import { inTemp } from './provider/sandbox.ts';
 import { hireable, nameKey, readList, readWorkers, saveJson } from './workers.ts';
 
 export const MAX_ACTIVE = 3;                    // 앱 전체에서 동시에
@@ -98,13 +99,13 @@ export function activityOf(name: string, input: unknown): string {
   return cut(typeof i.title === 'string' && i.title ? i.title : name, 100);
 }
 
-// 워커가 받는 글: 규칙 몇 줄 + 맡긴 글 그대로
-export function taskText(permission: WorkerPermission, projectPath: string, notes: string[], task: string, provider: string, platform: NodeJS.Platform): string {
+// 워커가 받는 글: 규칙 몇 줄 + 맡긴 글 그대로. tempOff: 임시 폴더에 못 쓰게 띄운다(provider/sandbox.ts inTemp)
+export function taskText(permission: WorkerPermission, projectPath: string, notes: string[], task: string, provider: string, platform: NodeJS.Platform, tempOff = false): string {
   const rules = [
     'Another AI gave you this task through Plenum. Nobody can answer questions while you work, so make reasonable choices and say what you chose.',
     ...(permission === 'read' ? ['You may only read files. Do not ask for permission to write or to run commands that change something: the request is refused and ends your work. Write what should be done as text instead.'] : []),
-    // Windows 의 Codex 0.180.0 으로 잰 것: read-only 샌드박스에서는 PowerShell 이 제한 모드라 한글이 깨져서 모델에 간다. 복사본(workspace-write)은 멀쩡하다
-    ...(permission === 'read' && platform === 'win32' && provider !== 'claude' ? ['In this sandbox, PowerShell output (Get-Content, Get-ChildItem and so on) garbles non-English characters. Read text with `cmd /c type <file>` or `rg` instead. If you see garbled characters, the output is broken, not the file.'] : []),
+    // Windows 의 Codex 0.180.0 으로 잰 것: 임시 폴더에 못 쓰면(read-only 는 늘) PowerShell 이 제한 모드라 한글이 깨져서 모델에 간다. 보통의 복사본(workspace-write)은 멀쩡하다
+    ...((permission === 'read' || tempOff) && platform === 'win32' && provider !== 'claude' ? ['In this sandbox, PowerShell output (Get-Content, Get-ChildItem and so on) garbles non-English characters. Read text with `cmd /c type <file>` or `rg` instead. If you see garbled characters, the output is broken, not the file.'] : []),
     ...(permission === 'copy' ? [
       `You are working in a separate copy of the project, which is your current folder. Read any path that starts with ${projectPath} as the same relative path in the current folder, and never change the original folder.`,
       'The copy has no earlier git history, and installed libraries such as node_modules are not in it, so some tests may not run. Say so instead of trying to repair that.',
@@ -319,7 +320,7 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
         } else { note(r, got.message); void end(r, 'failed', 'start'); return; }
       }
       if (stopped()) return;
-      await chats.start(project, { text: taskText(r.run.permission, project.path, r.copy?.notes ?? [], r.run.task, cfg.id, platform), provider: cfg.id, model: w.model ?? undefined, effort: w.effort ?? undefined },
+      await chats.start(project, { text: taskText(r.run.permission, project.path, r.copy?.notes ?? [], r.run.task, cfg.id, platform, inTemp([cwd, project.path], env, platform)), provider: cfg.id, model: w.model ?? undefined, effort: w.effort ?? undefined },
         { cwd, worker: { runId: r.run.id, leaderChatId: r.leader }, permission: r.run.permission });
     } catch (e: any) {
       note(r, say(e));

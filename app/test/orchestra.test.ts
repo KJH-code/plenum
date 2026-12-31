@@ -636,9 +636,18 @@ describe('글', () => {
     expect(t('read')).toContain('Do not ask for permission to write');
     expect(t('here')).not.toContain('copy');
   });
-  it('PowerShell 의 깨진 글자 안내는 Windows 의 읽기만인 ACP 워커에게만', () => {
-    const has = (p: 'read' | 'copy' | 'here', provider: string, platform: NodeJS.Platform) => taskText(p, 'C:\\일', [], '할 일', provider, platform).includes('cmd /c type');
+  it('PowerShell 의 깨진 글자 안내는 Windows 의 ACP 워커 가운데 읽기만이거나 임시 폴더에 못 쓰는 것에만', () => {
+    const has = (p: 'read' | 'copy' | 'here', provider: string, platform: NodeJS.Platform, tempOff = false) => taskText(p, 'C:\\일', [], '할 일', provider, platform, tempOff).includes('cmd /c type');
     expect(has('read', 'codex', 'win32')).toBe(true);
     expect([has('read', 'codex', 'linux'), has('copy', 'codex', 'win32'), has('here', 'codex', 'win32'), has('read', 'claude', 'win32')]).toEqual([false, false, false, false]);
+    expect([has('copy', 'codex', 'win32', true), has('here', 'codex', 'win32', true), has('copy', 'codex', 'linux', true), has('copy', 'claude', 'win32', true)]).toEqual([true, true, false, false]);
+  });
+  it('프로젝트가 임시 폴더 아래면 복사본 워커도 그 안내를 받는다', async () => {
+    const b = makeBox(), s = await serve(b, { platform: 'win32' });   // 테스트의 프로젝트는 임시 폴더 아래다
+    await s.hire();
+    const l = await s.lead(), r = await s.give(l.id, []);
+    await s.over(r.id);
+    const sent = b.acp.stdin().filter((m) => m.method === 'session/prompt').map((m) => m.params.prompt.map((x: { text?: string }) => x.text ?? '').join(''));
+    expect(sent.filter((t) => t.includes('separate copy')).map((t) => t.includes('cmd /c type'))).toEqual([true]);
   });
 });

@@ -34,7 +34,7 @@ function userSetSandbox(env: NodeJS.ProcessEnv, homedir: string): boolean {
 
 // 짧은 이름(RUNNER~1)·심볼릭 링크를 푼다. 없는 폴더면 받은 그대로
 const real = (p: string) => { try { return fs.realpathSync.native(p); } catch { return p; } };
-function inTemp(dirs: string[], env: NodeJS.ProcessEnv, platform: NodeJS.Platform, tmpdir: string): boolean {
+export function inTemp(dirs: string[], env: NodeJS.ProcessEnv, platform: NodeJS.Platform, tmpdir = os.tmpdir()): boolean {
   const lib = platform === 'win32' ? path.win32 : path.posix;
   const temps = [tmpdir, env.TMPDIR, env.TEMP, env.TMP, platform === 'win32' ? undefined : '/tmp'].filter((t): t is string => !!t && lib.isAbsolute(t));
   return dirs.some((d) => temps.some((t) => insidePath(real(t), real(d), platform)));
