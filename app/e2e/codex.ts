@@ -40,6 +40,22 @@ const chats = async () => await (await fetch(`${base}/api/projects/${proj.id}/ch
 const T = { timeout: 20000 };
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark', deviceScaleFactor: shots ? 2 : 1 });
+// 화면이 이벤트를 몇 번까지 받았는지 적어 둔다(idle 이 본다). E2E_SLOW=<ms>: 상태 이벤트마다 그만큼 늦춰 느린 컴퓨터를 흉내 낸다(순서는 그대로)
+// 브라우저에서 도는 코드라 함수에 이름을 붙이지 않는다(tsx 가 넣는 __name 이 거기에는 없다)
+await page.addInitScript((slow) => {
+  window.EventSource = class extends EventSource {
+    set onmessage(f: (m: MessageEvent) => void) {
+      let line = Promise.resolve();
+      super.onmessage = (m) => {
+        const ev = JSON.parse(m.data);
+        line = line.then(async () => {
+          if (slow && ev.type === 'state') await new Promise((r) => setTimeout(r, slow));
+          if (this.readyState !== 2) { f(m); (window as any).seen = { url: this.url, seq: ev.seq }; }
+        });
+      };
+    }
+  };
+}, Number(process.env.E2E_SLOW ?? 0));
 const errors: string[] = [];
 page.on('pageerror', (e) => errors.push(e.message));
 let done = 0;
@@ -54,7 +70,16 @@ const open = page.locator('[data-testid=permission-card][data-open]');
 const rows = page.getByTestId('session-row');
 const answer = (t: string) => page.getByTestId('assistant-text').filter({ hasText: t }).last().waitFor(T);
 const problem = page.getByTestId('ai-problem');
-const idle = () => page.locator('[data-testid=chat-status][data-state=idle]').waitFor({ state: 'attached', ...T });
+// 턴이 끝났고 화면이 거기까지 따라왔다. 화면의 상태만 보면 보낸 글의 "작업 중"이 오기 전의 옛 idle 에 속는다
+async function idle() {
+  for (const until = Date.now() + T.timeout; ; await page.waitForTimeout(20)) {
+    const seen = await page.evaluate(() => (window as any).seen as { url: string; seq: number } | undefined);
+    const chat = seen && (await chats()).find((c) => seen.url.includes(`/chats/${c.chatId}/`));
+    if (chat?.state === 'idle' && seen!.seq === chat.lastSeq) break;
+    assert.ok(Date.now() < until, `턴이 안 끝났거나 화면이 못 따라왔다: 서버 ${chat?.state} ${chat?.lastSeq}, 화면 ${seen?.seq}`);
+  }
+  await page.locator('[data-testid=chat-status][data-state=idle]').waitFor({ state: 'attached', ...T });
+}
 const ended = () => page.locator('[data-testid=chat-status][data-state=ended]').waitFor({ state: 'attached', ...T });
 const checked = () => page.locator('.ai-cards[data-checking=false]').waitFor(T);
 const say = async (t: string) => { await ta.fill(t); await sendBtn.click(); };
@@ -250,7 +275,7 @@ try {
   assert.ok(!/터미널|Claude/.test(await unk.innerText()));
   await idle();
   await say(steps('망가져', [{ error: { code: -32603, message: '모델이 답하지 않는다' } }]));
-  await page.getByText('모델이 답하지 않는다', { exact: false }).last().waitFor(T);
+  await page.locator('.c-line.error').filter({ hasText: '모델이 답하지 않는다' }).first().waitFor(T);   // 보낸 글에도 같은 말이 있다
   await idle();
   assert.equal(await page.locator('.c-line.error').filter({ hasText: '모델이 답하지 않는다' }).count(), 1, '턴 오류가 두 번 보인다');
   await say(steps('이어서', [{ say: '이어졌다' }]));
