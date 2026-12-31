@@ -59,3 +59,12 @@ test('GET /api/kit/remote 는 git fetch 를 하므로 X-Plenum 헤더 없으면 
   expect((await fetch(`${srv.base}/api/kit/save`)).status).toBe(400);
   await srv.close();
 });
+
+test.each(['null', '1', '"글자"', '{"kind":', '없음'])('몸통이 JSON 객체가 아니면(%s) 서버 오류가 아니라 400', async (body) => {
+  const srv = await inProcess({ cfgDir: path.join(tmpDir(), 'cfg') });
+  for (const url of ['/api/setup/install', '/api/setup/login', '/api/projects']) {
+    const r = await fetch(srv.base + url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Plenum': '1' }, body });
+    expect([r.status, (await r.json()).error], url).toEqual([400, expect.stringContaining('JSON')]);
+  }
+  await srv.close();
+});

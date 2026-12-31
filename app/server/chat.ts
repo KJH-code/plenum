@@ -650,14 +650,14 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
       if (why) warns.push(`${why}. 이 채팅은 다른 AI 에게 일을 맡기지 못한다`);
     }
     const dropFiles = () => { for (const f of [hook?.path, mcpFile]) if (f) { try { fs.unlinkSync(f); } catch { /* 무시 */ } } };
-    let cmd;
-    try { cmd = programFor(resolved, [...command.args, ...chatArgs({ model, effort, resume, hookSettingsPath: hook?.path ?? null, mcpConfigPath: mcpFile, worker: worker?.permission }, claudeEnv, platform)], platform); } catch (e: any) { dropFiles(); throw new UserError(400, e.message); }
-    let child: ChildProcess;
     let childEnv = mcpFile ? withLocalDirect(chatEnv(claudeEnv), platform) : chatEnv(claudeEnv);
     if (hook && bundledHook(platform)) childEnv = withHookExe(childEnv);
+    let cmd;
+    try { cmd = programFor(resolved, [...command.args, ...chatArgs({ model, effort, resume, hookSettingsPath: hook?.path ?? null, mcpConfigPath: mcpFile, worker: worker?.permission }, claudeEnv, platform)], platform, childEnv); } catch (e: any) { dropFiles(); throw new UserError(400, e.message); }
+    let child: ChildProcess;
     try {
       child = spawn(cmd.cmd, cmd.args, {
-        cwd: worker?.cwd ?? project.path, env: childEnv, stdio: ['pipe', 'pipe', 'pipe'],
+        cwd: worker?.cwd ?? project.path, env: cmd.env ?? childEnv, stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true, windowsVerbatimArguments: !!cmd.verbatim, detached: platform !== 'win32',
       });
     } catch (e) { dropFiles(); throw e; }

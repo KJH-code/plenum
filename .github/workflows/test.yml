@@ -144,14 +144,21 @@ jobs:
         working-directory: desktop
         run: npm run dist
 
-      - name: 진짜 Codex 받기
-        run: |
-          npm install --prefix "$RUNNER_TEMP/ai" --no-audit --no-fund @openai/codex@0.180.0
-          echo "CODEX_PATH=$(cygpath -w "$RUNNER_TEMP/ai/node_modules/.bin/codex.cmd")" >> "$GITHUB_ENV"
-
-      - name: 깔고, 켜고, 고치고, 끄고, 지우기 (한글 폴더, node 없는 PATH)
+      # Codex·Claude Code 는 첫 화면의 "설치" 단추가 공식 스크립트로 깐다. 모델은 가짜 서버, 로그인·과금 없음
+      - name: 깔고, 켜고, AI 를 설치하고, 고치고, 끄고, 지우기 (한글 폴더, node 없는 PATH)
         working-directory: desktop
+        env:
+          PLENUM_E2E_INSTALL: '1'
         run: |
           dir="$RUNNER_TEMP/홍길동 테스트"
           mkdir -p "$dir"
-          TEMP="$(cygpath -w "$dir")" TMP="$(cygpath -w "$dir")" npm run e2e
+          TEMP="$(cygpath -w "$dir")" TMP="$(cygpath -w "$dir")" npm run e2e -- "$RUNNER_TEMP/shots"
+
+      - name: 화면 그림 올리기 (설치 파일은 올리지 않는다)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-shots
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
+          retention-days: 14

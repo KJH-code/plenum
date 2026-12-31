@@ -42,7 +42,7 @@ export function runProbe(c: Command, o: { cwd?: string; env: NodeJS.ProcessEnv; 
     let child: ReturnType<typeof spawn>;
     try {
       // POSIX 는 새 프로세스 그룹 → killTree 가 그룹째 끝낸다
-      child = spawn(c.cmd, c.args, { cwd: o.cwd, env: o.env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, windowsVerbatimArguments: !!c.verbatim, detached: process.platform !== 'win32' });
+      child = spawn(c.cmd, c.args, { cwd: o.cwd, env: c.env ?? o.env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, windowsVerbatimArguments: !!c.verbatim, detached: process.platform !== 'win32' });
     } catch (e: any) { resolve({ ...none, error: e.message }); return; }
     const { pid } = child;
     if (pid) o.probes?.add(pid);
@@ -79,7 +79,7 @@ export async function claudeCaps(baseEnv: NodeJS.ProcessEnv = process.env, platf
   const env = { ...baseEnv, ...command.env };
   const resolved = resolveCommand(command.bin, env, platform);
   if (!resolved) return { found: false, version: null, effort: false, hookEvents: false };
-  const ask = (arg: string) => runProbe(programFor(resolved, [...command.args, arg], platform), { env, timeoutMs: timeLeft(o.deadline), probes: o.probes });
+  const ask = (arg: string) => runProbe(programFor(resolved, [...command.args, arg], platform, env), { env, timeoutMs: timeLeft(o.deadline), probes: o.probes });
   let v, h;
   try { v = await ask('--version'); } catch { return { found: true, version: null, effort: false, hookEvents: false }; }
   if (o.deadline !== undefined && v.timedOut) return { found: true, version: null, effort: false, hookEvents: false, timedOut: true };
@@ -103,7 +103,7 @@ export async function claudeLogin(baseEnv: NodeJS.ProcessEnv, platform: NodeJS.P
   const resolved = resolveCommand(command.bin, env, platform);
   if (!resolved) return 'unknown';
   try {
-    const r = await runProbe(programFor(resolved, [...command.args, 'auth', 'status'], platform), { cwd: os.tmpdir(), env, timeoutMs: timeLeft(o.deadline), probes: o.probes });
+    const r = await runProbe(programFor(resolved, [...command.args, 'auth', 'status'], platform, env), { cwd: os.tmpdir(), env, timeoutMs: timeLeft(o.deadline), probes: o.probes });
     const loggedIn: unknown = JSON.parse(r.stdout)?.loggedIn;
     return loggedIn === true ? 'ok' : loggedIn === false ? 'needed' : 'unknown';
   } catch { return 'unknown'; }

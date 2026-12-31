@@ -79,7 +79,10 @@ async function readBody(req: http.IncomingMessage): Promise<any> {
     chunks.push(c as Buffer);
   }
   if (chunks.length === 0) return {};
-  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw new UserError(400, 'JSON이 아니다'); }
+  let v;
+  try { v = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw new UserError(400, 'JSON이 아니다'); }
+  if (v === null || typeof v !== 'object') throw new UserError(400, 'JSON 객체가 아니다');
+  return v;
 }
 
 function hostAllowed(host: string | undefined): boolean {

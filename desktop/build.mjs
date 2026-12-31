@@ -32,9 +32,8 @@ fs.rmSync(stage, { recursive: true, force: true });
 node(app, path.join(app, 'node_modules', 'vite', 'bin', 'vite.js'), 'build');
 node(here, path.join(app, 'node_modules', 'typescript', 'bin', 'tsc'), '-p', 'tsconfig.build.json');
 put('app/server', (f) => !f.endsWith('.ts'));   // tsc 가 안 옮기는 것(asnode.js, 훅의 .cmd·.cjs)
-for (const d of ['app/dist', 'app/providers', 'app/vendor', 'compiler/lib', 'node_modules/js-yaml', 'node_modules/argparse', 'desktop/preload.cjs']) put(d);
+for (const d of ['app/dist', 'app/providers', 'app/vendor', 'compiler/lib', 'node_modules/js-yaml', 'node_modules/argparse', 'desktop/preload.cjs', 'LICENSE']) put(d);
 copy(path.join(here, 'icon', 'icon.png'), path.join(stage, 'desktop', 'icon.png'));
-if (fs.existsSync(path.join(root, 'LICENSE'))) put('LICENSE');
 const write = (rel, v) => fs.writeFileSync(path.join(stage, rel), typeof v === 'string' ? v : JSON.stringify(v, null, 2) + '\n');
 // 루트에는 type 을 적지 않는다: compiler/ 는 CommonJS 다
 write('package.json', { name: 'plenum', productName: 'Plenum', version, description: 'Plenum', author: 'KJH-code', license: 'MIT', main: 'desktop/main.js', dependencies: { 'js-yaml': json(path.join(root, 'node_modules', 'js-yaml', 'package.json')).version } });
@@ -67,7 +66,7 @@ write('THIRD-PARTY.txt', `Plenum 에 들어 있는 다른 사람의 코드와 �
 
 // ── 확인 ── 있어야 할 것이 있고, 들어가면 안 되는 것이 없다
 const staged = fs.readdirSync(stage, { recursive: true }).map((f) => f.split(path.sep).join('/')).filter((f) => fs.statSync(path.join(stage, f)).isFile());
-for (const f of ['desktop/main.js', 'desktop/server.js', 'desktop/preload.cjs', 'app/server/start.js', 'app/server/provider/asnode.js', 'app/dist/index.html', 'app/providers/codex.json', 'app/vendor/codex-acp/index.js', 'compiler/lib/kit.js']) {
+for (const f of ['desktop/main.js', 'desktop/server.js', 'desktop/preload.cjs', 'app/server/start.js', 'app/server/provider/asnode.js', 'app/server/hook/plenum-hook.cmd', 'app/server/hook/hook.cjs', 'app/dist/index.html', 'app/providers/codex.json', 'app/vendor/codex-acp/index.js', 'compiler/lib/kit.js']) {
   if (!staged.includes(f)) throw new Error(`stage 에 없다: ${f}`);
 }
 const wrong = staged.filter((f) => /\.(ts|tsx|map)$|(^|\/)(test|e2e|fixtures)\//.test(f));

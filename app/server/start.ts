@@ -7,7 +7,8 @@ import { cleanupOrphans } from './proc.ts';
 import { removeServerFile, writeServerFile } from './serverfile.ts';
 
 export interface StartOptions {
-  cfgDir: string; env?: NodeJS.ProcessEnv;
+  cfgDir: string;
+  env?: NodeJS.ProcessEnv;                 // 테스트만 준다. 없으면 process.env (설치 단추가 방금 깐 프로그램의 폴더를 거기에 더한다. 사본을 주면 안 된다)
   port: number;                            // 쓰는 중이면 다음 빈 포트
   keepKey: boolean;                        // true: 열쇠 해시를 keys.json 에 남겨 다시 켜도 들어왔던 브라우저가 그대로 된다. false: 디스크를 안 쓴다
 }
@@ -19,8 +20,6 @@ export interface Running {
   stop(capMs: number): Promise<void>;      // 채팅·도우미를 정리하고 서버를 닫는다
   killNow(): void;                         // 기다리지 않고 트리째 죽인다
 }
-// 설치·로그인(setup.ts)이 돌려주는 것
-interface Setup { busy(): boolean; shutdown(): Promise<void>; killNow(): void }
 
 const why = (e: any) => (e && e.message ? e.message : e);
 const WORKING = new Set(['starting', 'running', 'waiting']);
@@ -48,9 +47,9 @@ export async function startServer({ cfgDir, env, port: from, keepKey }: StartOpt
   } catch (e) { console.error(`Plenum: 고아 프로세스 정리 실패: ${why(e)}`); }
 
   const key = createAppKey(keepKey ? cfgDir : null);
-  const handler: ReturnType<typeof createHandler> & { setup?: Setup } = createHandler({ cfgDir, env, key });
+  const handler = createHandler({ cfgDir, env, key });
   const { chats, helpers, providers, orchestra, setup } = handler;
-  const busy = trackBusy(handler, () => isSaving() || getInstall().status === 'running' || !!setup?.busy());
+  const busy = trackBusy(handler, () => isSaving() || getInstall().status === 'running' || setup.busy());
   // 지난 실행이 하던 맡긴 일: 합치다 만 것을 돌려놓고, 돌던 일의 변경을 거둔다. 그 일의 프로세스는 위에서 끝냈다
   try { await orchestra.recover(); } catch (e) { console.error(`Plenum: 지난번에 맡긴 일을 읽지 못했다: ${why(e)}`); }
   const { server, port } = await listen(handler, from);
@@ -64,11 +63,11 @@ export async function startServer({ cfgDir, env, port: from, keepKey }: StartOpt
       // 맡긴 일이 먼저 손을 떼야 새 채팅이 안 뜬다. 상한을 나눠 쓴다
       const end = Date.now() + cap;
       const talk = async () => { await orchestra.shutdown(cap / 3).catch(() => {}); await chats.shutdownAll(end - Date.now()); };
-      try { await Promise.all([talk(), helpers.shutdown(), providers.shutdown(), setup?.shutdown()]); } catch { /* 무시 */ }
+      try { await Promise.all([talk(), helpers.shutdown(), providers.shutdown(), setup.shutdown()]); } catch { /* 무시 */ }
       console.log('Plenum: 정리 끝, 서버를 끈다');
       server.closeAllConnections?.();
       await new Promise<void>((r) => { server.close(() => r()); setTimeout(r, 2000); });
     },
-    killNow() { chats.killAllNow(); helpers.killNow(); providers.killNow(); setup?.killNow(); },
+    killNow() { chats.killAllNow(); helpers.killNow(); providers.killNow(); setup.killNow(); },
   };
 }

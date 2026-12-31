@@ -149,7 +149,7 @@ async function detectOne(cfg: ProviderConfig, env: NodeJS.ProcessEnv, platform: 
   found.installed = true;
   let v;
   try {
-    v = await runProbe(programFor(l.cli, ['--version'], platform), { cwd: os.tmpdir(), env: l.env, timeoutMs: Math.max(1, timeoutMs - Math.min(KILL_GRACE_MS, timeoutMs / 4)), probes });
+    v = await runProbe(programFor(l.cli, ['--version'], platform, l.env), { cwd: os.tmpdir(), env: l.env, timeoutMs: Math.max(1, timeoutMs - Math.min(KILL_GRACE_MS, timeoutMs / 4)), probes });
   } catch (e: any) { return failed(e.message); }
   if (v.timedOut) return failed('응답이 없다');
   if (v.error) return failed(v.error);

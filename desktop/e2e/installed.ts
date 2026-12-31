@@ -1,6 +1,7 @@
 // 포장된 프로그램을 진짜로 켜서 처음부터 끝까지 본다. 진짜 Codex 를 가짜 모델에 붙인다(로그인·과금 없음). 하나라도 틀리면 종료 코드 1.
 // 쓰는 법: CODEX_PATH=<codex> npm run e2e [-- <그림 폴더>]
 //   Windows: out/Plenum-Setup-<버전>.exe 를 한글 폴더에 조용히 깔고, 끝나면 지운다
+//            PLENUM_E2E_INSTALL=1 이면 CODEX_PATH 없이 첫 화면의 "설치" 단추로 진짜 Codex·Claude Code 를 깐다. 이 사용자 계정과 PATH 가 바뀌므로 버릴 컴퓨터(CI)에서만 켠다
 //   Linux:   out/linux-unpacked 를 그대로 켠다(npm run pack). 화면이 없으면 xvfb-run -a 를 앞에 붙인다. 설치·삭제·콘솔 창은 건너뛴다
 // 장면마다 함수 하나다. 새 장면은 함수를 만들어 맨 아래 차례에 끼운다.
 import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
@@ -35,7 +36,10 @@ async function until<T>(f: () => T | Promise<T>, what: string, ms = 30000): Prom
 
 // ── 자리 ── 이름은 모두 한글과 공백
 const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), '홍길동 데스크톱-'))); // Windows 의 짧은 이름(RUNNER~1)을 푼다
-const cfgDir = path.join(root, '설정'), project = path.join(root, '내 프로젝트'), codexHome = path.join(root, 'codex-home');
+const INSTALL = WIN && process.env.PLENUM_E2E_INSTALL === '1';
+// 공식 설치 스크립트가 쓰는 폴더만 영어 이름이다: 압축을 푸는 tar 가 영어 Windows(CI)에서는 한글 경로를 못 읽는다. 한국어 Windows 는 노트북에서 본다
+const plain = INSTALL ? fs.mkdtempSync(path.join(process.env.RUNNER_TEMP ?? os.homedir(), 'plenum-install-')) : root;
+const cfgDir = path.join(root, '설정'), project = path.join(root, '내 프로젝트'), codexHome = path.join(plain, 'codex-home');
 for (const d of [cfgDir, project, codexHome]) fs.mkdirSync(d);
 const progDir = WIN ? path.join(root, '플레넘 프로그램') : path.join(out, 'linux-unpacked');
 const exe = path.join(progDir, WIN ? 'Plenum.exe' : 'plenum');
@@ -53,15 +57,19 @@ function realCodex(): string {
   if (!found) throw new Error(`codex 본체를 못 찾았다: ${scope}`);
   return path.join(scope, found);
 }
-const codex = realCodex();
+const CODEX_RELEASE = '0.180.0'; // 공식 스크립트가 이 환경 변수를 보고 그 버전을 깐다. test.yml 의 것과 같은 버전
+const codex = INSTALL ? path.join(process.env.LOCALAPPDATA!, 'Programs', 'OpenAI', 'Codex', 'bin', 'codex.exe') : realCodex();
+// 설치 단추가 놓는 bin 은 CODEX_HOME 의 packages 로 이어진 폴더다. Windows 는 어느 쪽 이름으로든 알려 준다
+const codexAt = INSTALL ? [codex, path.join(codexHome, 'packages')] : [codex];
 
-// ── 환경 ── PATH 에서 node 가 있는 폴더를 모두 뺀다: 친구의 컴퓨터에는 Node 가 없다
+// ── 환경 ── PATH 에서 node 가 있는 폴더를 모두 뺀다: 친구의 컴퓨터에는 Node 가 없다. 설치 단추를 볼 때는 codex·claude 도
+const absent = INSTALL ? ['node', 'codex', 'claude'] : ['node'];
 function appEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   const drop = /^(NODE_.*|ELECTRON_.*|PLENUM_.*|OPENAI_API_KEY|CODEX_.*|ANTHROPIC_.*|no_proxy)$/i;
   for (const [k, v] of Object.entries(process.env)) if (!drop.test(k) && k.toUpperCase() !== 'PATH') env[k] = v;
-  const dirs = (process.env.PATH ?? '').split(path.delimiter).filter((d) => d && !['node', 'node.exe'].some((n) => fs.existsSync(path.join(d, n))));
-  return { ...env, PATH: dirs.join(path.delimiter), PLENUM_CONFIG_DIR: cfgDir, PLENUM_PORT: '0', CLAUDE_CONFIG_DIR: path.join(root, 'claude'), CODEX_HOME: codexHome, CODEX_PATH: codex, NO_BROWSER: '1', NO_PROXY: '127.0.0.1,localhost' };
+  const dirs = (process.env.PATH ?? '').split(path.delimiter).filter((d) => d && !absent.some((n) => ['', '.exe', '.cmd'].some((x) => fs.existsSync(path.join(d, n + x)))));
+  return { ...env, PATH: dirs.join(path.delimiter), PLENUM_CONFIG_DIR: cfgDir, PLENUM_PORT: '0', CLAUDE_CONFIG_DIR: path.join(root, 'claude'), CODEX_HOME: codexHome, ...(INSTALL ? { CODEX_RELEASE, TEMP: plain, TMP: plain } : { CODEX_PATH: codex }), NO_BROWSER: '1', NO_PROXY: '127.0.0.1,localhost' };
 }
 const env = appEnv();
 
@@ -79,10 +87,11 @@ function processes(): Proc[] {
 }
 const before = new Set(processes().map((p) => p.pid));
 // 프로그램 폴더에서 뜬 것과 Codex 본체. 시작 전부터 있던 것과 껍데기(xvfb-run)는 뺀다
-const left = () => processes().filter((p) => !before.has(p.pid) && [exe, codex].some((f) => p.cmd.startsWith(f) || p.cmd.startsWith(`"${f}"`)));
+const left = () => processes().filter((p) => !before.has(p.pid) && [exe, ...codexAt].some((f) => p.cmd.startsWith(f) || p.cmd.startsWith(`"${f}"`)));
 const plenums = () => left().filter((p) => p.cmd.includes(exe));
 const servers = () => plenums().filter((p) => p.cmd.includes('node.mojom.NodeService'));
 const adapters = () => plenums().filter((p) => p.cmd.includes('--plenum-chat='));
+const codexes = () => left().filter((p) => codexAt.some((f) => p.cmd.includes(f)));
 const listening = (port: number) => new Promise<boolean>((r) => { const s = net.connect(port, '127.0.0.1', () => { s.destroy(); r(true); }); s.once('error', () => r(false)); });
 
 // ── 켜기 ──
@@ -115,6 +124,11 @@ const api = (page: Page, method: string, url: string, body?: unknown) => page.ev
   return { status: r.status, body: await r.json() };
 }, [method, url, body === undefined ? undefined : JSON.stringify(body)] as const);
 const shot = async (page: Page, name: string) => { if (shots) { await page.evaluate(() => document.fonts.ready); await page.screenshot({ path: path.join(shots, `${name}.png`) }); } };
+// 창 테두리와 제목 줄까지. 화면이 없는 컴퓨터면 못 찍는다(검사는 계속)
+function deskShot(name: string) {
+  if (!WIN || !shots) return;
+  try { powershell(`Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $b = [System.Windows.Forms.SystemInformation]::VirtualScreen; $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height; $g = [System.Drawing.Graphics]::FromImage($i); $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $i.Save('${path.join(shots, `${name}.png`).replace(/'/g, "''")}')`); } catch (e: any) { console.log(`  (화면을 못 찍었다: ${String(e.message).split('\n')[0]})`); }
+}
 
 // ── 장면 ──
 async function install() {
@@ -181,7 +195,47 @@ async function firstScreen({ page }: App) {
   check(!seen.storage.includes('plenum.page') && seen.cookie === '', '화면은 열쇠를 모른다(localStorage·쿠키)');
   check(seen.pick === 'function' && seen.keys.length === 1 && seen.node === 'undefinedundefined', '화면에 준 것은 pickFolder 하나뿐이고 node 가 없다');
   check((await fetch(`${base(page)}/api/settings`)).status === 401 && (await fetch(`${base(page)}/api/settings`, { headers: { 'X-Plenum': '1' } })).status === 401, '밖에서 열쇠 없이 부르면 401');
-  await shot(page, 'first');
+}
+
+// 처음 쓰는 사람이 보는 것: 무엇이 없는지, 단추로 깔리는지. 로그인 창은 사람이 있어야 해서 여는 것까지만 단위 테스트가 본다(app/test/setup.test.ts)
+async function startPage({ page }: App) {
+  console.log('처음 할 일');
+  const row = (ai: string) => page.locator(`[data-testid=ai-row][data-ai=${ai}]`);
+  const problem = (ai: string) => row(ai).getAttribute('data-problem');
+  await page.getByRole('heading', { name: '두 가지만 하면 시작할 수 있다' }).waitFor();
+  await page.locator('.s-rows[data-checking=false]').waitFor({ timeout: 60000 });
+  check(await page.getByRole('button', { name: '폴더 고르기' }).isEnabled(), 'AI 상태를 확인하고 폴더 고르기 단추가 있다');
+  if (!INSTALL) {
+    await shot(page, 'start');
+    check(await problem('codex') === '', '깔려 있는 Codex 를 준비됨으로 본다');
+    skip('설치 단추로 진짜 Codex·Claude Code 깔기(PLENUM_E2E_INSTALL=1)');
+    return;
+  }
+  check(await problem('codex') === 'not-installed' && await problem('claude') === 'not-installed', '둘 다 안 깔렸다고 나온다');
+  await shot(page, 'start');
+  deskShot('desk-start');
+  await pressInstall('codex', 'Codex', '');            // 가짜 모델은 로그인이 필요 없다
+  check(fs.existsSync(codex) && execFileSync(codex, ['--version'], { encoding: 'utf8', windowsHide: true }).includes(CODEX_RELEASE), `공식 자리에 Codex ${CODEX_RELEASE} 가 있다`);
+  await pressInstall('claude', 'Claude', 'login');
+  check(await row('claude').getByRole('button', { name: 'Claude 로그인' }).isVisible(), '깔고 나면 로그인 단추로 바뀐다');
+  await shot(page, 'installed');
+
+  // 받는 곳이 잠깐 안 될 수 있다 → 사람처럼 "다시 하기"를 두 번까지
+  async function pressInstall(ai: string, name: string, want: string) {
+    for (let turn = 1; ; turn++) {
+      const t0 = Date.now();
+      await row(ai).getByRole('button', { name: new RegExp(`^${name} 설치( 다시 하기)?$`) }).click();
+      await row(ai).getByTestId('installing').waitFor();
+      if (turn === 1) await shot(page, `installing-${ai}`);
+      const done = await until(async () => (await row(ai).getByTestId('installing').count() ? null : await problem(ai) === want ? 'ok' : await row(ai).getByTestId('install-failed').count() ? 'failed' : null), `${name} 설치가 끝남`, 15 * 60000);
+      const sec = Math.round((Date.now() - t0) / 1000);
+      if (done === 'ok') return pass(`"설치"를 누르면 ${name} 가 깔린다 (${sec}초)`);
+      const why = (await api(page, 'GET', '/api/setup')).body.job;
+      console.log(`  ${turn}번째 실패 (${sec}초): ${why?.message}\n${why?.output}`);
+      if (turn === 3) throw new Error(`실패: ${name} 가 안 깔렸다`);
+      await sleep(10000);
+    }
+  }
 }
 
 // 창에서 나간 요청에 붙은 두 값. 화면은 못 보지만 디버깅 포트는 본다
@@ -302,7 +356,7 @@ async function killMain(projectId: string) {
   const a = await open();
   await newCodexChat(a, projectId, '안녕');
   await idle(a, projectId);
-  check(adapters().length > 0 && left().some((p) => p.cmd.includes(codex)), '어댑터와 codex 가 돌고 있다');
+  check(adapters().length > 0 && codexes().length > 0, '어댑터와 codex 가 돌고 있다');
   a.child.kill('SIGKILL');
   await a.exited;
   await a.drop();
@@ -343,12 +397,13 @@ stream_max_retries = 0
 `);
 let failed = false;
 try {
-  check(resolveCommand('node', env) === null, 'PATH 에 node 가 없다');
+  check(absent.every((n) => resolveCommand(n, env) === null), `PATH 에 ${absent.join('·')} 가 없다`);
   await install();
   const consoles = await watchConsoles();
   const a = await open();
   await firstScreen(a);
   const keys = await keysOf(a);
+  await startPage(a);
   await staysInside(a);
   const id = await addProject(a);
   await editWithCodex(a, id);
@@ -370,6 +425,6 @@ try {
   model.close();
 }
 await until(() => !left().length, '남는 프로세스 0', 10000).catch(() => { failed = true; console.error(`실패: 남은 프로세스\n${left().map((p) => p.cmd).join('\n')}`); });
-try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* Windows: 닫히는 중인 파일 */ }
+for (const d of new Set([root, plain])) try { fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* Windows: 닫히는 중인 파일 */ }
 console.log(failed ? '\n포장된 앱 검사 실패' : '\n포장된 앱 검사 모두 통과');
 process.exit(failed ? 1 : 0);

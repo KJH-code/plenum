@@ -1,7 +1,7 @@
 // Claude 로그인 확인(claude auth status), AI 설정의 command, 도는 감지에 겹친 "다시 확인", 감지 중에 서버 끄기.
 import fs from 'node:fs';
 import path from 'node:path';
-import { expect, test } from 'vitest';
+import { expect, onTestFinished, test } from 'vitest';
 import type { ProviderInfo } from '../server/chatTypes.ts';
 import { defaultConfig, saveConfig } from '../server/config.ts';
 import { isAlive } from '../server/proc.ts';
@@ -92,8 +92,16 @@ test('claude auth status 가 멈추면 시간 안에 unknown 이고 막지 않�
   await until(() => !s.pids().some(isAlive), '모두 끝남');
 });
 
-test('claude.json 의 command(bin·args·env)를 감지·capabilities·채팅이 다 쓴다', async () => {
+// electron: 설치된 프로그램 안. 이 프로그램이 node 가 아니라 Plenum.exe 라서, 환경 변수 없이 띄우면 스크립트 대신 창이 하나 더 뜬다
+test.each(WIN ? [false] : [false, true])('claude.json 의 command(bin·args·env)를 감지·capabilities·채팅이 다 쓴다 (설치된 프로그램 안: %s)', async (electron) => {
   const s = setup({ out: json({ loggedIn: true }) });
+  if (electron) {
+    const exe = path.join(s.dir, 'plenum'), real = { execPath: process.execPath, versions: process.versions };
+    fs.writeFileSync(exe, `#!/bin/sh\n[ "$ELECTRON_RUN_AS_NODE" = 1 ] || exit 9\nexec '${process.execPath}' "$@"\n`, { mode: 0o755 });
+    const set = (v: typeof real) => { process.execPath = v.execPath; Object.defineProperty(process, 'versions', { value: v.versions, configurable: true, enumerable: true }); };
+    set({ execPath: exe, versions: { ...process.versions, electron: '45.0.0' } });
+    onTestFinished(() => set(real));
+  }
   const project = path.join(s.dir, '내 프로젝트');
   fs.mkdirSync(project);
   saveConfig({ ...defaultConfig(), projects: [{ id: 'p1', name: 'p', path: project, source: 'local' }] }, s.cfgDir);
