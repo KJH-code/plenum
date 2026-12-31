@@ -4,6 +4,9 @@ import { createAppKey } from './key.ts';
 import { removeServerFile, writeServerFile } from './serverfile.ts';
 import { cleanupOrphans } from './proc.ts';
 
+// 이 신호를 받으면 node 는 디버거(127.0.0.1:9229)를 연다. 그러면 AI 가 돌리는 명령이 거기로 들어와 열쇠를 읽을 수 있다. Windows 에는 이 신호가 없다
+if (process.platform !== 'win32') process.on('SIGUSR1', () => {});
+
 const cfgDir = configDir();
 // 지난 실행이 강제로 꺼지며 남긴 채팅·도우미 프로세스(claude, codex-acp 등)
 try {

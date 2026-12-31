@@ -4,27 +4,35 @@ import type { RunFile, RunInfo, RunReason } from './api';
 import { duration } from './toolsum';
 
 // ── 모으기 ────────────────────────────────────────────
-// now: 이벤트나 누른 단추의 답으로 받았다 → 목록(GET)이 덮지 못한다. run 이 null 이면 지운 일(늦게 온 소식으로 되살리지 않는다)
-export interface RunEntry { run: RunInfo | null; now: boolean }
+// run 이 null 이면 지운 일(늦게 온 소식으로 되살리지 않는다). sid: 이 일이 그 세션의 목록(GET)에 있었다 → 그 목록에서 빠지면 지운 것이다
+export interface RunEntry { run: RunInfo | null; sid?: string }
 export type Runs = Record<string, RunEntry>;
+const put = (rs: Runs, run: RunInfo): Runs => ({ ...rs, [run.id]: { ...rs[run.id], run } });
 
-export function eventRun(rs: Runs, run: RunInfo): Runs {
-  return rs[run.id]?.run === null ? rs : { ...rs, [run.id]: { run, now: true } };
-}
-export function listRuns(rs: Runs, list: RunInfo[]): Runs {
-  const add = list.filter((r) => !rs[r.id] || (rs[r.id].run !== null && !rs[r.id].now));
-  return add.length ? { ...rs, ...Object.fromEntries(add.map((r) => [r.id, { run: r, now: false }])) } : rs;
+export const eventRun = (rs: Runs, run: RunInfo): Runs => (rs[run.id]?.run === null ? rs : put(rs, run));
+// 목록은 물은 때(asked)보다 새것이다. 그 뒤로 이벤트나 단추의 답이 온 일은 어느 쪽이 새것인지 모르니 그대로 둔다(이벤트는 또 온다).
+// 달라진 것이 없으면 rs 를 그대로 돌려준다(다시 그리지 않게)
+export function listRuns(rs: Runs, list: RunInfo[], asked: Runs, sid: string): Runs {
+  const next = { ...rs }, listed = new Set(list.map((r) => r.id));
+  const quiet = (id: string) => rs[id]?.run === asked[id]?.run;
+  let changed = false;
+  const set = (id: string, e: RunEntry) => { next[id] = e; changed = true; };
+  for (const r of list) {
+    const cur = rs[r.id];
+    if (cur?.run === null) continue;
+    const run = cur && (!quiet(r.id) || JSON.stringify(cur.run) === JSON.stringify(r)) ? cur.run : r;
+    if (run !== cur?.run || cur.sid !== sid) set(r.id, { run, sid });
+  }
+  for (const [id, e] of Object.entries(rs)) if (e.run && e.sid === sid && !listed.has(id) && quiet(id)) set(id, { run: null });
+  return changed ? next : rs;
 }
 // 단추를 누를 때(before)와 지금이 다르면 그사이 이벤트가 왔다. 답이 더 옛것이라 버린다
-export function answerRun(rs: Runs, before: RunInfo, got: RunInfo): Runs {
-  return rs[before.id]?.run === before ? { ...rs, [before.id]: { run: got, now: true } } : rs;
-}
-export const dropRun = (rs: Runs, id: string): Runs => ({ ...rs, [id]: { run: null, now: true } });
-// 서버를 다시 켰다: 돌던 일은 멈췄다. 이제부터는 새 서버의 목록이 맞다
+export const answerRun = (rs: Runs, before: RunInfo, got: RunInfo): Runs => (rs[before.id]?.run === before ? put(rs, got) : rs);
+export const dropRun = (rs: Runs, id: string): Runs => ({ ...rs, [id]: { run: null } });
+// 서버를 다시 켰다: 돌던 일은 멈췄다
 export function closeRuns(rs: Runs): Runs {
-  return Object.fromEntries(Object.entries(rs).map(([id, e]) => [id, !e.run ? e : {
-    now: false, run: isActive(e.run) ? { ...e.run, state: 'stopped', reason: 'server-closed', activity: null, chatId: null, card: null, ask: null } : e.run,
-  } satisfies RunEntry]));
+  return Object.fromEntries(Object.entries(rs).map(([id, e]) => [id, e.run && isActive(e.run)
+    ? { ...e, run: { ...e.run, state: 'stopped', reason: 'server-closed', activity: null, chatId: null, card: null, ask: null } } satisfies RunEntry : e]));
 }
 // 새로 맡긴 일이 위
 export const shownRuns = (rs: Runs): RunInfo[] => Object.values(rs).flatMap((e) => (e.run ? [e.run] : []))

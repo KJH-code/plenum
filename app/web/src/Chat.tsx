@@ -11,7 +11,7 @@ import { AiMark } from './common';
 import { chatDraft, drafts, NEW_DRAFT, sessionDraft, useDraft } from './drafts';
 import { afterScroll, atBottom, cardScroll, type Follow } from './follow';
 import { clock, LIMIT_WARN, meterName, windowName } from './Limits';
-import { sidOf } from './live';
+import { serial, sidOf } from './live';
 import { findSession, settleLost, type Lost } from './lookup';
 import { Markdown } from './Markdown';
 import { answerRun, askId, closeRuns, dropRun, eventRun, isActive, isAsking, listRuns, rememberClosed, shownRuns, wasClosed, type Runs } from './runlist';
@@ -144,6 +144,7 @@ export function applyEvent(v: ChatView, ev: ChatEvent): boolean {
       break;
     }
     case 'run': v.runs = eventRun(v.runs, ev.run); break;
+    case 'run-gone': v.runs = dropRun(v.runs, ev.runId); break;
     case 'autoAllowed': pushAsked(v, { k: 'auto', key, summary: ev.summary }, ev.toolUseId); break;
     case 'mode': v.mode = ev.mode; break;
     case 'state': v.state = ev.state; if (ev.state === 'idle') stopRuns(v); if (ev.state === 'ended') endChat(v); break;
@@ -389,6 +390,7 @@ export interface ChatProps {
   onLimits(l: Limits): void;
   onAiLimits(ai: string, l: ProviderLimits): void;
   onChanged(): void;                                   // 세션 목록·실행 중 채팅을 다시 읽을 때
+  onTick(f: () => void): () => void;                   // 2초마다 같이 부른다(live.ts). 돌려준 함수로 그만둔다
   onTerminal(sessionId: string): void;
   onOpenChat(chatId: string): void;                   // 다른(살아 있는) 채팅 화면으로 바꾼다
   onStarted(chat: ChatInfo): void;                    // 이 화면에서 채팅이 시작됐다(주소만 바꾼다, 다시 그리지 않는다)
@@ -503,22 +505,31 @@ export function Chat(props: ChatProps) {
   const lostNowRef = useRef(lostChat);
   lostNowRef.current = lostChat;
 
-  // 맡긴 일: 지난 대화를 열거나 도는 대화에 다시 붙었을 때 서버에 남은 것을 읽는다. 그 뒤로는 이벤트가 알린다
+  // 맡긴 일: 지난 대화를 열거나 도는 대화에 다시 붙었을 때 서버에 남은 것을 읽는다. 도는 대화는 그 뒤로 이벤트가 알린다
   const [runsErr, setRunsErr] = useState<string | null>(null);
-  const loadRuns = () => {
-    const sid = sidNow();
+  const readRuns = async () => {
+    const sid = sidNow(), asked = viewRef.current.runs;
     if (!sid) return;
-    api.runs(projectId, sid).then(({ runs }) => {
+    try {
+      const { runs } = await api.runs(projectId, sid);
       if (!mounted.current) return;
       setRunsErr(null);
-      viewRef.current.runs = listRuns(viewRef.current.runs, runs ?? []);
-      rerender();
-    }).catch((e) => { if (mounted.current && !(e instanceof ServerDownError) && !(e instanceof ApiError && e.status === 404)) setRunsErr(`맡긴 일을 못 읽었다: ${e.message}`); });
+      const cur = viewRef.current, next = listRuns(cur.runs, runs ?? [], asked, sid);
+      if (next !== cur.runs) { cur.runs = next; rerender(); }
+    } catch (e: any) { if (mounted.current && !(e instanceof ServerDownError) && !(e instanceof ApiError && e.status === 404)) setRunsErr(`맡긴 일을 못 읽었다: ${e.message}`); }
   };
-  const loadRunsNow = useRef(loadRuns);
-  loadRunsNow.current = loadRuns;
+  const readRunsNow = useRef(readRuns);
+  readRunsNow.current = readRuns;
+  const loadRuns = useMemo(() => serial(() => readRunsNow.current()), []);
   const runsSid = resumeSid ?? (target.kind === 'chat' ? liveInfo?.sessionId ?? null : null);
-  useEffect(() => { if (runsSid) loadRunsNow.current(); }, [projectId, runsSid]);
+  useEffect(() => { if (runsSid) void loadRuns(); }, [projectId, runsSid, loadRuns]);
+  // 다른 창에서 바꾼 것: 이 창으로 돌아올 때 다시 읽는다
+  useEffect(() => {
+    const back = () => { if (!document.hidden) void loadRuns(); };
+    document.addEventListener('visibilitychange', back);
+    window.addEventListener('focus', back);
+    return () => { document.removeEventListener('visibilitychange', back); window.removeEventListener('focus', back); };
+  }, [loadRuns]);
   const runShape = useRef('');
   const newModels = useRef(false);   // 방금 시작했다: 첫 준비가 끝나면 모델 목록을 새로 읽는다
 
@@ -542,7 +553,7 @@ export function Chat(props: ChatProps) {
           v.state = 'ended';
           endChat(v);
           v.runs = closeRuns(v.runs);
-          loadRunsNow.current();
+          void loadRuns();
           if (lostNowRef.current()) void leaveChat(chatId);
           v.items.push({ k: 'notice', key: `gone${Date.now()}`, level: 'warn', message: '서버에 이 채팅이 없다 (서버를 다시 켜면 채팅은 끝난다) — 글을 보내면 이어진다' });
           rerender();
@@ -555,7 +566,7 @@ export function Chat(props: ChatProps) {
     const connect = () => {
       if (stopped) return;
       es = new EventSource(eventsUrl(chatId, viewRef.current.lastSeq));
-      es.onopen = () => { fails = 0; setDown(false); };
+      es.onopen = () => { if (fails) void loadRuns(); fails = 0; setDown(false); };
       es.onmessage = (m) => {
         let ev: ChatEvent;
         try { ev = JSON.parse(m.data); } catch { return; }
@@ -566,7 +577,7 @@ export function Chat(props: ChatProps) {
         else if (ev.type === 'state' && lostNowRef.current()) void leaveChat(chatId);
         if (ev.type === 'provider-limits') cbRef.current.onAiLimits(ev.provider, ev.limits);
         if (ev.type === 'limits') cbRef.current.onLimits(ev.limits);
-        if (ev.type === 'run') {   // 왼쪽 목록의 "확인 필요"·"작업 중"이 바뀔 때만
+        if (ev.type === 'run' || ev.type === 'run-gone') {   // 왼쪽 목록의 "확인 필요"·"작업 중"이 바뀔 때만
           const shape = shownRuns(viewRef.current.runs).map((r) => `${isActive(r)}${isAsking(r)}`).join();
           if (shape !== runShape.current) { runShape.current = shape; cbRef.current.onChanged(); }
         }
@@ -592,7 +603,17 @@ export function Chat(props: ChatProps) {
   const acts = useRunActs(
     (before, got) => { const cur = viewRef.current; cur.runs = answerRun(cur.runs, before, got); if (mounted.current) rerender(); cbRef.current.onChanged(); },
     (id) => { const cur = viewRef.current; cur.runs = dropRun(cur.runs, id); if (mounted.current) rerender(); cbRef.current.onChanged(); },
+    async (id, missing) => {
+      await loadRuns();
+      const cur = viewRef.current;
+      if (missing && !cur.runs[id]?.sid) cur.runs = dropRun(cur.runs, id);   // 목록에도 없다
+      if (mounted.current) rerender();
+      cbRef.current.onChanged();
+    },
   );
+  // 이벤트가 안 오는 대화(앱을 다시 켠 뒤 아직 이어 말하지 않았거나 끝났다)에 맡긴 일이 있으면 목록을 2초마다 읽는다
+  const { onTick } = props, unheard = runs.length > 0 && (!chatId || v.state === 'ended');
+  useEffect(() => (unheard ? onTick(() => { void loadRuns(); }) : undefined), [unheard, onTick, loadRuns]);
   const wide = useWide();
   const runsKeys = [chatId, v.sessionId ?? resumeSid ?? liveInfo?.sessionId ?? (chatId ? sidOf(chatId) : null)];
   const [closed, setClosed] = useState<boolean | null>(null);   // 이번에 누른 것. 없으면 전에 이 대화에서 닫았는지

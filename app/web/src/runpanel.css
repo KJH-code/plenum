@@ -38,8 +38,11 @@
 .r-op { flex: none; color: var(--fg-faint); }
 .r-op.add { color: var(--fg-ok); }
 .r-op.delete { color: var(--fg-bad); }
+.r-left { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.r-left .hint { font-size: var(--fs-xs); }
 .r-more { align-self: flex-start; margin-left: -10px; }
 .r-merge { font-size: var(--fs-xs); color: var(--fg-muted); }
+.r-changes .c-line b { font-weight: 500; }
 .r-merge b { font-weight: 500; color: var(--fg-text); }
 .r-merge.merged b { color: var(--fg-ok); }
 .r-changes .c-line > div { min-width: 0; }

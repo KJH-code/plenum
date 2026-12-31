@@ -26,7 +26,7 @@ import { oneLine } from './history.ts';
 import { resolveCommand } from './open.ts';
 import type { LeaderMcp, LeaderMcpOf, StartInternal } from './orchestraTypes.ts';
 import { insidePath } from './pathkey.ts';
-import { addPid, isAlive, killTree, killTreeNow, ownerStartTime, removePid, type PidKind } from './proc.ts';
+import { addPid, descendants, endLeftovers, isAlive, killTree, killTreeNow, listProcs, ownerStartTime, removePid, type PidKind, type Proc } from './proc.ts';
 import { readLimits, readProviderLimits, saveLimits, saveProviderLimits, updateSession } from './store.ts';
 
 // 드라이버로 옮긴 것. 옛 위치(chat.ts)의 공개 export 를 유지한다 — 지금 저장소 안에서 여기로 import 하는 곳은 없다
@@ -73,7 +73,7 @@ export interface ChatManager extends ChatRegistry {
   takeUnsent(chatId: string): string[];                // 못 보낸 글을 주고 지운다
   mcpReady(chatId: string): void;                      // 도구 서버가 이 채팅의 initialize 를 받았다 → 비밀 값이 든 파일을 지운다
   emitRun(leaderChatId: string, run: RunInfo): void;   // 맡긴 일의 지금 모양을 지휘하는 채팅에 알린다. 버퍼에는 run.id 마다 마지막 것만 남는다
-  dropRun(leaderChatId: string, runId: string): void;  // 지운 일을 버퍼에서도 뺀다(다시 이어 붙은 화면에 되살아나지 않게)
+  dropRun(leaderChatId: string, runId: string): void;  // 지운 일: 붙어 있는 화면에 run-gone 을 알리고 버퍼에서 뺀다(나중에 붙는 화면에는 처음부터 없다)
   setRuns(chatId: string, runs: { active: number; asking: number }): void; // ChatInfo.runs
   shutdownAll(capMs?: number): Promise<void>;          // 모든 채팅 close 병렬, 전체 상한(기본 10초)이 넘으면 트리째 종료
   killAllNow(): void;
@@ -88,6 +88,7 @@ const CONCURRENT = '같은 프로젝트에서 응답 중인 세션이 있다 —
 const SHUTDOWN_CAP_MS = 10000;
 const START_TIMEOUT_MS = 30000;
 const SETTLE_MS = 3000;                                    // 도는 중에 보낸 글이 있으면 턴이 끝난 뒤 이만큼은 claude 가 그 글로 새 턴을 열 수 있다
+const LIST_MS = 1500;                                      // 끝내기 전에 배경 명령을 적어 두는 시간의 상한. 창을 닫으면 3초 안에 끝나야 한다
 const FAILED_CLOSE_MS = 3000;                              // 시작하지 못한 프로세스가 스스로 끝나기를 기다리는 시간(codex-acp 는 약 2초)
 export const LIMIT_UNKNOWN_RESET = '사용 한도에 걸렸다는 신호가 왔지만 리셋 시각을 모른다 — 보내기는 막지 않는다';
 const CARD_PENDING = '답을 기다리는 카드가 있다 — 그 채팅에서 먼저 답하기';
@@ -738,6 +739,7 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
     });
     // close 는 출력까지 다 읽힌 뒤. 손자가 파이프를 붙잡으면 close 가 안 오므로 exit 뒤 2초면 끊는다
     child.once('exit', (code, signal) => {
+      if (leavesCommands(c) && platform !== 'win32' && child.pid) { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* 그룹이 비었다 */ } } // 바로 한다: 번호를 다른 그룹이 물려받기 전에
       exitInfo = { code, signal };
       const t = setTimeout(() => { child.stdout!.destroy(); child.stderr!.destroy(); done(); }, 2000);
       t.unref();
@@ -877,6 +879,16 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
     flush(c);
   }
 
+  // 맡긴 일의 claude 만: codex 는 배경 명령을 스스로 정리한다. 직접 하는 채팅에서 띄워 둔 서버는 채팅을 닫아도 남긴다(0.5.0 과 같다)
+  const leavesCommands = (c: Chat) => !!c.worker && !c.acp;
+  async function commandsOf(c: Chat): Promise<Proc[]> {
+    if (!c.child.pid) return [];
+    let timer: NodeJS.Timeout | undefined;
+    const all = await Promise.race([listProcs(platform), new Promise<null>((r) => { timer = setTimeout(() => r(null), LIST_MS); })]);
+    clearTimeout(timer);
+    return all ? descendants(all, c.child.pid) : [];
+  }
+
   function close(chatId: string): Promise<void> {
     const c = must(chatId);
     if (c.info.state === 'ended') return Promise.resolve();
@@ -885,6 +897,7 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
       // stdin 만 닫으면 턴을 끝까지 돈다(녹화 06) → 응답 중이면 먼저 멈춘다
       // ACP 가 아직 시작 중이면 멈출 턴이 없다(멈추면 밀린 글을 버린 것이 된다)
       if ((c.info.state === 'running' || c.info.state === 'waiting') && !(c.acp && c.acp.waiting() !== null)) { try { stop(c); } catch { /* 끝남 */ } }
+      const commands = leavesCommands(c) ? await commandsOf(c) : [];
       try { c.child.stdin!.end(); } catch { /* 무시 */ }
       let timer: NodeJS.Timeout | undefined;
       const timedOut = await Promise.race([c.exited.then(() => false), new Promise<boolean>((r) => { timer = setTimeout(() => r(true), closeWaitMs); })]);
@@ -893,6 +906,7 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
         await killTree(c.child.pid, platform);
         await c.exited;
       }
+      await endLeftovers(commands, platform);
     })();
     return c.closing;
   }
@@ -930,7 +944,7 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
       await Promise.all(live.filter((c) => c.info.state !== 'ended' && c.child.pid).map(async (c) => {
         await killTree(c.child.pid!, platform);
         let t: NodeJS.Timeout | undefined;
-        await Promise.race([c.exited, new Promise<void>((r) => { t = setTimeout(r, 2000); })]);
+        await Promise.race([c.closing ?? c.exited, new Promise<void>((r) => { t = setTimeout(r, 2000); })]);
         clearTimeout(t);
         if (!isAlive(c.child.pid!)) { try { removePid(cfgDir, c.child.pid!); } catch { /* 무시 */ } }
       }));
@@ -969,7 +983,11 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
       c.events = c.events.filter((e) => !(e.type === 'run' && e.run.id === run.id));
       emit(c, { type: 'run', run: structuredClone(run) }); // 부른 쪽이 같은 객체를 계속 고쳐도 보낸 것은 그대로
     },
-    dropRun(leaderChatId, runId) { const c = must(leaderChatId); c.events = c.events.filter((e) => !(e.type === 'run' && e.run.id === runId)); },
+    dropRun(leaderChatId, runId) {
+      const c = must(leaderChatId);
+      emit(c, { type: 'run-gone', runId });
+      c.events = c.events.filter((e) => !(e.type === 'run' && e.run.id === runId) && e.type !== 'run-gone');
+    },
     setRuns(chatId, runs) { must(chatId).info.runs = { ...runs }; },
   };
 }

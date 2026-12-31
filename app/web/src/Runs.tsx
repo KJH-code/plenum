@@ -7,7 +7,7 @@ import { ChangesView, Clip, Line, Mark, PermissionCard, QuestionCard, UnknownCar
 import { AiMark } from './common';
 import { Close } from './icons';
 import { Markdown } from './Markdown';
-import { askId, canDo, problemOf, discardAsk, FILES_OPEN, isActive, lineOf, mergeText, opText, stateText, summary } from './runlist';
+import { askId, canDo, problemOf, discardAsk, FILES_OPEN, isActive, leftText, lineOf, mergeText, opText, stateText, summary } from './runlist';
 
 const WIDE = '(min-width: 1200px)';
 export function useWide(): boolean {
@@ -21,17 +21,17 @@ export function useWide(): boolean {
   return wide;
 }
 
-export type RunAct = 'stop' | 'merge' | 'undo' | 'discard' | 'allow' | 'deny';
+export type RunAct = 'stop' | 'merge' | 'byHand' | 'undo' | 'open' | 'discard' | 'allow' | 'deny';
 // errs: 그 일의 상태가 바뀌면 지난 오류다(state 가 다르면 보이지 않는다)
 export interface RunActs { busy: Record<string, RunAct>; errs: Record<string, { text: string; state: RunInfo['state'] }>; act(run: RunInfo, what: RunAct): Promise<void> }
 // 누른 단추의 답 기다리기. 칸을 닫았다 열어도 남게 대화 화면이 들고 있는다.
-// onRun: 답으로 받은 새 모습(누를 때의 before 와 함께). onGone: 지웠다
-export function useRunActs(onRun: (before: RunInfo, got: RunInfo) => void, onGone: (id: string) => void): RunActs {
+// onRun: 답으로 받은 새 모습(누를 때의 before 와 함께). onGone: 지웠다. onStale: 화면이 옛것이었다 → 목록을 다시 읽는다(missing: 서버에 없는 일이라고 했다)
+export function useRunActs(onRun: (before: RunInfo, got: RunInfo) => void, onGone: (id: string) => void, onStale: (id: string, missing: boolean) => Promise<void>): RunActs {
   const [busy, setBusy] = useState<Record<string, RunAct>>({});
   const [errs, setErrs] = useState<RunActs['errs']>({});
   const doing = useRef(new Set<string>());   // 그려지기 전에 두 번 눌러도 한 번만
-  const cb = useRef({ onRun, onGone });
-  cb.current = { onRun, onGone };
+  const cb = useRef({ onRun, onGone, onStale });
+  cb.current = { onRun, onGone, onStale };
   const act = useCallback(async (run: RunInfo, what: RunAct) => {
     const { id } = run;
     if (doing.current.has(id)) return;
@@ -46,15 +46,20 @@ export function useRunActs(onRun: (before: RunInfo, got: RunInfo) => void, onGon
         try { await api.runDiscard(id, ask !== null); } catch (e) {
           // 화면이 모르는 사이 안 합친 것이 생겼다. 물어보고 다시
           if (!(e instanceof ApiError) || e.reason !== 'unmerged') throw e;
-          if (!window.confirm(discardAsk(run, true)!)) return;
+          if (!window.confirm(discardAsk(run, true)!)) { await cb.current.onStale(id, false); return; }
           await api.runDiscard(id, true);
         }
         cb.current.onGone(id);
       } else {
-        const r = what === 'stop' ? await api.runStop(id) : what === 'merge' ? await api.runMerge(id) : what === 'undo' ? await api.runUndo(id) : await api.runReply(id, run.ask!.requestId, what);
+        const r = what === 'stop' ? await api.runStop(id) : what === 'merge' ? await api.runMerge(id) : what === 'undo' ? await api.runUndo(id)
+          : what === 'byHand' ? await api.runByHand(id) : what === 'open' ? await api.runOpen(id) : await api.runReply(id, run.ask!.requestId, what);
         cb.current.onRun(run, r.run);
       }
-    } catch (e: any) { setErrs((m) => ({ ...m, [id]: { text: e?.message || String(e), state: run.state } })); } finally { doing.current.delete(id); setBusy(drop); }
+    } catch (e: any) {
+      // 다른 창에서 먼저 했다. 사실을 보인 다음에 이유를 말한다
+      if (e instanceof ApiError && (e.status === 404 || e.status === 409)) await cb.current.onStale(id, e.status === 404);
+      setErrs((m) => ({ ...m, [id]: { text: e?.message || String(e), state: run.state } }));
+    } finally { doing.current.delete(id); setBusy(drop); }
   }, []);
   return { busy, errs, act };
 }
@@ -93,6 +98,22 @@ function Files({ run }: { run: RunInfo }) {
     </>
   );
 }
+
+// 합쳐도 안 들어오는, 복사본에만 남은 파일. 이름은 앞 20개만 온다
+function Left({ run, text }: { run: RunInfo; text: string }) {
+  const [all, setAll] = useState(false);
+  const files = run.changes!.left?.files ?? [], more = files.length - FILES_OPEN, rest = run.changes!.leftover - files.length;
+  return (
+    <div className="r-left" data-testid="run-left">
+      <p className="hint">{text}</p>
+      {files.length > 0 && <ul className="r-files" aria-label="복사본에만 있는 파일">{(all ? files : files.slice(0, FILES_OPEN)).map((f) => <li key={f}><span className="mono">{f}</span></li>)}</ul>}
+      {(all || more <= 0) && files.length > 0 && rest > 0 && <p className="hint">그 밖에 {rest}개</p>}
+      {more > 0 && <button type="button" className="btn ghost small r-more" aria-expanded={all} onClick={() => setAll(!all)}>{all ? '접기' : `파일 ${more}개 더 보기`}</button>}
+    </div>
+  );
+}
+// 말 속의 `단추 이름`을 굵게
+const Words = ({ text }: { text: string }) => <>{text.split('`').map((t, i) => (i % 2 ? <b key={i}>{t}</b> : t))}</>;
 
 // Plenum 이 묻는 카드: 합칠까 · 복사본을 못 만드니 바로 쓰게 할까
 function AskCard({ run, ask, busy, act }: { run: RunInfo; ask: RunAsk; busy: boolean; act: RunActs['act'] }) {
@@ -144,7 +165,7 @@ const Row = memo(function Row({ run, name, projectPath, busy, err, off, act }: R
   const li = useRef<HTMLLIElement>(null);
   const used = useRef(false);     // 이 일의 단추를 눌렀다: 그 단추가 사라지면 초점을 이 일에 둔다(키보드로 이어서 쓰게)
   useEffect(() => { if (used.current && !busy && document.activeElement === document.body) { used.current = false; li.current?.focus({ preventScroll: true }); } });
-  const active = isActive(run), st = stateText(run), line = lineOf(run), merge = mergeText(run), clash = problemOf(run), can = canDo(run);
+  const active = isActive(run), st = stateText(run), line = lineOf(run), merge = mergeText(run), clash = problemOf(run), left = leftText(run), can = canDo(run);
   const unknown = off && active;  // 서버가 꺼져 지금 상태를 모른다
   const inCard = run.ask?.kind === 'merge' && !run.ask.more;   // 카드가 파일을 다 보인다
   const files = run.changes?.files.length ?? 0;
@@ -171,16 +192,19 @@ const Row = memo(function Row({ run, name, projectPath, busy, err, off, act }: R
             {merge && !run.ask && <p className={`r-merge ${run.changes.merge ?? ''}`} data-testid="run-merge"><b>{merge.text}</b>{merge.hint && ` · ${merge.hint}`}</p>}
             {clash && (
               <div className="c-line warn" role="alert" data-testid="run-conflict"><Mark kind="warn" />
-                <div>{clash.why}<ul className="r-clash">{clash.files.map((f, i) => <li key={i} className="mono">{f}</li>)}</ul>{clash.todo}</div>
+                <div>{clash.why}<ul className="r-clash">{clash.files.map((f, i) => <li key={i} className="mono">{f}</li>)}</ul><Words text={clash.todo} /></div>
               </div>
             )}
+            {left && <Left run={run} text={left} />}
           </div>
         )}
-        {(can.stop || can.merge || can.undo || can.discard) && (
+        {Object.values(can).some(Boolean) && (
           <fieldset className="r-set r-acts" disabled={off}>
             {can.stop && btn('stop', '중단', '멈추는 중…')}
             {can.merge && btn('merge', run.changes?.merge === 'undone' ? '다시 합치기' : '합치기', '준비하는 중…')}
+            {can.byHand && btn('byHand', '다 맞췄다', '적는 중…')}
             {can.undo && btn('undo', '되돌리기', '되돌리는 중…')}
+            {can.open && btn('open', '폴더 열기', '여는 중…')}
             {can.discard && btn('discard', '지우기', '지우는 중…', 'ghost')}
           </fieldset>
         )}

@@ -15,31 +15,47 @@ const done = (o: Partial<RunInfo> = {}) => run('d', { state: 'done', endedAt: 69
 const ask = { requestId: 'q', kind: 'merge' as const, changes: [], more: 0 };
 
 describe('모으기', () => {
-  it('이벤트는 같은 번호를 덮고, 목록은 이벤트를 못 덮는다. 목록끼리는 새것이 이긴다', () => {
+  it('이벤트는 같은 번호를 덮고, 묻는 사이에 온 이벤트는 목록이 못 덮는다. 목록끼리는 새것이 이긴다', () => {
     const a1 = run('a'), a2 = run('a', { state: 'done' }), b1 = run('b'), b2 = run('b', { state: 'failed' });
-    let rs = listRuns(eventRun({}, a2), [a1, b1]);
+    let rs = listRuns(eventRun({}, a2), [a1, b1], {}, 's');   // 물을 때는 없었다
     expect([rs.a.run, rs.b.run]).toEqual([a2, b1]);
-    rs = listRuns(rs, [a1, b2]);
-    expect([rs.a.run, rs.b.run]).toEqual([a2, b2]);
-    expect(listRuns(rs, [])).toBe(rs);
+    const asked = rs, a3 = run('a', { state: 'done', message: '끝' });
+    rs = listRuns(eventRun(rs, a3), [a1, b2], asked, 's');
+    expect([rs.a.run, rs.b.run]).toEqual([a3, b2]);
+  });
+  it('묻는 사이에 아무 소식도 없었으면 목록이 맞다: 다른 창에서 되돌린 것이 보인다. 같은 내용이면 다시 그리지 않는다', () => {
+    const merged = done({ changes: changes({ merge: 'merged', undoable: true }) }), undone = done({ changes: changes({ merge: 'undone' }) });
+    const rs = eventRun({}, merged), next = listRuns(rs, [undone], rs, 's');
+    expect(next.d.run).toBe(undone);
+    expect(listRuns(next, [structuredClone(undone)], next, 's')).toBe(next);
+  });
+  it('이 대화의 목록에 있던 일이 빠졌으면 지운 것이다. 목록에 나온 적 없는 일과 다른 세션의 일은 둔다', () => {
+    const a = run('a'), b = run('b'), first = eventRun({}, a), rs = eventRun(listRuns(first, [a], first, 's'), b);
+    const ids = (x: typeof rs) => shownRuns(x).map((r) => r.id);
+    expect(ids(listRuns(rs, [], rs, 's'))).toEqual(['b']);
+    expect(ids(listRuns(rs, [], rs, '다른 세션'))).toEqual(['b', 'a']);
+    const moved = eventRun(rs, run('a', { state: 'done' }));
+    expect(ids(listRuns(moved, [], rs, 's'))).toEqual(['b', 'a']);              // 묻는 사이에 소식이 왔다
+    expect(ids(listRuns(moved, [], moved, 's'))).toEqual(['b']);                // 이벤트로 바뀌어도 목록에 있던 것은 안다
+    expect(ids(listRuns(listRuns(rs, [], rs, 's'), [a], {}, 's'))).toEqual(['b']);
   });
   it('단추의 답: 그사이 이벤트가 왔으면 버린다. 아니면 쓰고, 뒤에 온 목록이 못 덮는다', () => {
     const before = run('a'), event = run('a', { state: 'done' }), got = run('a', { state: 'stopped' });
     const rs = eventRun({}, before);
     expect(answerRun(eventRun(rs, event), before, got).a.run).toBe(event);
-    expect(listRuns(answerRun(rs, before, got), [before]).a.run).toBe(got);
+    expect(listRuns(answerRun(rs, before, got), [before], rs, 's').a.run).toBe(got);
     expect(answerRun({}, before, got)).toEqual({});
   });
   it('지운 일은 늦게 온 이벤트·목록·답으로 되살아나지 않는다', () => {
     const a = run('a'), rs = dropRun(eventRun({}, a), 'a');
-    expect([shownRuns(eventRun(rs, a)), shownRuns(listRuns(rs, [a])), shownRuns(answerRun(rs, a, a)), shownRuns(closeRuns(rs))]).toEqual([[], [], [], []]);
+    expect([shownRuns(eventRun(rs, a)), shownRuns(listRuns(rs, [a], rs, 's')), shownRuns(answerRun(rs, a, a)), shownRuns(closeRuns(rs))]).toEqual([[], [], [], []]);
   });
   it('서버를 다시 켬: 돌던 것만 멈춤으로, 그 뒤 목록이 이긴다', () => {
     const rs = closeRuns(eventRun(eventRun({}, run('a', { ask })), done()));
     expect(rs.a.run).toMatchObject({ state: 'stopped', reason: 'server-closed', ask: null, chatId: null });
     expect(rs.d.run!.state).toBe('done');
     const saved = run('a', { state: 'stopped', reason: 'server-closed', changes: changes() });
-    expect(listRuns(rs, [saved]).a.run).toBe(saved);
+    expect(listRuns(rs, [saved], rs, 's').a.run).toBe(saved);
   });
   it('새로 맡긴 일이 위. 같은 때면 번호로 늘 같은 차례', () => {
     const rs = [run('a'), run('c', { startedAt: 5 }), run('b')].reduce(eventRun, {});
@@ -50,6 +66,11 @@ describe('모으기', () => {
     applyEvent(v, { seq: 2, at: 0, type: 'run', run: run('a') });
     expect(applyEvent(v, { seq: 2, at: 0, type: 'run', run: run('a', { state: 'done' }) })).toBe(false);
     expect([shownRuns(v.runs).map((r) => r.state), v.items]).toEqual([['running'], []]);
+    // 다른 창에서 지웠다. 모르는 번호여도 괜찮다
+    applyEvent(v, { seq: 3, at: 0, type: 'run-gone', runId: 'a' });
+    applyEvent(v, { seq: 4, at: 0, type: 'run-gone', runId: 'z' });
+    applyEvent(v, { seq: 5, at: 0, type: 'run', run: run('a') });
+    expect([shownRuns(v.runs), v.items]).toEqual([[], []]);
   });
 });
 
