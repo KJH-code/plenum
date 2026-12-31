@@ -5,8 +5,8 @@
 //   exit 자리에서는 stdin 이 닫힐 때까지 기다렸다가(진짜는 다음 입력을 기다린다) 그 종료 코드로 끝난다.
 // stdin 이 닫히면 남은 in 은 건너뛰고 out 을 다 낸 뒤 종료 코드 0 (녹화 06).
 // 기다리지 않던 interrupt 를 받으면 control_response {still_queued:[]} + result/error_during_execution 을 내고 종료 1.
-// FAKE_STREAM_LOG: 받은 stdin 줄 기록. FAKE_STREAM_ARGS: {args, cwd, sessionEnv, notify(받은 PLENUM_NOTIFY, 없으면 null)} 한 줄. FAKE_STREAM_DELAY_MS: out 줄 간격. 합성 대본 out 줄의 delayMs: 그 줄만 늦게 낸다.
-// --version → FAKE_CLAUDE_VERSION(기본 2.1.323), --help → FAKE_CLAUDE_HELP_EFFORT=0 이면 --effort 줄 없는 도움말, FAKE_CLAUDE_HELP_HOOKS=1 이면 --include-hook-events 줄.
+// FAKE_STREAM_LOG: 받은 stdin 줄 기록. FAKE_STREAM_ARGS: {args, cwd, sessionEnv, notify(받은 PLENUM_NOTIFY, 없으면 null), env(CODEX_CONFIG 와, 시험용 비밀 값 RUNKEY 가 든 환경 변수만)} 한 줄. FAKE_STREAM_DELAY_MS: out 줄 간격. 합성 대본 out 줄의 delayMs: 그 줄만 늦게 낸다.
+// --version → FAKE_CLAUDE_VERSION(기본 2.1.323), --help → FAKE_CLAUDE_HELP_EFFORT=0 이면 --effort 줄 없는 도움말, FAKE_CLAUDE_HELP_HOOKS=1 이면 --include-hook-events 줄, FAKE_CLAUDE_HELP_TOOLS=1 이면 --tools 줄.
 // FAKE_CLAUDE_AUTH=needed: auth status 에 로그인 안 됨이라고 답한다. 없으면 모르는 명령이다(종료 64).
 // out 줄의 __PLENUM_NONCE__ 는 받은 --settings 훅 명령의 nonce 로 바꿔 낸다(합성 대본이 우리 훅 hook_response 를 흉내 낼 때).
 // FAKE_STREAM_WAITS(선택): in 자리에서 기다리기 시작할 때 "<대본 인덱스> <msg.type>", exit 자리에서 stdin 닫힘을 기다리기 시작할 때
@@ -29,13 +29,14 @@ if (args[0] === '--help') {
     '  --model <model>                   Model for the current session'];
   if (env.FAKE_CLAUDE_HELP_EFFORT !== '0') lines.push('  --effort <level>                  Effort level for the current session (low, medium, high, xhigh, max)');
   if (env.FAKE_CLAUDE_HELP_HOOKS === '1') lines.push('  --include-hook-events             Include all hook lifecycle events in the output stream');
+  if (env.FAKE_CLAUDE_HELP_TOOLS === '1') lines.push('  --tools <tools...>                Specify the list of available tools from the built-in set');
   lines.push('  --resume [value]                  Resume a conversation');
   console.log(lines.join('\n'));
   process.exit(0);
 }
 if (env.FAKE_CLAUDE_AUTH === 'needed' && args.join(' ') === 'auth status') { console.log(JSON.stringify({ loggedIn: false })); process.exit(1); }
 if (!args.includes('-p')) { console.error('fake claude stream: -p 가 없다'); process.exit(64); }
-if (env.FAKE_STREAM_ARGS) fs.appendFileSync(env.FAKE_STREAM_ARGS, JSON.stringify({ args, cwd: process.cwd(), sessionEnv: [env.CLAUDE_CODE_SESSION_ID || null, env.CLAUDE_CODE_REMOTE_SESSION_ID || null], notify: env.PLENUM_NOTIFY === undefined ? null : env.PLENUM_NOTIFY }) + '\n');
+if (env.FAKE_STREAM_ARGS) fs.appendFileSync(env.FAKE_STREAM_ARGS, JSON.stringify({ args, cwd: process.cwd(), sessionEnv: [env.CLAUDE_CODE_SESSION_ID || null, env.CLAUDE_CODE_REMOTE_SESSION_ID || null], notify: env.PLENUM_NOTIFY === undefined ? null : env.PLENUM_NOTIFY, env: Object.fromEntries(Object.entries(env).filter(([k, v]) => k === 'CODEX_CONFIG' || v.includes('RUNKEY'))) }) + '\n');
 const hang = env.FAKE_STREAM_HANG === '1';
 if (hang) {
   const g = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
@@ -111,7 +112,7 @@ export interface FakeStreamClaude {
   pidsFile: string;    // HANG: "자기 손자"
   env(o?: { script?: string; hang?: boolean; delayMs?: number; version?: string; helpEffort?: boolean; helpHooks?: boolean; extra?: Record<string, string> }): NodeJS.ProcessEnv;
   stdin(): any[];
-  argsCalls(): { args: string[]; cwd: string; sessionEnv: (string | null)[]; notify: string | null }[];
+  argsCalls(): { args: string[]; cwd: string; sessionEnv: (string | null)[]; notify: string | null; env: Record<string, string> }[];
   hangPids(): number[][];
 }
 

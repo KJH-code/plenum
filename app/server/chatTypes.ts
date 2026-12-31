@@ -248,6 +248,7 @@ export interface ChatInfo {
   startedAt: number;         // ms
   lastAt: number;            // 마지막 이벤트 시각 ms
   turnAt: number;            // 마지막으로 글을 보낸 시각 ms (시작할 때의 글, 이어하기로 전달된 글 포함)
+  worker?: { runId: string; leaderChatId: string }; // 다른 채팅이 맡긴 일을 하는 채팅. 채팅 목록에는 안 나온다(findBySession·get·onEvent 로만 온다)
   runs?: { active: number; asking: number }; // 맡긴 일: 도는 것 · 사용자의 답을 기다리는 것. 맡긴 적이 없으면 없음
 }
 

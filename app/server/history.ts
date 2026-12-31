@@ -195,7 +195,7 @@ export async function listSessionsOf(projectPaths: string[], opts: HistoryOption
   const byCwd = new Map<string, { sid: string; p: Parsed; firstQuestion: string }[]>();
   files.forEach(({ sid }, i) => {
     const p = parsed[i];
-    if (!p || p.cwd === null) return;
+    if (!p || p.cwd === null || meta[sid]?.worker) return; // 맡긴 일의 세션은 목록에 안 나온다
     if (p.firstQuestion === null) return; // 진짜 사람 메시지가 없음(/usage 만 친 세션 등)
     const key = pathKey(p.cwd, platform);
     const item = { sid, p, firstQuestion: p.firstQuestion };

@@ -17,7 +17,7 @@
 //   {cmd, withdraw:true}       승인 요청을 보냈다가 바로 거둬들인다($/cancel_request)
 //   {error:{code,message}}     턴을 오류로 끝낸다 · {exit:n} 프로세스를 끝낸다
 // 한 세션은 한 프로세스만 연다: 다른 살아 있는 프로세스가 연 세션의 session/load 는 thread_active_writer 로 거절한다(진짜 codex 와 같다). session/close 로는 안 놓고 프로세스가 끝나야 놓는다.
-// 환경 변수: FAKE_ACP_LOG(받은 줄 기록), FAKE_ACP_ARGS({args,cwd,pid} 한 줄), FAKE_ACP_LOGIN=needed(session/new·load 가 -32000),
+// 환경 변수: FAKE_ACP_LOG(받은 줄 기록), FAKE_ACP_ARGS({args,cwd,pid,env} 한 줄), FAKE_ACP_NO_MCP=1(도구 서버를 http 로 못 붙이는 어댑터), FAKE_ACP_LOGIN=needed(session/new·load 가 -32000),
 //   FAKE_ACP_STUCK=<메서드>(그 요청에 답하지 않음), FAKE_ACP_EXIT=<메서드>(그 요청을 받으면 종료 1), FAKE_ACP_SPLIT=1(출력을 1바이트씩 나눠 씀),
 //   FAKE_ACP_QUOTA=<JSON>(quota/status 의 pools. 턴이 시작될 때 quota/status_update 로도 보낸다),
 //   FAKE_ACP_LINGER=<ms>(stdin 이 닫힌 뒤 이만큼 있다가 끝난다. 진짜는 약 2초),
@@ -30,7 +30,7 @@ const fs = require('fs');
 const path = require('path');
 const env = process.env;
 const STATE = env.FAKE_ACP_STATE;
-if (env.FAKE_ACP_ARGS) fs.appendFileSync(env.FAKE_ACP_ARGS, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), pid: process.pid }) + '\n');
+if (env.FAKE_ACP_ARGS) fs.appendFileSync(env.FAKE_ACP_ARGS, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), pid: process.pid, env: Object.fromEntries(Object.entries(env).filter(([k, v]) => k === 'CODEX_CONFIG' || v.includes('RUNKEY'))) }) + '\n');
 
 // ── 줄 쓰기 ──
 let writing = Promise.resolve();
@@ -143,7 +143,7 @@ function handle(m) {
   switch (m.method) {
     case 'initialize':
       return ok({ protocolVersion: 1, agentInfo: { name: 'fake-acp', title: 'Fake', version: '2.18.0' }, authMethods: [],
-        agentCapabilities: { loadSession: true, auth: { status: {} }, quota: {}, sessionCapabilities: { resume: {}, list: {}, close: {} } } });
+        agentCapabilities: { loadSession: true, ...(env.FAKE_ACP_NO_MCP === '1' ? {} : { mcpCapabilities: { acp: true, http: true, sse: false } }), auth: { status: {} }, quota: {}, sessionCapabilities: { resume: {}, list: {}, close: {} } } });
     case 'auth/status': return ok({ state: login ? 'unauthenticated' : 'not_required' });
     case 'quota/status': return login ? no(AUTH) : ok({ pools: POOLS || [{ poolId: 'codex', meters: [{ meterId: 'primary', window: 'PT5H', usedPercent: 12, status: 'ok' }] }] });
     case 'session/new': {
@@ -228,7 +228,7 @@ export interface FakeAcp {
   stateDir: string; logFile: string; argsFile: string;
   env(extra?: Record<string, string>): NodeJS.ProcessEnv;
   stdin(): any[];                             // 받은 줄
-  argsCalls(): { args: string[]; cwd: string; pid: number }[];
+  argsCalls(): { args: string[]; cwd: string; pid: number; env: Record<string, string> }[]; // env: CODEX_CONFIG 와, 시험용 비밀 값(RUNKEY)이 든 것만
 }
 export function makeFakeAcp(dir: string): FakeAcp {
   const stateDir = path.join(dir, 'state');

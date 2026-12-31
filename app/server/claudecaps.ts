@@ -9,7 +9,7 @@ import type { ProviderConfig } from './provider/config.ts';
 import { programFor } from './provider/launch.ts';
 
 // hookEvents: --include-hook-events 가 있음(세션 허용 자동 허용의 폴더 훅, chat.ts). 노트북 2.1.248 에 있음(help 확인)
-export interface ClaudeCaps { found: boolean; version: string | null; effort: boolean; hookEvents: boolean; timedOut?: true } // timedOut: deadline 을 준 호출이 시간을 넘김
+export interface ClaudeCaps { found: boolean; version: string | null; effort: boolean; hookEvents: boolean; tools?: true; timedOut?: true } // tools: --tools 가 있음(읽기만 워커). timedOut: deadline 을 준 호출이 시간을 넘김
 
 const cache = new Map<string, ClaudeCaps>();
 const TIMEOUT_MS = 15000;
@@ -88,7 +88,7 @@ export async function claudeCaps(baseEnv: NodeJS.ProcessEnv = process.env, platf
   const hit = cache.get(key);
   if (hit) return { ...hit };
   try { h = await ask('--help'); } catch { return { found: true, version, effort: false, hookEvents: false }; }
-  const caps: ClaudeCaps = { found: true, version, effort: /(^|\s)--effort\b/m.test(h.output), hookEvents: /(^|\s)--include-hook-events\b/m.test(h.output) };
+  const caps: ClaudeCaps = { found: true, version, effort: /(^|\s)--effort\b/m.test(h.output), hookEvents: /(^|\s)--include-hook-events\b/m.test(h.output), ...(/^\s+--tools\b/m.test(h.output) ? { tools: true as const } : {}) };
   if (o.deadline !== undefined && h.timedOut) return { ...caps, timedOut: true };
   // 실패(시간 초과·오류)는 캐시하지 않는다 — 다음에 다시 본다
   if (version && h.code === 0 && !h.timedOut) cache.set(key, caps);

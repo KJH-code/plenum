@@ -23,6 +23,8 @@ export interface ProviderConfig {
   models: { id: string; label?: string; efforts?: string[]; default?: boolean }[];
   userModels?: true;         // models 를 사용자가 2단에 적었다(빈 목록은 안 적은 것으로 본다)
   permissionMode?: string;   // ACP 세션 모드 id. 새 세션·이어하기마다 첫 글보다 먼저 정한다. 못 정하면 채팅을 시작하지 않는다. 없으면 어댑터 기본
+  workerModes?: { read: string; write: string }; // 맡긴 일(워커)의 승인 방식: 읽기만 · 도는 폴더 안에서는 안 묻고 쓰기. 없으면 워커로 쓸 수 없다
+  sandboxEnv?: string;       // 샌드박스 설정을 JSON 으로 받는 환경 변수 이름(provider/sandbox.ts). Codex 어댑터만 안다
   modelArg?: string[];
   effortArg?: string[];
   capabilities?: Partial<Capabilities>;
@@ -64,6 +66,8 @@ const SHAPE: Shape = {
   minVersion: version,
   models,
   permissionMode: str,
+  workerModes: { read: str, write: str },
+  sandboxEnv: (v) => typeof v === 'string' && /^[A-Z][A-Z0-9_]*$/.test(v),
   modelArg: strings,
   effortArg: strings,
   capabilities: Object.fromEntries(CAPABILITIES.map((k) => [k, bool])),
@@ -78,6 +82,7 @@ const REQUIRED: [string, string[]][] = [
   ['oneshot', ['bin', 'args', 'sandbox.implement', 'sandbox.review', 'output', 'timeoutSec']],
   ['auth.check', ['args', 'stream', 'okPattern']],
   ['worker', ['permission', 'worktree', 'timeoutSec']],
+  ['workerModes', ['read', 'write']],
 ];
 
 // 받기만 하고 쓰는 코드가 없는 칸. 사용자가 적으면 알려 준다. 플러그인 워커가 읽는 칸(oneshot·worker·limits·auth.check)은 넣지 않는다
