@@ -112,7 +112,7 @@ export function createHandler(opts: ServerOptions = {}) {
   let activityRef: ReturnType<typeof createActivity> | null = null;
   // ACP(Codex 등)의 지난 세션·한도를 물어보는 도우미. 한도는 채팅 매니저가 한곳에 둔다
   const helpers = createHelpers({ cfgDir, env, ...opts.helperOptions, onQuota: (id, windows) => chats.setProviderLimits(id, windows) });
-  const chats: ChatManager = opts.chats ?? createChatManager({ cfgDir, env, deps: { released: helpers.released, workerModel: kitModel, terminalAlive: (sid) => activityRef?.terminalAlive(sid) ?? false, ...opts.chatDeps } });
+  const chats: ChatManager = opts.chats ?? createChatManager({ cfgDir, env, deps: { caps: providers.claude, released: helpers.released, workerModel: kitModel, terminalAlive: (sid) => activityRef?.terminalAlive(sid) ?? false, ...opts.chatDeps } });
   const activity = createActivity({ cfgDir, chats, workerModel: kitModel });
   activityRef = activity;
   // 작동 중 칸은 채팅을 프로젝트 경로로 묶는다 — 채팅 init 때 그 채팅의 프로젝트 경로를 알려 준다
@@ -259,7 +259,7 @@ export function createHandler(opts: ServerOptions = {}) {
     if (await handleHistory(ctx, { claudeHome: opts.claudeHome, runningOf, chatsOf: (id) => chats.list(id), helpers, pastOf: chats.pastOf })) return;
     if (await handleActivity(ctx, { activity, chats, launcher, providerOf: sessionProvider })) return;
     if (a === 'limits' && !b && method === 'GET' && req.headers['x-plenum'] === '1') helpers.refresh(); // 답은 가진 값. 새 값은 다음에 부를 때
-    if (await handleChat(ctx, chats)) return;
+    if (await handleChat(ctx, chats, providers.claude)) return;
     // ── 3단계 라우트 끝 ──
     throw new UserError(404, `없는 API: ${method} /api/${parts.join('/')}`);
   }
@@ -279,8 +279,8 @@ export function createHandler(opts: ServerOptions = {}) {
       else send(res, 500, { error: `서버 오류: ${e && e.message ? e.message : String(e)}` });
     }
   };
-  // main.ts 가 끌 때 채팅·도우미를 정리하려고 꺼내 쓴다
-  return Object.assign(handler, { chats, activity, helpers });
+  // main.ts 가 끌 때 채팅·도우미·감지를 정리하려고 꺼내 쓴다
+  return Object.assign(handler, { chats, activity, helpers, providers });
 }
 
 // 4317부터 빈 포트를 찾는다 (최대 20칸).

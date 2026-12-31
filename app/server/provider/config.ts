@@ -21,6 +21,7 @@ export interface ProviderConfig {
   install?: { npm: string; role: 'cli' | 'adapter' | 'schema'; watch: string }[];
   minVersion?: string;       // CLI(oneshot.bin, 없으면 command.bin)의 버전. 어댑터 버전 아님
   models: { id: string; label?: string; efforts?: string[]; default?: boolean }[];
+  userModels?: true;         // models 를 사용자가 2단에 적었다(빈 목록은 안 적은 것으로 본다)
   permissionMode?: string;   // ACP 세션 모드 id. 새 세션·이어하기마다 첫 글보다 먼저 정한다. 못 정하면 채팅을 시작하지 않는다. 없으면 어댑터 기본
   modelArg?: string[];
   effortArg?: string[];
@@ -78,6 +79,9 @@ const REQUIRED: [string, string[]][] = [
   ['auth.check', ['args', 'stream', 'okPattern']],
   ['worker', ['permission', 'worktree', 'timeoutSec']],
 ];
+
+// 받기만 하고 쓰는 코드가 없는 칸. 사용자가 적으면 알려 준다. 플러그인 워커가 읽는 칸(oneshot·worker·limits·auth.check)은 넣지 않는다
+const UNUSED = ['install', 'modelArg', 'effortArg', ...CAPABILITIES.filter((k) => k !== 'effortSelect').map((k) => `capabilities.${k}`), 'auth.allowMethods', 'docs'];
 
 export const PROVIDER_ID = /^[a-z0-9-]+$/;
 
@@ -159,13 +163,19 @@ function finish(value: Obj, warnings: string[]): ProviderConfig {
 export function loadProviders(cfgDir: string, appDir = APP_DIR): LoadedProviders {
   const found = new Map<string, Tier>();
   const loose: string[] = [];
-  const dirs = [{ dir: path.join(appDir, 'providers'), label: '앱 설정' }, { dir: path.join(cfgDir, 'providers'), label: '내 설정' }];
+  const userDir = path.join(cfgDir, 'providers');
+  const dirs = [{ dir: path.join(appDir, 'providers'), label: '앱 설정' }, { dir: userDir, label: '내 설정' }];
   for (const { dir, label } of dirs) {
     for (const id of idsIn(dir)) {
       const base = found.get(id);
       const name = `${label} providers/${id}.json`;
       try {
         const t = readTier(path.join(dir, `${id}.json`), id, !!base);
+        if (dir === userDir) {
+          const unused = UNUSED.filter((k) => at(t.value, k) !== undefined);
+          if (unused.length) t.warnings.push(`아직 쓰지 않는 칸: ${unused.join(', ')}`);
+          if ((t.value.models as unknown[] | undefined)?.length) t.value.userModels = true;
+        }
         const warnings = t.warnings.map((w) => `${name}: ${w}`);
         found.set(id, base ? { id, value: merge(base.value, t.value), warnings: [...base.warnings, ...warnings] } : { ...t, warnings });
       } catch (e: any) {
@@ -177,6 +187,12 @@ export function loadProviders(cfgDir: string, appDir = APP_DIR): LoadedProviders
   providers.sort((a, b) => Number(b.id === 'claude') - Number(a.id === 'claude')); // 안정 정렬: 나머지 순서는 그대로
   return { providers, warnings: loose };
 }
+
+// 채팅·감지가 띄울 claude 명령(두 단을 합친 것)
+export const claudeCommand = (cfgDir: string): ProviderConfig['command'] => loadProviders(cfgDir).providers.find((p) => p.id === 'claude')!.command;
+
+// 로그인이 필요할 때 무엇을 하면 되는지 한 문장
+export const loginGuide = (cfg: ProviderConfig): string => (cfg.auth.loginHint ? `${cfg.auth.loginHint} 을 하고 다시 확인한다` : `${cfg.name} 에 로그인하고 다시 확인한다`);
 
 // 승인 선택지 표 app/providers/<id>.options.json. 어댑터 버전에 묶인 앱의 것이라 사용자 폴더의 같은 이름 파일은 읽지 않는다.
 // 없거나 못 읽으면 null — 드라이버가 ACP 의 종류만 보고 "한 번 허용"만 보여 준다
