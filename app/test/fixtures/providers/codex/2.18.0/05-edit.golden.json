@@ -1,0 +1,220 @@
+{
+ "scene": "05-edit",
+ "events": [
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-2606-79a1-b5f1-6dadb6929a6c",
+   "type": "sessionStarted",
+   "model": "gpt-6.2-sol",
+   "mode": "read-only",
+   "resumed": false,
+   "version": "2.18.0",
+   "permissionMode": "read-only"
+  },
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-2606-79a1-b5f1-6dadb6929a6c",
+   "type": "toolCall",
+   "toolCallId": "c30",
+   "title": "Editing files",
+   "kind": "edit",
+   "status": "pending",
+   "toolName": "edit",
+   "rawInput": {
+    "paths": [
+     "/tmp/홍길동/프로젝트/메모.txt",
+     "/tmp/홍길동/프로젝트/새.txt"
+    ]
+   },
+   "locations": [
+    {
+     "path": "/tmp/홍길동/프로젝트/메모.txt"
+    },
+    {
+     "path": "/tmp/홍길동/프로젝트/새.txt"
+    }
+   ],
+   "parentToolCallId": null
+  },
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-2606-79a1-b5f1-6dadb6929a6c",
+   "type": "requestPermission",
+   "requestId": "acp-1",
+   "toolCall": {
+    "toolCallId": "c30",
+    "title": "Edit files",
+    "kind": "edit",
+    "toolName": "edit",
+    "rawInput": {
+     "paths": [
+      "/tmp/홍길동/프로젝트/메모.txt",
+      "/tmp/홍길동/프로젝트/새.txt"
+     ]
+    },
+    "locations": [
+     {
+      "path": "/tmp/홍길동/프로젝트/메모.txt"
+     },
+     {
+      "path": "/tmp/홍길동/프로젝트/새.txt"
+     }
+    ]
+   },
+   "options": [
+    {
+     "optionId": "allow_once",
+     "name": "허용",
+     "kind": "allow_once",
+     "scope": "once"
+    },
+    {
+     "optionId": "allow_session",
+     "name": "이 세션 동안 허용",
+     "kind": "allow_always",
+     "scope": "session"
+    },
+    {
+     "optionId": "reject_once",
+     "name": "거부",
+     "kind": "reject_once",
+     "scope": "once"
+    }
+   ],
+   "diff": [
+    {
+     "path": "/tmp/홍길동/프로젝트/메모.txt",
+     "old": "하나\n둘\n셋\n",
+     "new": "하나\n두울\n셋\n",
+     "kind": "update"
+    },
+    {
+     "path": "/tmp/홍길동/프로젝트/새.txt",
+     "old": "",
+     "new": "새 파일\n",
+     "kind": "add"
+    }
+   ],
+   "reason": "이 세션 동안 허용의 뜻: 이 파일들은 다시 묻지 않는다",
+   "ext": {
+    "acp": {
+     "remembers": false
+    }
+   }
+  },
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-2606-79a1-b5f1-6dadb6929a6c",
+   "type": "toolCall",
+   "toolCallId": "c30",
+   "title": "Editing files",
+   "kind": "edit",
+   "status": "completed",
+   "output": {
+    "text": "",
+    "isError": false
+   }
+  },
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-2606-79a1-b5f1-6dadb6929a6c",
+   "type": "toolCall",
+   "toolCallId": "c32",
+   "title": "Read file '/tmp/홍길동/프로젝트/메모.txt'",
+   "kind": "read",
+   "status": "pending",
+   "toolName": "exec_command",
+   "rawInput": {
+    "file_path": "/tmp/홍길동/프로젝트/메모.txt"
+   },
+   "locations": [
+    {
+     "path": "/tmp/홍길동/프로젝트/메모.txt"
+    }
+   ],
+   "parentToolCallId": null
+  },
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-2606-79a1-b5f1-6dadb6929a6c",
+   "type": "toolCall",
+   "toolCallId": "c32",
+   "title": "Read file '/tmp/홍길동/프로젝트/메모.txt'",
+   "kind": "read",
+   "status": "completed",
+   "output": {
+    "text": "하나\n두울\n셋\n",
+    "isError": false
+   }
+  },
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-2606-79a1-b5f1-6dadb6929a6c",
+   "type": "toolCall",
+   "toolCallId": "c33",
+   "title": "cat 없는파일; echo 끝",
+   "kind": "execute",
+   "status": "pending",
+   "toolName": "exec_command",
+   "rawInput": {
+    "command": "/bin/bash -lc 'cat 없는파일; echo 끝'",
+    "cwd": "/tmp/홍길동/프로젝트"
+   },
+   "parentToolCallId": null
+  },
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-2606-79a1-b5f1-6dadb6929a6c",
+   "type": "toolCall",
+   "toolCallId": "c33",
+   "title": "cat 없는파일; echo 끝",
+   "kind": "execute",
+   "status": "completed",
+   "output": {
+    "text": "cat: 없는파일: No such file or directory\n끝\n",
+    "isError": false
+   }
+  },
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-2606-79a1-b5f1-6dadb6929a6c",
+   "type": "message",
+   "role": "agent",
+   "phase": "chunk",
+   "messageId": "m34",
+   "index": 0,
+   "text": "끝났다"
+  },
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-2606-79a1-b5f1-6dadb6929a6c",
+   "type": "message",
+   "role": "agent",
+   "phase": "final",
+   "messageId": "m34",
+   "text": "끝났다"
+  },
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-2606-79a1-b5f1-6dadb6929a6c",
+   "type": "turnEnd",
+   "deniedCount": 0,
+   "stopReason": "end_turn",
+   "text": null,
+   "rawSubtype": "end_turn",
+   "isError": false
+  }
+ ],
+ "history": []
+}

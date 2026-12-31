@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "id": "codex",
+  "name": "Codex",
+  "$comment": "Plenum 은 driver(acp)를 쓴다. command.bin 의 codex-acp 는 앱에 든 vendor/codex-acp 를 뜻한다(server/provider/launch.ts). 플러그인 워커는 oneshot(codex exec)을 쓴다. minVersion 은 Codex 본체 버전이다",
+  "driver": "acp",
+  "command": { "bin": "codex-acp" },
+  "oneshot": {
+    "bin": "codex",
+    "args": ["exec", "--json", "--sandbox", "{sandbox}", "--skip-git-repo-check", "-C", "{cwd}", "-o", "{lastMessageFile}"],
+    "sandbox": { "implement": "workspace-write", "review": "read-only" },
+    "output": "jsonl-events",
+    "timeoutSec": 1800
+  },
+  "install": [
+    { "npm": "@agentclientprotocol/codex-acp", "role": "adapter", "watch": "codex-acp" },
+    { "npm": "@openai/codex", "role": "cli", "watch": "codex-exec" },
+    { "npm": "@openai/codex", "role": "schema", "watch": "codex-app-server" }
+  ],
+  "minVersion": "0.166.0",
+  "permissionMode": "read-only",
+  "models": [],
+  "auth": {
+    "check": { "bin": "codex", "args": ["login", "status"], "stream": "both", "okPattern": "^Logged in using (.+)$" },
+    "loginHint": "터미널에서 codex login"
+  },
+  "limits": { "policy": "hard-only", "windows": [], "stopBelowPct": 10 },
+  "worker": { "permission": "allow-in-worktree", "worktree": true, "timeoutSec": 1800 },
+  "docs": ["https://github.com/agentclientprotocol/codex-acp", "https://developers.openai.com/codex/noninteractive"]
+}

@@ -1,18 +1,23 @@
 # Plenum
 
-Claude Code 세션 런처. 흡기 플레넘처럼 모았다가 나눠 보낸다.
+Claude Code·Codex 세션 런처. 흡기 플레넘처럼 모았다가 나눠 보낸다.
 
 ![대화 화면: 왼쪽에 프로젝트별 세션 목록, 오른쪽에 대화와 승인 카드](docs/images/chat.png)
 
 - **kit 컴파일러**: 사람이 고치는 원본 `kit/`(중립 형식)을 Claude Code 플러그인 `build/claude-code/`로 만든다. 워커 하나의 모델을 바꾸면 고치는 파일은 하나다
-- **앱** (`app/`, 3단계): 왼쪽에 모든 프로젝트의 세션 목록(확인 필요·작업 중·날짜, 작동 중 워커, 한도), 오른쪽에 Claude Code 채팅(질문·승인 카드, 지난 세션을 누르고 글을 쓰면 이어짐, 터미널로 열기), 설정 › 프로젝트 관리, 설정 › 워커 보기·편집(모델·노력도 → 자동 빌드·commit·push), 소스/설치본 버전 비교와 설치본 반영
+- **앱** (`app/`, 3단계): 왼쪽에 모든 프로젝트의 세션 목록(확인 필요·작업 중·날짜, 작동 중 워커, 한도), 오른쪽에 Claude Code 또는 Codex 채팅(질문·승인 카드, 지난 세션을 누르고 글을 쓰면 이어짐, 터미널로 열기는 Claude만), 설정 › 프로젝트 관리, 설정 › 워커 보기·편집(모델·노력도 → 자동 빌드·commit·push), 소스/설치본 버전 비교와 설치본 반영
 
 ## 화면
 
 | 새 세션 | 답 |
 | --- | --- |
-| ![새 세션 화면: 프로젝트와 모델을 고르고 할 일을 적는다](docs/images/new.png) | ![답 화면: 표와 코드 칸](docs/images/answer.png) |
+| ![새 세션 화면: 누구한테 맡길지(Claude·Codex) 고르고 할 일을 적는다](docs/images/new.png) | ![답 화면: 표와 코드 칸](docs/images/answer.png) |
 
+| Codex 대화 |
+| --- |
+| ![Codex 대화 화면: 파일을 고치기 전에 바뀌는 내용을 보이고 묻는 카드](docs/images/codex.png) |
+
+- **AI 고르기**: 새 세션에서 Claude와 Codex 중에 고른다. 카드에 준비됐는지와 한도가 나오고, 안 깔렸거나 로그인이 필요하면 무엇을 하면 되는지 나온다. 고른 AI와 모델·노력도는 기억한다
 - **도구 기록**은 `파일 2개 읽음 · 명령 1개 실행 · 9초`처럼 한 줄이다. 누르면 이름·입력·결과가 나온다
 - **승인 카드**는 무엇을 허용하는지 명령·경로를 그대로 보인다. 허용, 이 세션 동안 허용, 거부(이유를 적을 수 있다). 답하면 한 줄로 줄어든다
 - **입력창** 아래 줄에서 모델·노력도를 고른다. 채팅이 살아 있는 동안에는 바꿀 수 없어서 지금 모델만 보인다. Enter로 보내고 Shift+Enter로 줄을 바꾼다
@@ -99,6 +104,20 @@ git clone https://github.com/KJH-code/plenum && cd plenum/app && npm ci && npm s
 - `npm install` 대신 `npm ci`를 쓴다. lock 파일 그대로 설치한다(npm 10에서 lock 파일 없이 `npm install` 하면 vitest 4 의존성 계산 중 `Cannot read properties of null (reading 'edgesOut')`로 멈춘다)
 - 외부 에디터 기본 명령은 `code`(VS Code). 설정 › 일반에서 바꾼다. 실패하면 종료 코드와 메시지를 보여 준다
 
+## Codex 쓰기
+
+1. Codex CLI를 깐다: [설치 안내](https://developers.openai.com/codex/cli) (0.166.0 이상)
+2. 터미널(Windows는 PowerShell)에서 `codex login`으로 로그인한다. PowerShell에서 막히면 `codex.cmd login`. Plenum은 로그인 정보를 읽거나 저장하지 않고 `codex`에게 상태만 묻는다
+3. Plenum 새 세션에서 Codex를 고르고 할 일을 적는다. `로그인 필요`가 남아 있으면 `다시 확인`을 누른다. Plenum을 켠 뒤에 Codex를 깔았으면 그 창을 닫고 새 PowerShell 창에서 다시 켠다
+
+- **고치기 전에 늘 묻는다.** Codex를 혼자 쓰면 프로젝트 안의 파일은 안 묻고 고치는데, Plenum은 채팅을 열 때마다 승인 방식을 `read-only`로 정한다. Codex 설정(`config.toml`)에 적힌 값보다 먼저다. 지금 방식은 대화 화면 위에 `고치기 전에 물어봄`처럼 나온다
+- 바꾸려면 `<설정 폴더>/providers/codex.json`(Windows는 `%APPDATA%\plenum\providers\codex.json`)에 `{ "schema": 1, "id": "codex", "permissionMode": "agent" }`를 적는다. `agent`는 프로젝트 안의 파일을 안 묻고 고치고, 프로젝트 밖 일은 AI가 대신 심사한다. `agent-full-access`는 모두 안 묻고 실행한다
+- 파일 카드는 무엇을 하는지 묻는다: 지움·새로 만듦·덮어씀·옮김·고침. 이미 있는 내용이 없어지면 경고하고, 무엇이 바뀌는지 받지 못한 파일(아주 큰 파일)은 그렇다고 말한다
+- AI에게 못 보낸 글(시작 실패, 답하는 중에 보냈는데 AI가 먼저 끝남)은 입력창으로 돌아온다. 다른 화면에 있었어도 그 세션이나 새 세션의 입력창에 들어간다
+- 거부하면 그 명령만이 아니라 Codex의 이번 작업도 멈춘다. 적은 이유는 다음 글과 함께 간다
+- Codex 세션에는 터미널로 열기와 `/jh-kit:start` 단추가 없다
+- 모델만 가짜로 두고 진짜 Codex를 CI의 ubuntu·windows에서 돌린다(대화, 허용·거부, 한글 이름 파일 고치기, 중단, 이어하기, 끝난 뒤 남는 프로세스 0). **진짜 ChatGPT 계정으로는 아직 안 돌려 봤다**
+
 ## 개발
 
 ```bash
@@ -107,11 +126,13 @@ npm test
 
 ```bash
 cd app && npm run typecheck && npm test && npm run e2e
+CODEX_PATH=<codex 실행 파일> npm run e2e:codex   # 진짜 Codex + 가짜 모델
 ```
 
 Node 18 이상 (컴파일러), Node 20.19 이상 (앱). GitHub Actions가 ubuntu·windows에서 한글 이름 임시 폴더로 돌린다(`.github/workflows/test.yml`).
 
 ## 남은 일 (3단계 리뷰 하·노트북 확인, 0.3.x)
+- Codex: 터미널로 열기. 진짜 ChatGPT 계정으로 돌려 보기(한도 숫자, 실제 모델의 답)
 - 끝난 채팅과 이벤트 버퍼가 서버가 도는 동안 메모리에 계속 남는다 — 개수·시간 상한을 두고 버리기
 - PowerShell 세션 허용: Plenum 이 (도구 Bash·PowerShell, description 뺀 입력, 실제 폴더, blocked_path)를 기억해 같은 요청을 카드 없이 대신 허용하게 바꿨다(D안). 실제 폴더는 Plenum 이 채팅에 붙인 PreToolUse 훅(`--include-hook-events` + `--settings`)이 알려 준 셸 cwd. 노트북 녹화 07(2026-11-26, claude 2.1.248)에서 훅 cwd 가 `Set-Location` 을 따라가는 것까지 확인했고 계약 테스트가 재생한다
 - 자동 허용은 Plenum 이 붙인 PreToolUse 훅이 알려 준 실제 폴더가 있을 때만 — 훅이 안 돌거나 `--include-hook-events` 가 없는 버전이면 같은 명령도 매번 카드. 훅 설정은 채팅마다 `<설정 폴더>/hooks/<chatId>.json` 파일로 써서 `--settings <경로>` 로 넘기고(.cmd·.exe 같은 길) 채팅이 끝나면·서버가 다시 켜지면 지운다. 설정 폴더 경로에 `"`·`%` 가 있으면(cmd 가 해석) 훅을 안 붙인다 → 자동 허용 꺼짐
@@ -137,6 +158,12 @@ Node 18 이상 (컴파일러), Node 20.19 이상 (앱). GitHub Actions가 ubuntu
 - 승인 카드의 숨은 글자 표시가 보통 빈칸처럼 보이는 글자(U+00A0·U+3000)와 U+FFFC 는 표시하지 않는다
 
 ## 변경 기록
+
+### 0.5.0
+- Codex 채팅: 새 세션 화면에서 "누구한테 맡길까?"로 Claude와 Codex를 고른다. 안 깔림·업데이트 필요·로그인 필요를 구분해 알리고, `다시 확인`을 누르거나 창으로 돌아오면 다시 본다. 확인이 늦어도 글은 바로 쓸 수 있다
+- 모델·노력도를 AI마다 따로 기억한다. 이어하기는 그 세션의 AI로 간다. 왼쪽 목록에 AI 표시(Claude 동그라미, Codex 네모)
+- 승인 카드가 Codex의 명령·파일 고치기를 읽는다: 지움·새로 만듦·덮어씀·옮김·고침을 나눠 묻고, 여러 파일의 바뀌는 내용을 모두 보이고, 거부하면 작업도 멈춘다고 알린다. 바뀌는 내용에서 그대로인 줄은 회색으로 나온다(Claude 카드도)
+- 한도는 AI마다 따로 본다. 한쪽이 막혀도 다른 쪽으로 보낼 수 있다
 
 ### 0.4.0
 - 대화 화면: 도구 기록을 하는 일로 묶은 한 줄로, 승인 카드는 테두리 대신 면으로(답하면 한 줄), 모델·노력도 고르기는 입력창 안으로. 입력창은 10줄까지 늘어난다. 맨 아래에 있을 때만 새 글을 따라가고 `아래로` 단추가 생겼다. 코드 칸에 복사 단추, `---` 구분선. 위 줄 상태는 목록과 같은 말(확인 필요·작업 중)이고 끝나면 비운다. `/jh-kit:start` 단추는 kit 레포가 있을 때만 보인다

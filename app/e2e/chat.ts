@@ -52,7 +52,7 @@ async function noHScroll(where: string) {
   const r = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, iw: window.innerWidth }));
   assert.ok(r.sw <= r.iw, `${where}: 가로 스크롤 생김 (scrollWidth ${r.sw} > ${r.iw})`);
 }
-const newSession = async () => { await page.getByRole('link', { name: '새 세션', exact: true }).click(); await page.getByRole('heading', { name: '무엇을 할까?' }).waitFor(T); };
+const newSession = async () => { await page.getByRole('link', { name: '새 세션', exact: true }).click(); await page.getByRole('heading', { name: '누구한테 맡길까?' }).waitFor(T); };
 // 지난 세션 줄을 누르면 바로 열린다(버튼을 한 번 더 누르지 않는다)
 const expand = async () => { const more = page.getByRole('button', { name: /^더 보기/ }); while (await more.count()) await more.first().click(); };
 const openRow = async (r: Locator) => { await expand(); await r.click(); await page.locator('[data-testid=session-row][aria-current=page]').and(r).waitFor(T); await page.getByTestId('past-transcript').waitFor(T); assert.equal(await page.getByRole('button', { name: '이어하기' }).count(), 0); };
@@ -420,7 +420,7 @@ try {
   await page.getByTestId('past-transcript').waitFor(T);
   assert.equal(await hash(), `#/project/${proj.id}/session/${PAST}`);
   await page.goto(`${base}/#/project/${proj.id}/chat/none`);
-  await page.getByRole('heading', { name: '무엇을 할까?' }).waitFor(T);
+  await page.getByRole('heading', { name: '누구한테 맡길까?' }).waitFor(T);
   assert.equal(await hash(), `#/project/${proj.id}/new`);
   pass('(i) 세션 주소에 살아 있는 채팅이 있으면 그 채팅, 끝난 채팅 주소는 그 세션, 모르는 채팅은 새 세션');
 
@@ -698,7 +698,7 @@ try {
   const g3 = group(proj3.id);
   const sidRow = (sid: string) => g3.locator(`[data-testid=session-row][data-sid="${sid}"]`);
   const script3 = (name: string, sid: string, steps: Parameters<typeof stepsScript>[2]) => { const f = path.join(root, `${name}.jsonl`); stepsScript(f, sid, steps); env.FAKE_STREAM_SCRIPT = f; };
-  const heading = () => page.getByRole('heading', { name: '무엇을 할까?' }).waitFor(T);
+  const heading = () => page.getByRole('heading', { name: '누구한테 맡길까?' }).waitFor(T);
   const pastShown = () => page.getByTestId('past-transcript').waitFor(T);
   const answer = (t: string) => page.getByTestId('assistant-text').filter({ hasText: t }).waitFor(T);
   const draftIs = async (want: string, where: string) => assert.equal(await ta.inputValue(), want, `${where}: 입력창 글이 다르다`);

@@ -1,0 +1,154 @@
+{
+ "scene": "03-deny",
+ "events": [
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-1cb1-7433-853c-a348c2071023",
+   "type": "sessionStarted",
+   "model": "gpt-6.2-sol",
+   "mode": "read-only",
+   "resumed": false,
+   "version": "2.18.0",
+   "permissionMode": "read-only"
+  },
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-1cb1-7433-853c-a348c2071023",
+   "type": "message",
+   "role": "agent",
+   "phase": "chunk",
+   "messageId": "m22",
+   "index": 0,
+   "text": "지우겠다"
+  },
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-1cb1-7433-853c-a348c2071023",
+   "type": "message",
+   "role": "agent",
+   "phase": "final",
+   "messageId": "m22",
+   "text": "지우겠다"
+  },
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-1cb1-7433-853c-a348c2071023",
+   "type": "toolCall",
+   "toolCallId": "c22",
+   "title": "rm a.txt",
+   "kind": "execute",
+   "status": "pending",
+   "toolName": "execute",
+   "rawInput": {
+    "command": "/bin/bash -lc 'rm a.txt'",
+    "cwd": "/tmp/홍길동/프로젝트"
+   },
+   "parentToolCallId": null
+  },
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-1cb1-7433-853c-a348c2071023",
+   "type": "requestPermission",
+   "requestId": "acp-1",
+   "toolCall": {
+    "toolCallId": "c22",
+    "title": "rm a.txt",
+    "kind": "execute",
+    "toolName": "execute",
+    "rawInput": {
+     "command": "/bin/bash -lc 'rm a.txt'",
+     "cwd": "/tmp/홍길동/프로젝트"
+    }
+   },
+   "options": [
+    {
+     "optionId": "allow_once",
+     "name": "허용",
+     "kind": "allow_once",
+     "scope": "once"
+    },
+    {
+     "optionId": "allow_session",
+     "name": "이 세션 동안 허용",
+     "kind": "allow_always",
+     "scope": "session"
+    },
+    {
+     "optionId": "reject_once",
+     "name": "거부",
+     "kind": "reject_once",
+     "scope": "once"
+    }
+   ],
+   "ext": {
+    "acp": {
+     "cwd": "/tmp/홍길동/프로젝트",
+     "remembers": true
+    }
+   }
+  },
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-1cb1-7433-853c-a348c2071023",
+   "type": "toolCall",
+   "toolCallId": "c22",
+   "title": "rm a.txt",
+   "kind": "execute",
+   "status": "failed",
+   "output": {
+    "text": "",
+    "isError": true
+   }
+  },
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-1cb1-7433-853c-a348c2071023",
+   "type": "turnEnd",
+   "deniedCount": 1,
+   "stopReason": "cancelled",
+   "text": null,
+   "rawSubtype": "cancelled",
+   "isError": false
+  },
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-1cb1-7433-853c-a348c2071023",
+   "type": "message",
+   "role": "agent",
+   "phase": "chunk",
+   "messageId": "m24",
+   "index": 0,
+   "text": "끝났다"
+  },
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-1cb1-7433-853c-a348c2071023",
+   "type": "message",
+   "role": "agent",
+   "phase": "final",
+   "messageId": "m24",
+   "text": "끝났다"
+  },
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-1cb1-7433-853c-a348c2071023",
+   "type": "turnEnd",
+   "deniedCount": 0,
+   "stopReason": "end_turn",
+   "text": null,
+   "rawSubtype": "end_turn",
+   "isError": false
+  }
+ ],
+ "history": []
+}

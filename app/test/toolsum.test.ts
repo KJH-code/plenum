@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatEvent } from '../server/chatTypes.ts';
 import { applyEvent, closeCards, effortName, emptyView, workerState, modelName, openUnknown, pendingCard, runInfo, type Item } from '../web/src/Chat.tsx';
-import { busyMs, duration, pastRuns, toolParts, toolText, type RunInfo } from '../web/src/toolsum.ts';
+import { bareCommand, busyMs, duration, execKind, pastRuns, toolParts, toolText, type RunInfo } from '../web/src/toolsum.ts';
 
 const run = (name: string, target = '', extra: Partial<RunInfo> = {}): RunInfo => ({ name, target, state: 'done', ...extra });
 
@@ -170,4 +170,23 @@ describe('물어본 도구는 카드 뒤 묶음에', () => {
 it('모델·노력도 이름: 아는 모양만 줄이고 나머지는 그대로', () => {
   expect(['opus', 'claude-haiku-5-5', 'claude-haiku-4-5-20251001', 'claude-opus-5', 'inherit', 'gpt-x', ''].map(modelName)).toEqual(['Opus', 'Haiku 5.5', 'Haiku 4.5', 'Opus 5', 'inherit', 'gpt-x', '']);
   expect(['low', 'max', '몰라'].map(effortName)).toEqual(['낮음', '최대', '몰라']);
+});
+
+describe('Codex(ACP) 도구', () => {
+  const tool = (name: string, input: unknown) => runInfo({ id: 't', name, input, result: { isError: false, text: '' }, at: 0, endAt: 0, hold: null });
+  it('exec_command 는 입력으로 명령·읽기·찾기를 가른다', () => {
+    expect([{ command: 'ls', cwd: '/p' }, { file_path: '/p/a' }, { paths: ['/p/a'] }, { title: 'List /p' }, {}, null].map(execKind)).toEqual(['run', 'read', 'read', 'find', 'other', 'other']);
+  });
+  it('묶음 문구가 Claude 와 같은 말. 여러 파일은 파일 수만큼, 같은 파일은 한 개', () => {
+    expect(toolText([tool('exec_command', { file_path: '/p/a.txt' }), tool('exec_command', { file_path: '/p/b.txt' }), tool('exec_command', { command: "/bin/bash -lc 'npm test'", cwd: '/p' })])).toBe('파일 2개 읽음 · 명령 1개 실행');
+    expect(toolText([tool('edit', { paths: ['/p/a.txt', '/p/b.txt'] }), tool('edit', { file_path: '/p/a.txt' })])).toBe('파일 2개 고침');
+  });
+  it('모르는 종류는 이름 그대로', () => { expect(toolText([tool('fetch', { url: 'x' })])).toContain('fetch'); });
+  it('셸 포장은 확실할 때만 벗긴다', () => {
+    expect(["/bin/bash -lc 'npm test'", 'bash -c "npm test"', '/bin/zsh -lc ls', "/bin/bash -lc 'echo '\\''a'\\'''", 'bash -c "echo $HOME"', 'npm test', ''].map(bareCommand))
+      .toEqual(['npm test', 'npm test', 'ls', "/bin/bash -lc 'echo '\\''a'\\'''", 'bash -c "echo $HOME"', 'npm test', '']);
+  });
+  it('지난 기록: 파일 수를 모르는 고치기는 지어내지 않는다', () => {
+    expect(toolText(pastRuns(["exec_command /bin/bash -lc 'touch a.txt'", 'exec_command a.txt', 'edit']))).toBe('파일 1개 읽음 · 명령 1개 실행 · 파일 고치기 1번');
+  });
 });

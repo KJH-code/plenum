@@ -1,0 +1,81 @@
+{
+ "scene": "01-chat",
+ "events": [
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-13ec-76f2-b229-0641564a747b",
+   "type": "sessionStarted",
+   "model": "gpt-6.3-astra",
+   "mode": "read-only",
+   "resumed": false,
+   "version": "2.18.0",
+   "permissionMode": "read-only"
+  },
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-13ec-76f2-b229-0641564a747b",
+   "type": "message",
+   "role": "agent",
+   "phase": "chunk",
+   "messageId": "m16",
+   "index": 0,
+   "text": "끝났다"
+  },
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-13ec-76f2-b229-0641564a747b",
+   "type": "message",
+   "role": "agent",
+   "phase": "final",
+   "messageId": "m16",
+   "text": "끝났다"
+  },
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-13ec-76f2-b229-0641564a747b",
+   "type": "turnEnd",
+   "deniedCount": 0,
+   "stopReason": "end_turn",
+   "text": null,
+   "rawSubtype": "end_turn",
+   "isError": false
+  },
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-13ec-76f2-b229-0641564a747b",
+   "type": "message",
+   "role": "agent",
+   "phase": "chunk",
+   "messageId": "m18",
+   "index": 0,
+   "text": "끝났다"
+  },
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-13ec-76f2-b229-0641564a747b",
+   "type": "message",
+   "role": "agent",
+   "phase": "final",
+   "messageId": "m18",
+   "text": "끝났다"
+  },
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-13ec-76f2-b229-0641564a747b",
+   "type": "turnEnd",
+   "deniedCount": 0,
+   "stopReason": "end_turn",
+   "text": null,
+   "rawSubtype": "end_turn",
+   "isError": false
+  }
+ ],
+ "history": []
+}

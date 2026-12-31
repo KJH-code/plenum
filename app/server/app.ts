@@ -1,7 +1,8 @@
 // 로컬 HTTP 서버. 127.0.0.1에만 묶는다.
 // 다른 사이트가 브라우저를 통해 이 서버를 부르지 못하게: Host가 127.0.0.1/localhost가 아니면 거부(DNS rebinding),
 // 바꾸는 요청(POST·PUT·DELETE)은 X-Plenum 헤더가 있어야 한다(사용자 정의 헤더는 CORS preflight가 필요한데 응답하지 않는다).
-// GET 이어도 부작용이 있는 것(/api/kit/remote 는 git fetch, /api/claude/capabilities 는 claude --version 실행)은 같은 헤더가 있어야 한다.
+// GET 이어도 부작용이 있는 것(/api/kit/remote 는 git fetch, /api/claude/capabilities 는 claude --version 실행, /api/providers 는 AI 마다 감지 실행)은 같은 헤더가 있어야 한다.
+// /api/sessions·/api/limits 는 헤더가 없으면 가진 값만 답하고 ACP 도우미를 띄우지 않는다.
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -15,7 +16,7 @@ import { pullFastForward, remoteStatus } from './kitgit.ts';
 import { cancelSave, getSave, isSaving, retrySave, startSave } from './kitsave.ts';
 import { folderCommand, editorCommand, launch, type Launcher } from './open.ts';
 import { addGitHub, addLocal, cloneTarget, findProject, listProjects, readClaudeMd, removeProject, UserError } from './projects.ts';
-import { compareVersions } from './versions.ts';
+import { claudeHome, compareVersions } from './versions.ts';
 import { handleHistory } from './historyRoutes.ts';
 import { absolutePath, checkCloneDir, checkKitRepo } from './paths.ts';
 import { createActivity } from './activity.ts';
@@ -23,6 +24,9 @@ import { handleActivity } from './activityRoutes.ts';
 import type { ChatRegistry } from './chatTypes.ts';
 import { createChatManager, type ChatDeps, type ChatManager } from './chat.ts';
 import { handleChat } from './chatRoutes.ts';
+import { createProviders } from './provider/detect.ts';
+import { createHelpers, type HelperOptions } from './provider/helper.ts';
+import { findSessionFile } from './history.ts';
 
 const DIST = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist');
 const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json', '.woff2': 'font/woff2', '.png': 'image/png' };
@@ -34,6 +38,7 @@ export interface ServerOptions {
   workerModel?: (agentType: string) => string | null;  // 훅 agent_type → 모델. 없으면 kit 레포 워커 정의에서 읽는다
   chats?: ChatManager;                 // 채팅 매니저(main.ts 가 만들어 넣어 종료 때 정리). 없으면 여기서 만든다
   chatDeps?: Partial<ChatDeps>;        // chats 를 여기서 만들 때 쓸 연결(테스트·다른 단위)
+  helperOptions?: Partial<Omit<HelperOptions, 'cfgDir' | 'env' | 'onQuota'>>; // ACP 도우미의 시간(테스트)
 }
 
 // 3단계 라우트 모듈이 받는 것. 각 모듈은 `async function handleXxx(ctx: RouteCtx): Promise<boolean>`(처리했으면 true)
@@ -101,14 +106,18 @@ export function createHandler(opts: ServerOptions = {}) {
   const cfgDir = opts.cfgDir ?? configDir(opts.env);
   const env = opts.env ?? process.env;
   const launcher = opts.launcher ?? launch;
+  const providers = createProviders({ cfgDir, env });
   // 모듈 연결: 채팅 ↔ 작동 중(터미널에서 열린 세션은 채팅 이어하기를 막고, 채팅 세션 훅은 작동 중이 무시) ↔ 지난 세션(running)
   const kitModel = opts.workerModel ?? ((t: string) => workerModel(cfgDir, t));
   let activityRef: ReturnType<typeof createActivity> | null = null;
-  const chats = opts.chats ?? createChatManager({ cfgDir, env, deps: { workerModel: kitModel, terminalAlive: (sid) => activityRef?.terminalAlive(sid) ?? false, ...opts.chatDeps } });
+  // ACP(Codex 등)의 지난 세션·한도를 물어보는 도우미. 한도는 채팅 매니저가 한곳에 둔다
+  const helpers = createHelpers({ cfgDir, env, ...opts.helperOptions, onQuota: (id, windows) => chats.setProviderLimits(id, windows) });
+  const chats: ChatManager = opts.chats ?? createChatManager({ cfgDir, env, deps: { caps: providers.claude, released: helpers.released, workerModel: kitModel, terminalAlive: (sid) => activityRef?.terminalAlive(sid) ?? false, ...opts.chatDeps } });
   const activity = createActivity({ cfgDir, chats, workerModel: kitModel });
   activityRef = activity;
   // 작동 중 칸은 채팅을 프로젝트 경로로 묶는다 — 채팅 init 때 그 채팅의 프로젝트 경로를 알려 준다
   chats.onEvent((chat, ev) => {
+    if (ev.type === 'result' && chat.provider !== undefined && chat.provider !== 'claude') helpers.stale(chat.provider); // 새 세션이 생겼거나 시각이 바뀌었다
     if (ev.type !== 'init') return;
     try { activity.registerChatProject(chat.chatId, findProject(loadConfig(cfgDir), chat.projectId).path); } catch { /* 지워진 프로젝트 */ }
   });
@@ -118,9 +127,23 @@ export function createHandler(opts: ServerOptions = {}) {
     return c && c.state !== 'ended' ? 'chat' as const : activity.terminalAlive(sid) ? 'terminal' as const : null;
   });
 
+  const historyHome = () => opts.claudeHome ?? claudeHome(env);
+  // 이 세션이 어느 AI 의 것인가: 살아 있는 채팅 → Claude 기록 → 도우미의 목록. 어디에도 없으면 claude
+  async function sessionProvider(projectPath: string, sid: string): Promise<string> {
+    const live = chats.findBySession(sid);
+    if (live) return live.provider ?? 'claude';
+    if (await findSessionFile(projectPath, sid, { claudeHome: historyHome(), cfgDir })) return 'claude';
+    const found = await helpers.find(projectPath, sid);
+    if (found) return found.provider;
+    // 다른 AI 의 목록을 못 받았으면 누구의 세션인지 모른다. claude 로 넘겨짚지 않는다
+    const missing = helpers.missing();
+    if (missing) throw new UserError(503, missing);
+    return 'claude';
+  }
+
   async function api(req: http.IncomingMessage, res: http.ServerResponse, parts: string[]) {
     const method = req.method || 'GET';
-    const needsHeader = method !== 'GET' || (parts[0] === 'kit' && parts[1] === 'remote') || (parts[0] === 'claude' && parts[1] === 'capabilities');
+    const needsHeader = method !== 'GET' || (parts[0] === 'kit' && parts[1] === 'remote') || (parts[0] === 'claude' && parts[1] === 'capabilities') || parts[0] === 'providers';
     if (needsHeader && req.headers['x-plenum'] !== '1') throw new UserError(403, 'X-Plenum 헤더가 없는 요청');
     const cfg = loadConfig(cfgDir);
     const [a, b, c] = parts;
@@ -182,6 +205,13 @@ export function createHandler(opts: ServerOptions = {}) {
       }
     }
 
+    // 쓸 수 있는 AI 목록. 30초 캐시, ?fresh=1 이면 새로 본다
+    if (a === 'providers' && !b && method === 'GET') {
+      const found = await providers.list(new URL(req.url || '/', 'http://127.0.0.1').searchParams.get('fresh') === '1');
+      for (const x of found.providers) if (!x.problem) helpers.ready(x.id); // 방금 로그인했으면 지난 세션도 바로 받는다
+      return send(res, 200, found);
+    }
+
     if (a === 'versions' && method === 'GET') {
       const k = readKit(cfg.kitRepoPath);
       const v = compareVersions(cfg.kitRepoPath, k.ok ? { name: k.name, version: k.version } : null, env);
@@ -231,9 +261,10 @@ export function createHandler(opts: ServerOptions = {}) {
     }
     // ── 3단계 라우트 (단위마다 한 줄: if (await handleXxx(ctx)) return;) ──
     const ctx: RouteCtx = { req, res, method, parts, cfg, cfgDir, env, body: () => readBody(req), send: (status, body) => send(res, status, body) };
-    if (await handleHistory(ctx, { claudeHome: opts.claudeHome, runningOf, chatsOf: (id) => chats.list(id) })) return;
-    if (await handleActivity(ctx, { activity, chats, launcher })) return;
-    if (await handleChat(ctx, chats)) return;
+    if (await handleHistory(ctx, { claudeHome: opts.claudeHome, runningOf, chatsOf: (id) => chats.list(id), unsentOf: (id) => chats.unsentOf(id), helpers, pastOf: chats.pastOf })) return;
+    if (await handleActivity(ctx, { activity, chats, launcher, providerOf: sessionProvider })) return;
+    if (a === 'limits' && !b && method === 'GET' && req.headers['x-plenum'] === '1') helpers.refresh(); // 답은 가진 값. 새 값은 다음에 부를 때
+    if (await handleChat(ctx, chats, providers.claude)) return;
     // ── 3단계 라우트 끝 ──
     throw new UserError(404, `없는 API: ${method} /api/${parts.join('/')}`);
   }
@@ -253,8 +284,8 @@ export function createHandler(opts: ServerOptions = {}) {
       else send(res, 500, { error: `서버 오류: ${e && e.message ? e.message : String(e)}` });
     }
   };
-  // main.ts 가 끌 때 채팅을 정리하려고 매니저를 꺼내 쓴다
-  return Object.assign(handler, { chats, activity });
+  // main.ts 가 끌 때 채팅·도우미·감지를 정리하려고 꺼내 쓴다
+  return Object.assign(handler, { chats, activity, helpers, providers });
 }
 
 // 4317부터 빈 포트를 찾는다 (최대 20칸).

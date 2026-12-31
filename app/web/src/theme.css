@@ -86,7 +86,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .badge.ok { color: var(--fg-ok); }
 .badge.warn { background: var(--bg-warn); color: var(--fg-warn); }
 .badge.bad { color: var(--fg-bad); }
-/* 모델 이름은 전부 Claude 라 색을 나누지 않는다 (색은 --ai-* 로 AI 를 나눌 때만) */
+/* 워커 모델 칩은 색을 나누지 않는다 (색은 --ai-* 로 AI 를 나눌 때만) */
 .chip { display: inline-block; flex: 0 0 auto; font-size: var(--fs-xs); font-weight: 500; padding: 1px 10px; border-radius: 999px; background: var(--bg-raised); color: var(--fg-text); }
 
 /* 버튼: 보통 = 면, .primary = 밝은 면, .ghost = 투명. 테두리는 자리만 잡아 둔다(고대비 모드에서 보인다) */
@@ -208,11 +208,12 @@ pre.doc { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 
 .install-step summary { cursor: pointer; color: var(--fg-link); font-size: var(--fs-xs); }
 .diff { border-radius: var(--r-s); overflow: hidden; font-size: var(--fs-xs); background: var(--bg-base); }
 .diff .dfile { padding: 7px 12px; background: var(--bg-raised); color: var(--fg-muted); }
-.diff .del, .diff .add { padding: 3px 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.diff .del, .diff .add, .diff .same { padding: 3px 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 /* 글자 순서를 원문 순서와 같게 (unicode-bidi 는 물려받지 않아 줄마다 건다) */
 .cmd, .cmd > div, .diff > div, .raw { direction: ltr; unicode-bidi: bidi-override; }
 .diff .del { color: var(--fg-bad); }
 .diff .add { color: var(--fg-ok); }
+.diff .same { color: var(--fg-muted); }
 .commit-box { display: flex; flex-direction: column; gap: 4px; padding: 12px; border-radius: var(--r-s); background: var(--bg-base); font-size: var(--fs-xs); overflow-wrap: anywhere; }
 
 .cmd { display: block; margin: 0; padding: 10px 12px; border-radius: var(--r-s); background: var(--bg-base); font-size: var(--fs-s); white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -1,5 +1,6 @@
 // 채팅이 띄운 claude 프로세스 관리: 트리째 종료, PID 파일, 지난 실행이 남긴 고아 정리.
-// PID 파일(<cfgDir>/chat-pids.json, [{pid, startedAt, ownerPid, ownerStart, procStart}])은 띄울 때 추가하고 끝나면 지운다.
+// PID 파일(<cfgDir>/chat-pids.json, [{pid, kind, match?, startedAt, ownerPid, ownerStart, procStart}])은 띄울 때 추가하고 끝나면 지운다.
+// kind: 'claude' 또는 'acp'(codex-acp 등. 채팅과 도우미). 종류가 없는 옛 항목은 claude 로 본다. match = ACP 프로세스를 알아볼 글자(launch.ts pidMatch).
 // ownerPid = 띄운 서버 pid, ownerStart = 그 서버의 OS 시작 시각, procStart = 그 claude 프로세스의 OS 시작 시각(ms, 못 읽으면 null).
 // 서버가 강제로 꺼져서 지우지 못한 pid 는 다음 시작 때 cleanupOrphans 가 본다:
 // 소유 서버가 살아 있으면(같은 설정 폴더로 띄운 두 번째 서버) 건드리지 않고, pid 재사용이면(시작 시각이 다름) 안 죽인다.
@@ -9,7 +10,8 @@ import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-export interface PidEntry { pid: number; startedAt: number; ownerPid: number | null; ownerStart: number | null; procStart: number | null }
+export type PidKind = 'claude' | 'acp';
+export interface PidEntry { pid: number; kind?: PidKind; match?: string; startedAt: number; ownerPid: number | null; ownerStart: number | null; procStart: number | null }
 
 const PID_FILE = 'chat-pids.json';
 const START_SLACK_MS = 2000; // 기록한 시작 시각과 지금 시작 시각이 이만큼 안이면 같은 프로세스
@@ -21,7 +23,7 @@ export function readPids(cfgDir: string): PidEntry[] {
   try {
     const v = JSON.parse(fs.readFileSync(path.join(cfgDir, PID_FILE), 'utf8'));
     return Array.isArray(v)
-      ? v.filter((e) => e && posInt(e.pid)).map((e) => ({ pid: e.pid, startedAt: Number(e.startedAt) || 0, ownerPid: posInt(e.ownerPid), ownerStart: finite(e.ownerStart), procStart: finite(e.procStart) }))
+      ? v.filter((e) => e && posInt(e.pid)).map((e) => ({ pid: e.pid, ...(e.kind === 'acp' || e.kind === 'claude' ? { kind: e.kind as PidKind } : {}), ...(typeof e.match === 'string' ? { match: e.match } : {}), startedAt: Number(e.startedAt) || 0, ownerPid: posInt(e.ownerPid), ownerStart: finite(e.ownerStart), procStart: finite(e.procStart) }))
       : [];
   } catch { return []; }
 }
@@ -42,9 +44,9 @@ export function ownerStartTime(): Promise<number | null> {
 
 // 항목을 바로 쓰고(procStart·ownerStart null), 시작 시각을 읽으면 채운다. 그사이 지워졌으면(이미 끝남) 다시 넣지 않는다.
 // ownerPid·ownerStart 는 테스트가 다른 서버 흉내로 바꾼다. ownerPid 만 주면 ownerStart 는 null(대조 못 함)
-export async function addPid(cfgDir: string, pid: number, opts: { ownerPid?: number; ownerStart?: number | null; platform?: NodeJS.Platform } = {}): Promise<void> {
+export async function addPid(cfgDir: string, pid: number, opts: { ownerPid?: number; ownerStart?: number | null; platform?: NodeJS.Platform; kind?: PidKind; match?: string } = {}): Promise<void> {
   const ownerPid = opts.ownerPid ?? process.pid;
-  writePids(cfgDir, [...readPids(cfgDir).filter((e) => e.pid !== pid), { pid, startedAt: Date.now(), ownerPid, ownerStart: opts.ownerStart ?? null, procStart: null }]);
+  writePids(cfgDir, [...readPids(cfgDir).filter((e) => e.pid !== pid), { pid, kind: opts.kind ?? 'claude', ...(opts.match !== undefined ? { match: opts.match } : {}), startedAt: Date.now(), ownerPid, ownerStart: opts.ownerStart ?? null, procStart: null }]);
   const t = await procStartTime(pid, opts.platform);
   const os0 = opts.ownerStart !== undefined ? opts.ownerStart : ownerPid === process.pid ? await ownerStartTime() : null;
   if (t === null && os0 === null) return;
@@ -153,6 +155,13 @@ export function isPlenumChatCommandLine(cl: string): boolean {
   return /--input-format["'\s=]+stream-json/.test(cl) && /--permission-prompt-tool["'\s=]+stdio/.test(cl);
 }
 
+// 우리가 붙인 표시(launch.ts chatMark). 채팅마다 다른 UUID 라 이 글자가 명령줄에 있으면 우리가 띄운 그 프로세스다
+const isMark = (match: string | undefined): match is string => /^--plenum-chat=[\w-]{8,}$/.test(match ?? '');
+// PID 기록의 프로세스가 맞는 명령줄인가
+function isOurs(e: PidEntry, cl: string): boolean {
+  return e.kind === 'acp' ? !!e.match && cl.includes(e.match) : isPlenumChatCommandLine(cl);
+}
+
 // 못 읽으면(명령 실패·빈 값) null — "claude 가 아니다"와 구분한다
 export async function commandLine(pid: number, platform: NodeJS.Platform = process.platform): Promise<string | null> {
   if (platform === 'win32') {
@@ -178,6 +187,8 @@ async function ownerAlive(e: PidEntry, platform: NodeJS.Platform, startTime: (pi
 // - 소유 서버가 없으면: 지금 시작 시각이 기록과 같고(±2초) claude 일 때만 트리째 종료하고 항목을 지운다
 // - 지금 시작 시각이나 명령줄을 못 읽으면 죽이지 않고 항목도 남긴다(다음 정리 때 다시 본다)
 // - 종료를 시켰는데 안 죽었으면(taskkill 실패) 항목을 남기고 정리한 수에도 안 센다
+// - ACP: 표시(--plenum-chat=…)가 명령줄에 있으면 정리한다(시작 시각을 못 적었어도). 표시를 못 붙이는 것은 이름만으로 알 수 없으니
+//   적어 둔 시작 시각이 지금과 같을 때만 정리하고, 못 적었거나 다르면 기록만 지운다
 // - 프로세스가 없거나, 기록이 없거나, 시작 시각이 다르거나(pid 재사용), claude 가 아니면 죽이지 않고 항목만 지운다
 // 마지막에 파일을 다시 읽어 이번에 지우기로 한 항목만 뺀다 — 그사이 다른 서버가 바꾼 것(지움·더함·procStart 채움)은 그대로
 // startTime·cmdLine·kill 은 테스트가 바꾼다(Windows PowerShell 이 못 읽는 경우, taskkill 이 실패하는 경우 흉내)
@@ -195,15 +206,18 @@ export async function cleanupOrphans(
     if (await ownerAlive(e, platform, startTime)) continue;
     if (e.pid === process.pid || !isAlive(e.pid)) { drop.add(key(e)); continue; }
     // 시작 시각 기록이 없다(띄울 때 못 읽음·옛 모양): 대조할 수 없으니 안 죽이고 항목도 남긴다. 프로세스가 끝나면 위에서 지운다(재혁 결정)
-    if (e.procStart === null) continue;
-    const now = await startTime(e.pid, platform);
-    if (now === null) continue;
-    if (Math.abs(now - e.procStart) > START_SLACK_MS) { drop.add(key(e)); continue; }
-    // 죽이기 직전 마지막 확인: 지금 Plenum 채팅 claude 명령줄인가(npm 설치 claude.cmd 는 cmd.exe 가 감싸지만 명령줄에 인자가 그대로 있다).
+    const marked = e.kind === 'acp' && isMark(e.match);
+    if (e.procStart === null && !marked) { if (e.kind === 'acp') drop.add(key(e)); continue; }
+    if (e.procStart !== null) {
+      const now = await startTime(e.pid, platform);
+      if (now === null && !marked) continue;
+      if (now !== null && Math.abs(now - e.procStart) > START_SLACK_MS) { drop.add(key(e)); continue; }
+    }
+    // 죽이기 직전 마지막 확인: 지금 우리가 띄운 명령줄인가(npm 설치 claude.cmd 는 cmd.exe 가 감싸지만 명령줄에 인자가 그대로 있다).
     // 못 읽었으면 항목을 남긴다 — 지우면 살아 있는 고아를 다시는 못 찾는다
     const cl = await cmdLine(e.pid, platform);
     if (cl === null) { if (!isAlive(e.pid)) drop.add(key(e)); continue; }
-    if (!isPlenumChatCommandLine(cl)) { drop.add(key(e)); continue; }
+    if (!isOurs(e, cl)) { drop.add(key(e)); continue; }
     await kill(e.pid, platform);
     if (!(await waitGone(e.pid))) continue; // 안 죽었다 → 다음 정리 때 다시
     drop.add(key(e));

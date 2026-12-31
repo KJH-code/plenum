@@ -1,4 +1,4 @@
-import type { CardReply, ChatInfo, Limits, ProjectActivity, ProjectSessions, TranscriptItem } from '../../server/chatTypes';
+import type { CardReply, ChatInfo, Limits, ProjectActivity, ProjectSessions, ProviderInfo, ProviderLimits, TranscriptItem } from '../../server/chatTypes';
 export type * from '../../server/chatTypes';
 
 // 서버 API. 모든 요청에 X-Plenum 헤더를 붙인다 (바꾸는 요청과 부작용 있는 GET /api/kit/remote 는 서버가 없으면 거부).
@@ -128,14 +128,17 @@ export const api = {
   install: () => call<InstallState>('GET', '/api/install'),
   // 3단계: 채팅·지난 세션·작동 중·한도
   caps: () => call<ClaudeCaps>('GET', '/api/claude/capabilities'),
-  limits: () => call<{ limits: Limits | null }>('GET', '/api/limits'),
-  allSessions: () => call<{ projects: ProjectSessions[] }>('GET', '/api/sessions'),
-  transcript: (id: string, sid: string) => call<TranscriptItem[]>('GET', `${P(id)}/sessions/${encodeURIComponent(sid)}/transcript`),
+  // 쓸 수 있는 AI. 서버가 30초 기억한다. fresh 면 새로 본다
+  providers: (fresh = false) => call<{ providers: ProviderInfo[]; warnings?: string[] }>('GET', `/api/providers${fresh ? '?fresh=1' : ''}`),
+  limits: () => call<{ limits: Limits | null; providers: Record<string, ProviderLimits> }>('GET', '/api/limits'),
+  allSessions: () => call<{ projects: ProjectSessions[]; loading?: string[] }>('GET', '/api/sessions'),
+  transcript: (id: string, sid: string, provider?: string) => call<TranscriptItem[]>('GET', `${P(id)}/sessions/${encodeURIComponent(sid)}/transcript${provider ? `?provider=${encodeURIComponent(provider)}` : ''}`),
   chats: (id: string) => call<ChatInfo[]>('GET', `${P(id)}/chats`),
   allActivity: () => call<{ projects: ProjectActivity[] }>('GET', '/api/activity'),
-  startChat: (id: string, body: { text: string; model?: string; effort?: string; resume?: string }) => call<{ chat: ChatInfo; warnings: string[]; forwarded?: boolean }>('POST', `${P(id)}/chats`, body),
+  startChat: (id: string, body: { text: string; provider?: string; model?: string; effort?: string; resume?: string }) => call<{ chat: ChatInfo; warnings: string[]; forwarded?: boolean }>('POST', `${P(id)}/chats`, body),
   send: (chatId: string, text: string) => call<{ ok: true; chat: ChatInfo; warnings: string[] }>('POST', `${C(chatId)}/send`, { text }),
   respond: (chatId: string, reply: CardReply) => call<ChatInfo>('POST', `${C(chatId)}/respond`, reply),
+  unsent: (chatId: string) => call<{ texts: string[] }>('POST', `${C(chatId)}/unsent`),   // 못 보낸 글. 한 번만 준다
   interrupt: (chatId: string) => call<ChatInfo>('POST', `${C(chatId)}/interrupt`),
   terminal: (id: string, sid: string) => call<TerminalResult>('POST', `${P(id)}/sessions/${encodeURIComponent(sid)}/terminal`),
   forgetTerminal: (id: string, sid: string) => call<{ ok: true; forgotten: boolean }>('POST', `${P(id)}/sessions/${encodeURIComponent(sid)}/forget-terminal`),

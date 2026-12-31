@@ -64,14 +64,17 @@ export type PermissionRequestEvent = Base & {
   requestId: string;
   toolCall: Pick<ToolCallEvent, 'toolCallId' | 'title' | 'kind' | 'toolName' | 'rawInput' | 'locations'>;
   options: PermissionOption[];                // 드라이버가 하네스에서 안전한 것만 골라 만든다
-  diff?: { path: string; old: string; new: string }[];
+  /** kind: 하네스가 말한 것만(ACP 어댑터의 _meta.kind). 옮기기·덮어쓰기는 앱이 locations 와 디스크를 보고 가른다(changes.ts) */
+  diff?: { path: string; old: string; new: string; kind?: 'add' | 'update' | 'delete' }[];
   reason?: string;                            // 하네스가 붙인 설명(샌드박스 밖 쓰기 등)
   // P1: 동작 보존 — 지금 permission 카드의 sessionRules·toolUseId(tool_use_id 원값, 없으면 undefined)
-  ext?: { claude: { sessionRules: { toolName: string; ruleContent?: string }[]; toolUseId?: string;
+  ext?: { claude?: { sessionRules: { toolName: string; ruleContent?: string }[]; toolUseId?: string;
     /** "이 세션 동안 허용"을 누르면 드라이버가 이 요청 키를 기억해 같은 요청을 대신 허용함(Claude: Bash·PowerShell) */
     remembers?: boolean;
     /** 명령이 실제로 도는 폴더(PreToolUse 훅이 알려 준 값). 모르면 없음 */
-    cwd?: string } };
+    cwd?: string };
+    /** ACP: cwd = 명령이 도는 폴더(모르면 없음), remembers = "이 세션 동안 허용"을 Plenum 이 기억함(종류·명령 원문·폴더가 모두 같은 것만) */
+    acp?: { cwd?: string; remembers?: boolean } };
 };
 // ── 드라이버가 대신 허용한 승인 요청 (카드 없음). Claude: "이 세션 동안 허용"을 누른 것과 (도구 Bash·PowerShell, description 뺀 입력, 실제 폴더, blocked_path)가 같은 요청.
 // 실제 폴더 = Plenum 이 붙인 PreToolUse 훅이 그 tool_use_id 에 알려 준 셸 cwd(hook_response, nonce 대조). 모르면 자동 허용 없음.
@@ -94,7 +97,7 @@ export type QuestionEvent = Base & {
   mode: 'form';                               // ACP 의 url 모드는 지금 다루지 않음(오면 unknown)
   requestId: string;
   questions: { question: string; header?: string; multiSelect: boolean;
-               options: { label: string; description?: string; recommended: boolean }[]; allowFreeText: boolean }[];
+               options: { label: string; description?: string; recommended: boolean }[]; allowFreeText: boolean; required?: false }[];
   ext?: { claude: { toolUseId?: string } };   // P1: 동작 보존 — 지금 question 카드의 toolUseId
 };
 export type QuestionOutcome = { action: 'accept'; answers: Record<string, string> } | { action: 'decline' } | { action: 'cancel' };
@@ -137,6 +140,8 @@ export type TurnEndEvent = Base & {
   type: 'turnEnd'; stopReason: StopReason; text: string | null; deniedCount?: number;
   rawSubtype: string;                         // P1: 동작 보존 — result.subtype 원값
   isError: boolean;                           // P1: 동작 보존 — result.is_error
+  /** ACP: 세션을 시작하지 못했다. 이 프로세스로는 채팅할 수 없다(text 가 사람이 읽을 이유). 'login' = 로그인 필요 */
+  startFailed?: 'login' | 'error';
 };
 export type ExitEvent = Base & { type: 'exit'; code: number | null; signal: string | null };
 
@@ -151,6 +156,8 @@ export type UnknownEvent = Base & {
   answeredWithDefault: boolean;
   reply?: unknown;                            // P1: 동작 보존 — 앱이 하네스에 쓸 기본 답 원문(answeredWithDefault 일 때)
   requestId?: string;                         // P1: 동작 보존 — 그 요청의 id(unknown 카드의 requestId)
+  notice?: string;                            // ACP: 사람에게 한 번 보일 경고 글(모델 설정 거절, 모르는 허용 선택지를 숨김 등)
+  withdrawnRequestId?: string;                // ACP: 하네스가 이 카드의 요청을 거둬들였다. 앱은 카드를 취소로 바꾼다(답은 드라이버가 했다)
   thrown?: true;                              // decode 가 이 줄에서 예외를 잡았음(reason 은 'field'). 드라이버 버그 신호
 };
 
@@ -187,4 +194,11 @@ export interface Driver {
   interrupt(): unknown | null;
   initialize(): unknown;                      // P1: 동작 보존 — 시작 때 쓰는 첫 요청 원문
   prompt(text: string): unknown;              // P1: 동작 보존 — 사용자 글 원문
+  /** 드라이버가 스스로 이어서 보낼 원문들(JSON-RPC 핸드셰이크·밀린 글). 매니저가 initialize·prompt·decode·interrupt 뒤에 불러 차례로 쓴다. 부르면 비워진다.
+   *  이 메서드가 있는 드라이버의 initialize()·prompt() 는 지금 바로 보낼 것이 없으면 null 을 돌려준다(매니저는 null 을 쓰지 않는다) */
+  drain?(): unknown[];
+  /** 받아 두었지만 하네스에 아직 안 보낸 글(보낸 차례대로). 프로세스가 끝났을 때 매니저가 부른다 */
+  unsent?(): string[];
+  /** 답을 질문 칸의 형에 맞출 수 없으면 이유(한 문장). 맞으면 null. 카드는 그대로 두고 사용자에게 돌려준다 */
+  invalidAnswer?(requestId: string, answers: Record<string, string>): string | null;
 }

@@ -87,6 +87,20 @@ jobs:
           npm run typecheck
           npm test
 
+      # 어댑터는 레포에 넣은 것(app/vendor/codex-acp), Codex 본체만 임시 폴더에 받는다(레포 의존성이 아니다). 모델은 가짜 서버, 로그인 없음
+      - name: 진짜 Codex 로 채팅 흐름
+        working-directory: app
+        run: |
+          mkdir -p "$PLENUM_TEMP/codex"
+          npm install --prefix "$PLENUM_TEMP/codex" --no-audit --no-fund @openai/codex@0.180.0
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            CODEX_PATH="$(cygpath -w "$PLENUM_TEMP/codex/node_modules/.bin/codex.cmd")"
+          else
+            CODEX_PATH="$PLENUM_TEMP/codex/node_modules/.bin/codex"
+          fi
+          export CODEX_PATH
+          npm run e2e:codex
+
       - name: 브라우저 흐름 (Linux만)
         if: runner.os == 'Linux'
         working-directory: app

@@ -29,10 +29,38 @@ export interface Limits {
   rejected: { window: string; resetsAt: number | null } | null; // status === 'rejected' 인 창
 }
 
+// ── 프로바이더(AI) ─────────────────────────────────────
+// GET /api/providers → { providers: ProviderInfo[] } (X-Plenum 헤더 필요, ?fresh=1 이면 캐시를 버리고 새로 본다)
+export type ProviderLogin = 'ok' | 'needed' | 'unknown' | 'not-required';
+// 지금 못 쓰는 이유. 안 깔림 · 버전 낮음 · 로그인 필요 · 확인 실패(실행이 안 됨·응답 없음)
+export type ProviderProblem = 'not-installed' | 'old-version' | 'login' | 'failed';
+export interface ProviderModel { id: string; label: string; efforts: string[]; isDefault: boolean }
+export interface ProviderInfo {
+  id: string;                // 설정 파일의 id. 'claude' 는 늘 있다
+  name: string;
+  installed: boolean;
+  version: string | null;    // 설치된 CLI 버전(어댑터 버전 아님). 못 읽으면 null
+  minVersion: string | null;
+  login: ProviderLogin;
+  problem: ProviderProblem | null;
+  hint: string | null;       // problem 이 있을 때 무엇을 하면 되는지 한 문장
+  models: ProviderModel[];   // 비면 화면은 "기본 모델"만 보인다. 지어내지 않는다
+  effortSelect: boolean;     // 노력도 칸을 보일지
+  warnings: string[];        // 설정 파일의 버린 키 등
+}
+// GET /api/limits → { limits: Limits | null(Claude), providers: { [id]: ProviderLimits } }
+export interface ProviderMeter { id: string; label: string; usedPct: number | null; resetsAt: number | null; status: 'ok' | 'warning' | 'rejected' | null } // resetsAt = 유닉스 초
+export interface ProviderLimits { meters: ProviderMeter[]; receivedAt: number }
+
 // ── 채팅 카드 ─────────────────────────────────────────
 export interface QuestionOption { label: string; description?: string; recommended: boolean } // recommended: label에 "(추천)"/"(Recommended)"
-export interface Question { question: string; header?: string; multiSelect: boolean; options: QuestionOption[] }
+// allowFreeText: false = 보기 말고 직접 쓰는 칸을 보이지 않는다(예·아니오). required: false = 비워 두고 보내도 된다
+export interface Question { question: string; header?: string; multiSelect: boolean; options: QuestionOption[]; allowFreeText?: false; required?: false }
 export interface SessionRule { toolName: string; ruleContent?: string }
+// ACP 파일 변경 하나. 서버가 디스크까지 보고 정한다(provider/changes.ts)
+//   op: add 새로 만듦 · update 고침 · delete 지움 · move 옮김(from → path, 내용이 바뀌면 old·new 도 다르다) · unknown 무엇을 하는지 받지 못했다(지우는 것일 수도 있다)
+//   replaces: path 에 이미 있던 내용이 없어진다(yes) · 없어질 수 있다(maybe). 없으면 해당 없음
+export interface Change { path: string; old: string; new: string; op: 'add' | 'update' | 'delete' | 'move' | 'unknown'; from?: string; replaces?: 'yes' | 'maybe' }
 export type Card =
   | { kind: 'question'; requestId: string; toolUseId?: string; questions: Question[]; isModeQuestion: boolean }
   | { kind: 'permission'; requestId: string; toolUseId?: string; toolName: string; input: unknown; description?: string;
@@ -47,7 +75,9 @@ export type Card =
       // 명령이 실제로 도는 폴더(앞에서 cd 했으면 프로젝트 폴더와 다르다). 훅이 안 알려 줘서 모르면 없음
       cwd?: string;
       outside?: boolean;         // cwd 가 프로젝트 폴더 밖
-      diff?: { path: string; old: string; new: string } }    // Edit/Write/MultiEdit 접힌 diff
+      diff?: { path: string; old: string; new: string };     // Claude 의 Edit/Write/MultiEdit
+      changes?: Change[];        // ACP: 바뀌는 파일 전부
+      canAllow?: false }         // 한 번만 허용하는 선택지가 없다 → 거부와, 있으면 세션 허용만 된다
   | { kind: 'unknown'; requestId: string; subtype: string; version: string | null }; // 처리 못 하는 control_request → 터미널로 열기 안내
 
 // 카드 답 (POST /api/chats/:chatId/respond)
@@ -74,9 +104,11 @@ export type ChatEvent = { seq: number; at: number } & (
   | { type: 'worker'; worker: WorkerRun }                                       // 시작·갱신·끝 모두 같은 id 로 다시 보냄
   | { type: 'mode'; mode: ModeName }
   | { type: 'limits'; limits: Limits }
+  | { type: 'provider-limits'; provider: string; limits: ProviderLimits }       // Claude 가 아닌 AI 의 한도
   | { type: 'state'; state: ChatState }
   | { type: 'result'; subtype: string; isError: boolean; text: string | null; denials: number }
   | { type: 'notice'; level: 'info' | 'warn' | 'error'; code: 'version-old' | 'concurrent' | 'unknown-request' | 'exit' | 'limit-rejected' | 'other'; message: string }
+  | { type: 'unsent'; count: number }                                           // AI 에게 못 보낸 글이 있다 → POST /api/chats/:chatId/unsent 로 가져간다
   | { type: 'exit'; code: number | null; signal: string | null }
 );
 
@@ -114,9 +146,10 @@ export interface SessionSummary {
   titleSource: 'ai' | 'first';
   startedAt: string | null;  // ISO
   lastAt: string | null;
-  messages: number;
+  messages: number;          // provider 가 claude 가 아니면 늘 0(어댑터가 수를 알려 주지 않는다)
   mode: ModeName | null;     // sessions.json
   running: 'chat' | 'terminal' | null;
+  provider?: string;         // 없으면 'claude'
 }
 // GET /api/projects/:id/sessions/:sid/transcript — 이어하기 때 다시 그릴 기록(읽기 전용)
 // 지난 도구 호출의 끝: 됨 · 오류 결과 · 사용자가 거부 · 결과가 기록에 없음
@@ -149,12 +182,13 @@ export function toolLabel(name: string, input: unknown): string {
 export interface ChatInfo {
   chatId: string;
   projectId: string;
+  provider?: string;         // 없으면 'claude'
   sessionId: string | null;
   state: ChatState;
   mode: ModeName | null;
   model: string | null;
   effort: string | null;
-  version: string | null;
+  version: string | null;    // claude 는 CLI 버전, 그 밖은 어댑터 버전
   lastSeq: number;
   title: string | null;      // 첫 사용자 글 한 줄(앞 80자). 이어하기로 시작했으면 null — 제목은 지난 세션 목록에서 온다
   startedAt: number;         // ms
@@ -162,13 +196,19 @@ export interface ChatInfo {
   turnAt: number;            // 마지막으로 글을 보낸 시각 ms (시작할 때의 글, 이어하기로 전달된 글 포함)
 }
 
-// GET /api/sessions → { projects: ProjectSessions[] } (설정의 프로젝트 순서)
+// GET /api/sessions → { projects: ProjectSessions[], loading?: string[] } (설정의 프로젝트 순서)
+// loading: 지금 세션 목록을 받고 있는 AI 의 id. 있으면 그 AI 의 세션이 빠졌거나 옛것이다 → 잠깐 뒤 다시 부른다
 export interface ProjectSessions {
   projectId: string;
   sessions: SessionSummary[];
   chats: ChatInfo[];         // 살아 있는 채팅(GET /api/projects/:id/chats 와 같음)
   error?: string;            // 이 프로젝트만 읽지 못했을 때의 문구
+  unsent?: UnsentChat[];     // 못 보낸 글을 아직 아무도 안 가져간 채팅
 }
+
+// 못 보낸 글: 시작에 실패했거나, AI 가 도는 중에 보낸 글이 전달되기 전에 AI 가 끝났다. 서버가 들고 있다가 화면이 한 번 가져간다
+// POST /api/chats/:chatId/unsent → { texts: string[] } 주고 지운다(두 번째부터는 빈 목록). sessionId: 이어 쓸 세션, null 이면 새 세션 입력창으로
+export interface UnsentChat { chatId: string; sessionId: string | null }
 
 // 모듈 사이 연결(app.ts 가 만든다). 단위 테스트는 가짜를 넣는다.
 export interface ChatRegistry {
@@ -192,4 +232,23 @@ export function limitGate(l: Limits | null | undefined, nowMs: number = Date.now
   if (!r) return { kind: 'open' };
   if (r.resetsAt == null) return { kind: 'warn', window: r.window };
   return r.resetsAt * 1000 > nowMs ? { kind: 'blocked', window: r.window, resetsAt: r.resetsAt } : { kind: 'open' };
+}
+// Claude 가 아닌 AI 의 한도 막기. 칸 id 는 "<묶음>/<칸>"이고, 묶음(요금제·크레딧·모델별) 하나라도 남아 있으면 막지 않는다 —
+// 어느 묶음을 쓸지는 AI 가 고른다. 다 막혔으면 가장 먼저 풀리는 묶음까지 막고, 풀리는 시각을 하나도 모르면 경고만
+export function providerGate(l: ProviderLimits | null | undefined, nowMs: number = Date.now()): LimitGate {
+  const pools = new Map<string, ProviderMeter[]>();
+  for (const m of l?.meters ?? []) {
+    const id = m.id.slice(0, Math.max(0, m.id.lastIndexOf('/')));
+    pools.set(id, [...(pools.get(id) ?? []), m]);
+  }
+  let first: { window: string; resetsAt: number } | null = null;
+  let unknown: string | null = null;
+  for (const meters of pools.values()) {
+    const stuck = meters.filter((m) => m.status === 'rejected' && (m.resetsAt === null || m.resetsAt * 1000 > nowMs));
+    if (!stuck.length) return { kind: 'open' };
+    const last = stuck.reduce((a, b) => (a.resetsAt === null || (b.resetsAt !== null && b.resetsAt <= a.resetsAt) ? a : b));
+    if (last.resetsAt === null) unknown ??= last.label;
+    else if (!first || last.resetsAt < first.resetsAt) first = { window: last.label, resetsAt: last.resetsAt };
+  }
+  return first ? { kind: 'blocked', ...first } : unknown !== null ? { kind: 'warn', window: unknown } : { kind: 'open' };
 }

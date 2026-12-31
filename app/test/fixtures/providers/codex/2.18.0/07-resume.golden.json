@@ -1,0 +1,78 @@
+{
+ "scene": "07-resume",
+ "events": [
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-182c-7160-8eb4-5ed8c9f74861",
+   "type": "sessionStarted",
+   "model": "gpt-6.2-sol",
+   "mode": "read-only",
+   "resumed": true,
+   "version": "2.18.0",
+   "permissionMode": "read-only"
+  },
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-182c-7160-8eb4-5ed8c9f74861",
+   "type": "message",
+   "role": "agent",
+   "phase": "chunk",
+   "messageId": "m38",
+   "index": 0,
+   "text": "끝났다"
+  },
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-182c-7160-8eb4-5ed8c9f74861",
+   "type": "message",
+   "role": "agent",
+   "phase": "final",
+   "messageId": "m38",
+   "text": "끝났다"
+  },
+  {
+   "seq": 0,
+   "at": 0,
+   "sessionId": "01a2c7ce-182c-7160-8eb4-5ed8c9f74861",
+   "type": "turnEnd",
+   "deniedCount": 0,
+   "stopReason": "end_turn",
+   "text": null,
+   "rawSubtype": "end_turn",
+   "isError": false
+  }
+ ],
+ "history": [
+  {
+   "type": "user",
+   "text": "파일을 만들어 줘 @[{\"say\":\"만들겠다\",\"cmd\":\"touch a.txt\"}]",
+   "at": null
+  },
+  {
+   "type": "assistant-text",
+   "text": "만들겠다",
+   "at": null
+  },
+  {
+   "type": "tools",
+   "names": [
+    "exec_command"
+   ],
+   "count": 1,
+   "labels": [
+    "exec_command /bin/bash -lc 'touch a.txt'"
+   ],
+   "states": [
+    "done"
+   ]
+  },
+  {
+   "type": "assistant-text",
+   "text": "끝났다",
+   "at": null
+  }
+ ]
+}

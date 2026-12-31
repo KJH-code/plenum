@@ -16,6 +16,9 @@
 .c-user { display: flex; justify-content: flex-end; }
 .bubble { max-width: 80%; padding: 10px 16px; border-radius: var(--r-l); background: var(--bg-user); white-space: pre-wrap; overflow-wrap: anywhere; }
 
+/* AI 에게 못 보낸 글: 말풍선 아래에 */
+.c-user[data-unsent] { flex-direction: column; align-items: flex-end; gap: 4px; }
+
 /* 오류·경고 줄: 색 + 앞의 기호 */
 .c-mark { flex: none; }
 .c-line { display: flex; align-items: flex-start; gap: 8px; margin: 0; font-size: var(--fs-s); color: var(--fg-muted); overflow-wrap: anywhere; }
@@ -60,10 +63,13 @@
 .c-more .btn { margin-left: auto; }
 /* 안 보이는 문자 표시 */
 .c-hid { padding: 0 2px; border-radius: var(--r-s); background: var(--bg-warn); color: var(--fg-warn); font-weight: 600; }
+/* 아주 긴 글의 조각(longtext.ts): 화면에 보이는 것만 그린다. 글자 순서 규칙은 물려받지 않아 여기서도 건다 */
+.c-chunk { display: block; direction: ltr; unicode-bidi: bidi-override; text-indent: 0; content-visibility: auto; contain-intrinsic-size: auto 1500px; }
+.c-chunk.hint { contain-intrinsic-size: auto 20px; }
 /* 이름: 값 줄, 규칙 줄. 값이 여러 줄이면 둘째 줄부터 들여 쓴다(다른 칸처럼 보이지 않게) */
 .c-field { padding-left: 2ch; text-indent: -2ch; }
 .c-sec { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.c-desc { font-size: var(--fs-s); color: var(--fg-muted); overflow-wrap: anywhere; }
+.c-desc { font-size: var(--fs-s); color: var(--fg-muted); white-space: pre-line; overflow-wrap: anywhere; }
 .c-meta { font-size: var(--fs-xs); color: var(--fg-faint); overflow-wrap: anywhere; }
 .c-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .c-acts .btn { min-height: 40px; }

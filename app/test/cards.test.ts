@@ -3,7 +3,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it } from 'vitest';
 import { eul, PermissionCard, permTitle, QuestionCard, resolvedText, sessionScope } from '../web/src/Cards.tsx';
-import type { Card } from '../server/chatTypes.ts';
+import type { Card, Change } from '../server/chatTypes.ts';
 
 type Perm = Extract<Card, { kind: 'permission' }>;
 const render = (toolName: string, input: unknown, extra: Partial<Perm> = {}) => renderToStaticMarkup(createElement(PermissionCard, {
@@ -59,9 +59,24 @@ it('모르는 도구는 경로가 있어도 입력을 통째로 보인다(허용
   expect(codeOf(html)).toContain('/p/a.txt');
 });
 
-it('입력이 아주 길면 잘렸다는 것과 남은 글자 수를 보인다', () => {
-  const html = render('mcp__x', { t: 'a'.repeat(30000) });
-  expect(html).toMatch(/… \d+자 더 있다/);
+it('입력이 아주 길어도 자르지 않는다: 어느 칸이든 마지막 글자까지 있다', () => {
+  const big = `${'a'.repeat(30000)}끝말`;
+  for (const html of [render('mcp__x', { t: big }), render('execute', { command: 'ls', more: big }), render('execute', { command: 'ls', commandArgs: [big] }), render('Bash', { command: big }), render('Write', { file_path: '/p/a', content: big })]) {
+    expect(html).toContain('끝말');
+    expect(html).not.toContain('자 더 있다');
+    expect(html.split('a').length).toBeGreaterThan(30000);
+  }
+  const many = Array.from({ length: 5000 }, (_, i) => `줄${i}`).join('\n');
+  const w = render('Write', { file_path: '/p/a', content: many });
+  expect(w).toContain('바뀌는 내용 보기 +5000줄');
+  expect(textOf(w)).toMatch(/\+ \|?줄4999\|/);
+  expect(w.match(/class="add c-chunk"/g)!.length).toBeLessThan(100);
+});
+it('답한 줄은 짧게 줄이고 펼친 칸에는 전부 있다', () => {
+  const card: Perm = { kind: 'permission', requestId: 'r', toolName: 'Bash', input: { command: `${'b'.repeat(400)}끝말` }, sessionRules: [] };
+  const html = renderToStaticMarkup(createElement(PermissionCard, { card, resolved: { outcome: 'allow' }, cwd: '/p', onReply: async () => {} }));
+  const cut = html.indexOf('</summary>');
+  expect([html.slice(0, cut).includes('끝말'), html.slice(cut).includes('끝말')]).toEqual([false, true]);
 });
 
 it('명령 글자 말고도 알아야 하는 것을 말한다', () => {
@@ -107,6 +122,7 @@ it('줄바꿈 문자만 바뀌는 수정은 똑같아 보이므로 말한다. �
   const e = (a: string, b: string) => textOf(render('Edit', { file_path: '/p/a.sh', old_string: a, new_string: b }));
   expect(e('a\nb\n', 'a\r\nb\r\n')).toContain('줄바꿈 문자(CRLF·LF)도 바뀐다');
   expect(e('a\r\nb', 'a\nc')).toContain('줄바꿈 문자(CRLF·LF)도 바뀐다');
+  expect(e('a\r\nb\n', 'a\nb\r\n')).toContain('줄바꿈 문자(CRLF·LF)도 바뀐다');   // 섞인 파일에서 줄마다
   for (const [a, b] of [['a\nb', 'a\nc'], ['a\r\nb', 'a\r\nc'], ['a', 'b\r\nc'], ['a\r\nb', 'a']]) expect(e(a, b)).not.toContain('줄바꿈 문자');
   expect(textOf(render('NotebookEdit', { notebook_path: '/p/a.ipynb', cell_id: 'c', cell_type: '', edit_mode: 'replace', new_source: 'x' }))).toContain('cell_type: ""');
 });
@@ -180,8 +196,14 @@ it('바뀌는 줄 20줄까지는 펼치고, 21줄부터 접고 줄 수를 말한
   expect(w(lines(20))).toMatch(/<details class="c-diff" open=""/);
   expect(w(`${lines(20)}\n`)).toMatch(/<details class="c-diff" open=""/);
   expect(w(lines(21))).toMatch(/<details class="c-diff"><summary>바뀌는 내용 보기 \+21줄<\/summary>/);
-  expect(textOf(render('Edit', { file_path: '/p/a', old_string: lines(11), new_string: lines(10) }))).toContain('+10줄 −11줄');
-  expect(render('Edit', { file_path: '/p/a', old_string: lines(10), new_string: lines(10) })).toContain('open=""');
+  const other = (n: number) => lines(n).replaceAll('줄', '다른 줄');
+  expect(textOf(render('Edit', { file_path: '/p/a', old_string: lines(11), new_string: other(10) }))).toContain('+10줄 −11줄');
+  expect(render('Edit', { file_path: '/p/a', old_string: lines(10), new_string: other(10) })).toContain('open=""');
+  // 안 바뀐 줄은 지움·더함으로 세지 않지만 보이는 줄에는 든다
+  expect(textOf(render('Edit', { file_path: '/p/a', old_string: `${lines(25)}\n끝`, new_string: `${lines(25)}\n마지막` }))).toContain('바뀌는 내용 보기 +1줄 −1줄');
+  const small = render('Edit', { file_path: '/p/a', old_string: '앞\n가운데\n뒤', new_string: '앞\n바뀜\n뒤' });
+  expect([...small.matchAll(/<div class="(same|del|add)">(.*?)<\/div>/g)].map((m) => `${m[1]}:${m[2]}`)).toEqual(['same:  앞', 'del:- 가운데', 'add:+ 바뀜', 'same:  뒤']);
+  expect(textOf(render('Edit', { file_path: '/p/a', old_string: '앞\n뒤', new_string: '앞\n뒤\n' }))).toContain('마지막 줄 끝의 줄바꿈도 바뀐다');
   expect(w('')).toContain('내용이 비어 있다');
 });
 
@@ -233,4 +255,102 @@ it('추천 선택지는 표시가 있고 라벨은 그대로', () => {
   const html = renderToStaticMarkup(createElement(QuestionCard, { card, resolved: null, onReply: async () => {} }));
   expect(html.match(/data-rec/g)).toHaveLength(1);
   expect(html).toMatch(/data-rec=""[^>]*><span class="c-pick-label">가 \(추천\)</);
+});
+
+// ── Codex(ACP) 카드 ──
+it('Codex 명령: 작업 폴더가 카드와 같으면 한 번만, 다르면 그 밖의 입력에. commandArgs 는 접어서 보인다', () => {
+  const same = textOf(render('execute', { command: 'npm test', cwd: '/p' }, { cwd: '/p' }));
+  expect(same).toContain('명령 · 작업 폴더 /p');
+  expect(same).not.toContain('그 밖의 입력');
+  expect(textOf(render('execute', { command: 'npm test', cwd: '/q' }, { cwd: '/p' }))).toContain('cwd: /q');
+  const args = textOf(render('execute', { command: 'git x', commandArgs: ['git', 'x'], extra: 1 }));
+  expect(args).toContain('그 밖의 입력: commandArgs');
+  expect(args).toContain('extra: 1');
+});
+const ch = (op: Change['op'], path: string, o: Partial<Change> = {}): Change => ({ op, path, old: '', new: '', ...o });
+const files = (changes: Change[], input: unknown = {}, extra: Partial<Perm> = {}) => textOf(render('edit', input, { changes, ...extra }));
+it('Codex 파일 카드: 지움·새로·옮김·고침·모름마다 제목·머리 줄·경고가 다르다', () => {
+  const del = files([ch('delete', '/p/a.txt', { old: '하나\n둘\n' })], { file_path: '/p/a.txt' });
+  for (const x of ['a.txt를 지울까?', '지움  /p/a.txt', '하나', '둘']) expect(del).toContain(x);
+  expect(del).not.toMatch(/고칠까|그 밖의 입력|\{/);
+  expect(files([ch('delete', '/p/a.txt')])).toMatch(/a.txt를 지울까\?.*빈 파일이다/);
+  expect(files([ch('add', '/p/a.txt', { new: '글' })])).toMatch(/a.txt를 새로 만들까\?.*새로 만듦  \/p\/a.txt.*글/);
+  expect(files([ch('add', '/p/a.txt')])).toContain('내용이 비어 있다');
+  expect(files([ch('add', '/p/a.txt', { new: '글', replaces: 'yes' })])).toMatch(/a.txt를 덮어쓸까\?.*덮어씀  \/p\/a.txt.*a.txt에 지금 있는 내용이 없어진다/);
+  const mv = files([ch('move', '/p/b.txt', { from: '/p/a.txt' })], { paths: ['/p/a.txt', '/p/b.txt'] });
+  for (const x of ['a.txt를 b.txt로 옮길까?', '옮김  /p/a.txt → /p/b.txt', '내용은 그대로다']) expect(mv).toContain(x);
+  expect(mv).not.toMatch(/비어 있다|그 밖의 입력/);
+  const huh = files([ch('unknown', '/p/a.txt')]);
+  expect(huh).toMatch(/a.txt를 바꿀까\?.*지우는 것일 수도 있다/);
+  expect(huh).not.toContain('바뀌는 내용');
+});
+it('Codex 여러 파일: 파일마다 하는 일과 바뀌는 내용. 섞이면 "바꿀까?"', () => {
+  const t = files([ch('update', '/p/a.txt', { old: '하나\r\n', new: '두울\n' }), ch('add', '/p/b.txt', { new: '둘째 내용' }), ch('delete', '/p/c.txt')], { paths: ['/p/a.txt', '/p/b.txt', '/p/c.txt'] });
+  for (const x of ['파일 3개를 바꿀까?', '고침  /p/a.txt', '새로 만듦  /p/b.txt', '지움  /p/c.txt', '하나', '두울', '둘째 내용', '빈 파일이다', 'a.txt: 줄바꿈 문자(CRLF·LF)도 바뀐다']) expect(t).toContain(x);
+  expect(files([ch('delete', '/a'), ch('delete', '/b')])).toContain('파일 2개를 지울까?');
+});
+it('Codex 파일 카드의 입력: 머리 줄에 없는 경로·otherChanges·cwd 는 그 밖의 입력에', () => {
+  const t = files([ch('update', '/p/a.txt', { old: 'a', new: 'b' })], { file_path: '/p/딴것.txt', otherChanges: [{ path: '/p/b.txt', old: '', new: '숨은 내용' }], cwd: '/p' }, { cwd: '/p' });
+  for (const x of ['그 밖의 입력', 'file_path: /p/딴것.txt', 'otherChanges', '숨은 내용', 'cwd: /p']) expect(t).toContain(x);
+  expect(files([ch('update', '/p/a.txt')], '이상한 입력')).toContain('입력: 이상한 입력');
+  for (const input of [null, undefined]) expect(files([ch('update', '/p/a.txt')], input)).not.toContain('그 밖의 입력');
+});
+it('changes 는 도구 이름과 상관없이 그린다. 명령 카드면 제목은 명령', () => {
+  const changes = [ch('delete', '/p/a.txt', { old: '옛글' })];
+  for (const tool of ['edit', 'other', 'delete', 'apply_patch', 'Edit']) expect(textOf(render(tool, { x: 1 }, { changes }))).toMatch(/a.txt를 지울까\?.*지움  \/p\/a.txt.*x: 1.*옛글/);
+  expect(textOf(render('execute', { command: 'rm a.txt' }, { changes }))).toMatch(/이 명령을 실행할까\?.*rm a.txt.*지움  \/p\/a.txt.*옛글/);
+});
+it('변경을 받지 못한 Codex 고치기: 고친다고 하지 않는다', () => {
+  expect(textOf(render('edit', { file_path: '/p/a.txt' }))).toMatch(/a.txt를 바꿀까\?.*무엇이 바뀌는지 받지 못했다/);
+  expect(textOf(render('edit', { paths: ['/p/a', '/p/b'] }, { changes: [] }))).toContain('파일 2개를 바꿀까?');
+  expect(textOf(render('edit', {}))).toContain('파일을 바꿀까?');
+});
+it('답한 파일 카드의 한 줄도 하는 일을 말한다. 세션 허용의 뜻은 묻는 카드에 보인다', () => {
+  const changes = [ch('delete', '/p/a.txt')];
+  const card: Perm = { kind: 'permission', requestId: 'r', toolName: 'edit', input: {}, sessionRules: [], sessionAllow: true, changes, description: '이 세션 동안 허용의 뜻: 이 파일들은 다시 묻지 않는다' };
+  const draw = (resolved: any) => textOf(renderToStaticMarkup(createElement(PermissionCard, { card, resolved, cwd: '/p', onReply: async () => {}, ai: 'Codex' })));
+  expect(draw({ outcome: 'allow' })).toContain('지움 a.txt');
+  expect(draw(null)).toMatch(/이 파일들은 다시 묻지 않는다.*이 세션 동안 허용\|/);
+});
+it('허용할 수 없는 요청: 허용 단추가 없고 이유를 한 번만 말한다', () => {
+  const why = '한 번만 허용하는 선택지가 없어 Plenum 에서는 허용할 수 없다';
+  const html = render('execute', { command: 'ls' }, { canAllow: false, sessionAllow: false, description: `다른 설명\n${why}` });
+  const t = textOf(html);
+  expect(t.split(why)).toHaveLength(2);
+  for (const x of ['다른 설명', '거부만 할 수 있다', '거부…']) expect(t).toContain(x);
+  expect(t).not.toMatch(/\|허용\||이 세션 동안/);
+  expect(textOf(render('execute', { command: 'ls' }))).toContain('|허용|');
+  // 세션 허용은 된다: 그 단추는 남고 거부만 된다고 하지 않는다
+  const s = textOf(render('execute', { command: 'ls' }, { canAllow: false, sessionAllow: true, description: '한 번만 허용하는 선택지는 없다. 허용하면 이 세션 동안 이어진다' }));
+  expect(s).toMatch(/허용하면 이 세션 동안 이어진다.*\|이 세션 동안 같은 명령 허용\|/);
+  expect(s).not.toMatch(/\|허용\||거부만/);
+});
+it('질문: 예·아니오면 직접 쓰는 칸이 없고, 필수가 아니면 비워도 보낼 수 있다', () => {
+  const opts = [{ label: '예', recommended: false }, { label: '아니오', recommended: false }];
+  const draw = (...questions: any[]) => renderToStaticMarkup(createElement(QuestionCard, { card: { kind: 'question', requestId: 'q', isModeQuestion: false, questions: questions.map((q, i) => ({ question: `질문${i}`, multiSelect: false, options: opts, ...q })) }, resolved: null, onReply: async () => {}, canDecline: true }));
+  const send = (html: string) => /<button[^>]*>보내기<\/button>/.exec(html)?.[0] ?? null;
+  const yn = draw({ allowFreeText: false });
+  expect([yn.includes('<input'), yn.includes('안 골라도 된다'), send(yn)]).toEqual([false, false, null]);
+  expect(draw({ allowFreeText: false, required: false })).toMatch(/안 골라도 된다.*안 고르고 보내기/);
+  expect(draw({})).toContain('<input');
+  expect(send(draw({ options: [] }))).toContain('disabled');
+  const blank = draw({ options: [], required: false });
+  expect(blank).toContain('비워도 된다');
+  expect(send(blank)).not.toContain('disabled');
+  expect(send(draw({}, { required: false }))).toContain('disabled');
+  expect(send(draw({ required: false }, { required: false }))).not.toContain('disabled');
+  const done = renderToStaticMarkup(createElement(QuestionCard, { card: { kind: 'question', requestId: 'q', isModeQuestion: false, questions: [] }, resolved: { outcome: 'answered', detail: '' }, onReply: async () => {} }));
+  expect(done).toContain('비워 두고 보냄');
+});
+it('Codex 이유(여러 줄)·거부 알림. 이유가 글자가 아니면 그 밖의 입력에', () => {
+  expect(textOf(render('execute', { command: 'ls', reason: '첫 줄\n둘째 줄' }))).toContain('이유: 첫 줄\n둘째 줄');
+  expect(textOf(render('execute', { command: 'ls', reason: { a: 1 } }))).toContain('reason');
+  const card: Perm = { kind: 'permission', requestId: 'r', toolName: 'execute', input: { command: 'ls' }, sessionRules: [] };
+  const html = renderToStaticMarkup(createElement(PermissionCard, { card, resolved: null, cwd: '/p', onReply: async () => {}, ai: 'Codex', denyNote: '거부하면 이번 작업도 멈춘다' }));
+  expect(html).toContain('거부하면 이번 작업도 멈춘다');
+  const scope = { ...card, sessionAllow: true };
+  expect([sessionScope(scope, 'Codex').button, sessionScope({ ...scope, remembers: true }, 'Codex').button, sessionScope(scope).button]).toEqual(['이 세션 동안 허용', '이 세션 동안 같은 명령 허용', '이 세션 동안 같은 명령 허용']);
+  expect(render('Bash', { command: 'ls' })).not.toContain('이번 작업도 멈춘다');
+  expect(resolvedText({ outcome: 'deny', detail: '싫다' } as any, card, 'Codex')).toBe('거부함 · "싫다"를 다음 글과 함께 Codex에게 전달');
+  expect(resolvedText({ outcome: 'deny', detail: '싫다' } as any, card)).toBe('거부함 · "싫다"를 Claude에게 전달');
 });
