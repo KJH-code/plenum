@@ -434,6 +434,9 @@ describe('지난 세션 API', () => {
     const error = `Codex 의 지난 세션 목록을 받지 못했다: ${why}`;
     expect(await get(randomUUID(), '?provider=codex')).toEqual([503, error]);
     expect(await get(randomUUID())).toEqual([503, error]);
+    // 누구의 세션인지 모르면 터미널로도 열지 않는다(claude 로 넘겨짚지 않는다)
+    const term = await srv.call('POST', `/api/projects/p1/sessions/${randomUUID()}/terminal`);
+    expect([term.status, term.body.error]).toEqual([503, error]);
     expect(await get(randomUUID(), '?provider=claude')).toEqual([404, '이 프로젝트에 없는 세션']);
     expect((await get(sid))[0]).toBe(200);
   });

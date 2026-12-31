@@ -133,7 +133,12 @@ export function createHandler(opts: ServerOptions = {}) {
     const live = chats.findBySession(sid);
     if (live) return live.provider ?? 'claude';
     if (await findSessionFile(projectPath, sid, { claudeHome: historyHome(), cfgDir })) return 'claude';
-    return (await helpers.find(projectPath, sid))?.provider ?? 'claude';
+    const found = await helpers.find(projectPath, sid);
+    if (found) return found.provider;
+    // 다른 AI 의 목록을 못 받았으면 누구의 세션인지 모른다. claude 로 넘겨짚지 않는다
+    const missing = helpers.missing();
+    if (missing) throw new UserError(503, missing);
+    return 'claude';
   }
 
   async function api(req: http.IncomingMessage, res: http.ServerResponse, parts: string[]) {
