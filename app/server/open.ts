@@ -17,7 +17,12 @@ export function folderCommand(dir: string, platform = process.platform): Command
 // 이유: Windows cmd는 배치 파일을 따옴표 붙은 이름("code")으로 PATH에서 찾아 부르면 그 안의 %~dp0 가
 // 배치 파일 폴더가 아니라 현재 폴더가 된다. code.cmd 는 "%~dp0..\Code.exe" 를 부르므로 엉뚱한 곳을 찾고 9009로 끝난다.
 // 절대 경로로 부르면 %~dp0 가 맞게 잡힌다.
-const isFileOnDisk = (f: string) => { try { return fs.statSync(f).isFile(); } catch { return false; } };
+// Windows 가 앱마다 만들어 두는 WindowsApps 의 winget.exe·wt.exe 는 진짜 파일을 가리키는 표시라 stat 이 실패할 수 있다 → 있는지만 본다
+const isFileOnDisk = (f: string) => {
+  try { return fs.statSync(f).isFile(); } catch { /* 아래 */ }
+  if (process.platform !== 'win32' || !/[\\/]WindowsApps[\\/][^\\/]+\.exe$/i.test(f)) return false;
+  try { return !fs.lstatSync(f).isDirectory(); } catch { return false; }
+};
 
 export function resolveCommand(name: string, env: NodeJS.ProcessEnv = process.env, platform = process.platform, isFile = isFileOnDisk): string | null {
   const p = platform === 'win32' ? path.win32 : path.posix;

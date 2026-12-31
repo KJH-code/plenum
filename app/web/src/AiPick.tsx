@@ -1,8 +1,11 @@
 // AI 고르기 카드(새 세션 화면)와, 고른 AI 를 못 쓸 때 무엇을 하면 되는지
+import { useContext } from 'react';
 import type { Limits, ProviderProblem } from './api';
 import { CLAUDE, firstLimit, gateOf, PROBLEM, statusText, type Ai, type AiLimits, type Ais } from './ais';
 import { AiMark } from './common';
 import type { Lost } from './lookup';
+import { AiButton, AiMore, DOCS, failedHint } from './Setup';
+import { hasButtons, SetupContext } from './setupState';
 
 // labelId: 묶음의 이름이 있는 곳. off: 고를 수 없는 AI(맡길 AI 등록에서만 쓴다)
 export function AiPicker({ ais, picked, limits, aiLimits, onPick, labelId = 'ai-title', off }: { ais: Ais; picked: string; limits: Limits | null; aiLimits: AiLimits; onPick(id: string): void; labelId?: string; off?: (ai: Ai) => boolean }) {
@@ -25,7 +28,6 @@ export function AiPicker({ ais, picked, limits, aiLimits, onPick, labelId = 'ai-
   );
 }
 
-const INSTALL: Record<string, string> = { [CLAUDE]: 'https://code.claude.com/docs', codex: 'https://developers.openai.com/codex/cli' };
 const MORE: Record<ProviderProblem, string | null> = {
   'not-installed': '설치한 뒤에는 Plenum을 켠 창을 닫고 새 PowerShell 창에서 다시 켠다.',
   'old-version': null,
@@ -34,19 +36,31 @@ const MORE: Record<ProviderProblem, string | null> = {
 };
 // PowerShell 이 .ps1 실행을 막아 두면 npm 으로 깐 명령이 안 된다. .cmd 는 된다
 const LOGIN_CMD: Record<string, string> = { codex: 'codex.cmd login' };
+// 단추가 있을 때(Windows)의 말
+const BUTTON_HINT = {
+  'not-installed': '설치를 누르면 만든 회사의 설치 프로그램을 받아서 깐다.',
+  login: '로그인을 누르면 새 창이 열린다. 그 창에서 로그인하고 돌아오면 저절로 다시 확인한다.',
+};
 export const PROBLEM_ID = 'ai-problem';
 // problem 이 없으면 목록 자체를 못 받은 것(ais.error)
 export function AiProblem({ ai, ais, id = PROBLEM_ID }: { ai: Ai; ais: Ais; id?: string }) {
+  const setup = useContext(SetupContext);
   const problem = ai.info?.problem ?? null;
-  const link = problem === 'not-installed' || problem === 'old-version' ? INSTALL[ai.id] : undefined;
+  const buttons = hasButtons(setup, ai.id);
+  const knows = setup.info !== null;   // 단추가 있는지 알기 전에는 어느 쪽 말도 하지 않는다
+  const more = !problem || !knows || buttons || (setup.info!.canRun && problem === 'not-installed') ? null : MORE[problem];
+  const link = !buttons && knows && (problem === 'not-installed' || problem === 'old-version') ? DOCS[ai.id] : undefined;
+  const hint = !problem ? ais.error : !buttons ? knows && ai.info!.hint : problem === 'not-installed' || problem === 'login' ? BUTTON_HINT[problem] : problem === 'failed' ? failedHint(ai) : ai.info!.hint;
   return (
-    <div id={id} className="notice ai-problem" role="alert" data-testid="ai-problem" data-problem={problem ?? ''}>
-      <div data-testid={ai.id === CLAUDE && problem === 'not-installed' ? 'no-claude' : undefined}>
+    <div id={id} className="notice ai-problem" data-testid="ai-problem" data-problem={problem ?? ''}>
+      <div role="alert" data-testid={ai.id === CLAUDE && problem === 'not-installed' ? 'no-claude' : undefined}>
         <b>{problem ? `${ai.name} — ${PROBLEM[problem]}` : 'AI 상태를 확인하지 못했다'}</b>
-        <div>{problem ? ai.info!.hint : ais.error}</div>
-        {problem && (MORE[problem] || link) && <div className="ai-more">{MORE[problem]}{problem === 'login' && LOGIN_CMD[ai.id] && <> PowerShell에서 막히면 <code>{LOGIN_CMD[ai.id]}</code></>}{link && <> <a href={link} target="_blank" rel="noreferrer">설치 안내</a></>}</div>}
+        <div>{hint}</div>
+        {(more || link) && <div className="ai-more">{more}{more && problem === 'login' && LOGIN_CMD[ai.id] && <> PowerShell에서 막히면 <code>{LOGIN_CMD[ai.id]}</code></>}{link && <> <a href={link} target="_blank" rel="noreferrer">설치 안내</a></>}</div>}
       </div>
+      <AiButton ai={ai} />
       <button type="button" className="btn small" disabled={ais.checking} onClick={ais.recheck}>{ais.checking ? '확인하는 중…' : '다시 확인'}</button>
+      <AiMore ai={ai} />
     </div>
   );
 }
