@@ -44,6 +44,7 @@ export async function handleWorkers(ctx: RouteCtx, orchestra: OrchestraServer): 
     case 'stop': ctx.send(200, { run: await orchestra.stop(b, 'user') }); return true;
     case 'merge': ctx.send(200, { run: await orchestra.askMerge(b) }); return true;
     case 'undo': ctx.send(200, { run: await orchestra.undo(b) }); return true;
+    case 'by-hand': ctx.send(200, { run: await orchestra.byHand(b, 'user') }); return true;
     case 'reply': {
       const body = await ctx.body();
       if (typeof body?.requestId !== 'string' || (body.action !== 'allow' && body.action !== 'deny')) throw new UserError(400, 'requestId 와 action(allow·deny)이 있어야 한다');

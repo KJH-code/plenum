@@ -50,6 +50,7 @@ export function stateText(r: RunInfo): { text: string; tone: Tone } {
 
 const REASON: Record<RunReason, string> = {
   start: 'AI를 켜지 못했다',
+  copy: '일할 복사본을 만들지 못했다',
   login: 'AI에 로그인이 안 되어 있다. 로그인한 뒤 다시 맡긴다',
   limit: 'AI의 한도를 다 썼다. 다시 채워진 뒤에 맡긴다',
   denied: '허락받지 못한 것이 있어서 멈췄다',
@@ -78,31 +79,47 @@ export const opText = (f: RunFile): string => OP[f.op] ?? '바꿈';
 export function mergeText(r: RunInfo): { text: string; hint: string } | null {
   switch (r.changes?.merge) {
     case undefined: return null;
-    case null: return { text: '이 폴더에 바로 썼다', hint: '' };
-    case 'pending': return { text: '아직 안 합침', hint: '네 폴더는 그대로다' };
+    case null: return r.changes!.onlyRan ? { text: '이 폴더에서 명령을 돌렸다', hint: '파일이 바뀌었을 수 있다' } : { text: '이 폴더에 바로 썼다', hint: '' };
+    case 'none': return { text: '합칠 변경이 없다', hint: '' };
+    case 'by-hand': return { text: '따로 맞춰 넣음', hint: '' };
+    case 'pending': return { text: '아직 안 합침', hint: r.changes!.stuck ? '' : '네 폴더는 그대로다' };
     case 'merged': return { text: '합침', hint: '' };
     case 'undone': return { text: '되돌림', hint: '네 폴더는 합치기 전으로 돌아갔다' };
   }
 }
-// 안 맞은 파일이 있을 때 무슨 일인지와 무엇을 하면 되는지
-export function conflictText(r: RunInfo): { why: string; todo: string } | null {
-  if (!r.changes?.conflicts.length) return null;
-  return r.changes.merge === 'merged'
-    ? { why: '되돌리지 못했다. 합친 뒤에 아래 파일이 또 바뀌었다. 네 폴더는 그대로다', todo: '' }
-    : { why: '합치지 못했다. 맡긴 뒤에 네 폴더에서도 아래 파일이 바뀌어서 서로 안 맞는다. 네 폴더는 그대로다', todo: '대화창에 "안 맞는 파일을 맞춰서 합쳐 줘"라고 쓰면 된다' };
+// 합치기·되돌리기가 안 됐을 때: 무슨 일인지, 어느 파일인지, 무엇을 하면 되는지
+export function problemOf(r: RunInfo): { why: string; files: string[]; todo: string } | null {
+  const c = r.changes, back = c?.merge === 'merged', what = back ? '되돌리지' : '합치지';
+  if (!c) return null;
+  if (c.stuck) return { why: `${what} 못했고, 아래 파일은 원래대로 돌려놓지도 못했다`, files: c.stuck.files, todo: `원래 내용은 여기에 남겨 두었다: ${c.stuck.dir}` };
+  if (c.blocked) return { why: `${what} 못했다. 네 폴더는 그대로다. ${c.blocked.why}`, files: c.blocked.files, todo: '그 파일을 연 프로그램이 있으면 닫고 다시 누른다' };
+  if (!c.conflicts.length) return null;
+  return back
+    ? { why: '되돌리지 못했다. 합친 뒤에 아래 파일이 또 바뀌었다. 네 폴더는 그대로다', files: c.conflicts, todo: '' }
+    : { why: '합치지 못했다. 맡긴 뒤에 네 폴더에서도 아래 파일이 바뀌어서 서로 안 맞는다. 네 폴더는 그대로다', files: c.conflicts, todo: '대화창에 "안 맞는 파일을 맞춰서 합쳐 줘"라고 쓰면 된다. 네가 직접 맞췄으면 `다 맞췄다`를 누른다' };
+}
+// 복사본에만 남은 파일. 합쳐도 네 폴더에 안 들어온다
+export function leftText(r: RunInfo): string | null {
+  const n = r.changes?.leftover ?? 0;
+  return n ? `git이 무시하는 파일 ${n}개는 합치지 않는다. 복사본에만 있다` : null;
 }
 
 // ── 단추 ─────────────────────────────────────────────
-export interface Can { stop: boolean; merge: boolean; undo: boolean; discard: boolean }
+export interface Can { stop: boolean; merge: boolean; byHand: boolean; undo: boolean; open: boolean; discard: boolean }
 export function canDo(r: RunInfo): Can {
   const still = !isActive(r) && !isAsking(r);
-  return { stop: isActive(r), merge: still && unmerged(r) && r.changes!.files.length > 0, undo: still && !!r.changes?.undoable, discard: still };
+  return {
+    stop: isActive(r), merge: still && unmerged(r) && r.changes!.files.length > 0, byHand: still && unmerged(r) && r.changes!.conflicts.length > 0,
+    undo: still && !!r.changes?.undoable, open: still && !!r.changes?.left, discard: still,
+  };
 }
 // 지우기 전에 물을 말. 없어지는 것이 없으면 null
 export function discardAsk(r: RunInfo, force = false): string | null {
   const lost = [
     ...(force || unmerged(r) ? [`합치지 않은 변경${r.changes?.files.length ? `(파일 ${r.changes.files.length}개)` : ''}`] : []),
     ...(r.changes?.leftover ? [`복사본에만 있는 파일 ${r.changes.leftover}개`] : []),
+    ...(r.changes?.stuck ? [`합치기 전의 원래 내용(파일 ${r.changes.stuck.files.length}개)`] : []),
+    ...(r.changes?.undoable ? ['되돌리기에 쓰는 기록(이 일을 더는 되돌릴 수 없다)'] : []),
   ];
   return lost.length ? `"${r.title}" 일을 지울까? 같이 없어지는 것: ${lost.join(', ')}. 다시 살릴 수 없다.` : null;
 }

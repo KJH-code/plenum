@@ -110,6 +110,7 @@ export type ChatEvent = { seq: number; at: number } & (
   | { type: 'notice'; level: 'info' | 'warn' | 'error'; code: 'version-old' | 'concurrent' | 'unknown-request' | 'exit' | 'limit-rejected' | 'other'; message: string }
   | { type: 'unsent'; count: number }                                           // AI 에게 못 보낸 글이 있다 → POST /api/chats/:chatId/unsent 로 가져간다
   | { type: 'run'; run: RunInfo }                                               // 이 채팅이 다른 AI 에게 맡긴 일. 바뀔 때마다 같은 run.id 로 통째로 다시 보낸다
+  | { type: 'run-gone'; runId: string }                                         // 지운 일. 다른 창의 목록에서도 뺀다
   | { type: 'exit'; code: number | null; signal: string | null }
 );
 
@@ -128,16 +129,22 @@ export interface HiredWorker {
   enabled: boolean;
 }
 export type RunState = 'starting' | 'running' | 'waiting' | 'done' | 'failed' | 'stopped'; // waiting = 사용자의 답을 기다린다(card 나 ask 가 있다)
-export type RunReason = 'start' | 'login' | 'limit' | 'denied' | 'timeout' | 'ai-error' | 'exited' | 'user-stopped' | 'leader-stopped' | 'leader-closed' | 'server-closed';
+// start = AI 를 켜지 못함 · copy = 복사본을 만들지 못함(너무 크다, git 오류)
+export type RunReason = 'start' | 'copy' | 'login' | 'limit' | 'denied' | 'timeout' | 'ai-error' | 'exited' | 'user-stopped' | 'leader-stopped' | 'leader-closed' | 'server-closed';
 export interface RunFile { path: string; op: 'add' | 'update' | 'delete' | 'move'; from?: string }  // 프로젝트 폴더 기준 상대 경로, 구분자는 /
 // pending 아직 안 합침 · merged 합침 · undone 합쳤다가 되돌림
-export type MergeState = 'pending' | 'merged' | 'undone';
+// by-hand 안 맞아서 AI 나 사용자가 직접 맞춰 넣음(합칠 것이 더 없다) · none 합칠 변경은 없고 복사본에만 파일이 남음(leftover > 0)
+export type MergeState = 'pending' | 'merged' | 'undone' | 'by-hand' | 'none';
 export interface RunChanges {
   files: RunFile[];
   merge: MergeState | null;   // null = 'here' 로 돌아서 이미 이 폴더에 있다(합칠 것이 없다)
   conflicts: string[];        // 마지막으로 합치려다 안 맞은 파일. 없으면 []
   undoable: boolean;          // 되돌리기를 보일지
-  leftover: number;           // 복사본에만 남은, git 이 무시하는 파일 수
+  leftover: number;           // 복사본에만 남은, git 이 무시하는 파일 수. node_modules·.venv·venv·__pycache__ 안의 것은 안 센다
+  left?: { dir: string; files: string[] };                 // leftover > 0: 그 복사본 폴더와 파일 이름(앞 20개)
+  blocked?: { files: string[]; why: string } | null;       // 마지막 합치기·되돌리기가 내용이 달라서가 아니라 파일을 옮기지 못해서 안 됐다(잠김·권한·디스크). conflicts 는 []
+  stuck?: { files: string[]; dir: string } | null;         // 도중에 실패했는데 원래대로 돌려놓지 못한 파일. 원래 내용은 dir 에 있다. 이때 폴더는 그대로가 아니다
+  onlyRan?: boolean;          // merge null 일 때: 파일을 고치는 도구는 안 쓰고 명령만 돌렸다(바뀌었는지 모른다)
 }
 // Plenum 이 묻는 카드. 워커가 묻는 카드(card)와 따로다
 //   merge: 바뀐 것을 이 폴더에 합칠까 · here: git 이 없어 복사본을 못 만든다. 이 폴더에 바로 쓰게 할까
@@ -162,6 +169,7 @@ export interface RunInfo {
 //   POST /api/workers/test {provider, model, effort}             → { ok, message, seconds }
 //   GET  /api/projects/:id/runs?session=<sessionId>              → { runs: RunInfo[] }   지난 대화를 열 때
 //   POST /api/runs/:id/stop · /merge(합치기 카드를 띄운다) · /undo → { run: RunInfo }
+//   POST /api/runs/:id/by-hand · /open(남은 복사본 폴더를 연다)     → { run: RunInfo }   by-hand 는 conflicts 가 있을 때만(아니면 409)
 //   POST /api/runs/:id/reply {requestId, action: 'allow'|'deny'}  → { run: RunInfo }
 //   POST /api/runs/:id/discard {force?: boolean}                  → { ok: true }          안 합친 것은 force 가 없으면 409 reason 'unmerged'
 //   GET  /api/runs/:id/changes                                    → { changes: Change[], more: number }

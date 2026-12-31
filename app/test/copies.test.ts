@@ -28,6 +28,7 @@ const put = (root: string, files: Record<string, Body>) => { for (const [f, b] o
 const read = (root: string, f: string) => fs.readFileSync(path.join(root, f));
 const has = (root: string, f: string) => fs.existsSync(path.join(root, f));
 const del = (root: string, f: string) => fs.rmSync(path.join(root, f), { recursive: true });
+type Got = Collected & { commit: string };
 const paths = (c: Collected | null) => c?.files.map((f) => `${f.op} ${f.from ? `${f.from} > ` : ''}${f.path}`).sort();
 
 // 한글·공백 폴더에 프로젝트 하나. commit: 처음 파일을 커밋한다. repo false 면 git 이 아니다
@@ -47,12 +48,12 @@ function setup(files: Record<string, Body> = {}, o: { repo?: boolean; commit?: b
     expect(snap(top)).toEqual(before);                 // .git 까지 그대로
     return r.copy;
   };
-  const collect = async (c: Copy) => { const before = snap(top), r = await copies.collect(c); expect(snap(top)).toEqual(before); return r; };
+  const collect = async (c: Copy) => { const before = snap(top), r = await copies.collect(c); expect(snap(top)).toEqual(before); return r as Got | null; };
   return { home, top, root, cfg, project, copies, create, collect };
 }
 type Box = ReturnType<typeof setup>;
 // 합치고 되돌린다: 바뀔 파일만 바뀌고, 되돌리면 처음과 같다. .git 은 늘 그대로다
-async function roundTrip(b: Box, c: Copy, got: Collected, latest = true): Promise<void> {
+async function roundTrip(b: Box, c: Copy, got: Got, latest = true): Promise<void> {
   const before = snap(b.top), dotGit = has(b.top, '.git') ? snap(path.join(b.top, '.git')) : null;
   expect(await b.copies.apply(c, got.commit)).toEqual({ ok: true });
   const touched = new Set(got.files.flatMap((f) => [f.path, ...(f.from ? [f.from] : [])]));
@@ -193,7 +194,7 @@ describe('만들기', () => {
     put(c.dir, { 'a.txt': 'b\r\n' });
     fs.rmSync(path.join(c.dir, '.git'));
     copyDir(path.join(b.root, '.git'), path.join(c.dir, '.git'));
-    const got = (await copies.collect(c))!;
+    const got = (await copies.collect(c)) as Got;
     expect(paths(got)).toEqual(['update a.txt']);
     expect(await copies.diff(c, got.commit)).toContain('+b');
     await copies.changes(c, got.commit);
@@ -617,7 +618,7 @@ describe('지우기와 동시에 하기', () => {
       put(r.copy.dir, { [`f${i}`]: `새 ${i}` });
       const [one, two] = await Promise.all([k.collect(r.copy), k.collect(r.copy)]);
       expect(one).toEqual(two);
-      return { c: r.copy, commit: one!.commit, files: paths(one) };
+      return { c: r.copy, commit: one!.commit!, files: paths(one) };
     }));
     expect(got.map((g) => g.files)).toEqual(got.map((_, i) => [`update f${i}`]));
     expect(snap(b.top)).toEqual(before);

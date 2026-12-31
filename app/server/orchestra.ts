@@ -618,6 +618,16 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
       if (!got.ok && !got.conflicts.length) throw new UserError(500, got.message);
       return view(r);
     },
+    async byHand(runId, by) {
+      const r = by === 'user' ? need(runId) : ownRun(by.leaderChatId, runId), c = r.run.changes;
+      notBusy(r);
+      if (isActive(r) || r.run.ask || !unmerged(r) || !c?.conflicts.length) throw new UserError(409, by === 'user' ? '안 맞는 파일이 있는 일이 아니다' : 'This run has no unresolved conflict. Call merge_run without `resolved`.');
+      Object.assign(c, { merge: 'by-hand', conflicts: [] });
+      r.x.answer = null;
+      save(r);
+      emit(r);
+      return view(r);
+    },
     async changes(runId) {
       const r = need(runId);
       return r.copy && r.commit ? copies.changes(r.copy, r.commit, ALL_CHANGES) : { changes: [], more: 0 };

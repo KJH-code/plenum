@@ -7,7 +7,7 @@ import { ChangesView, Clip, Line, Mark, PermissionCard, QuestionCard, UnknownCar
 import { AiMark } from './common';
 import { Close } from './icons';
 import { Markdown } from './Markdown';
-import { askId, canDo, conflictText, discardAsk, FILES_OPEN, isActive, lineOf, mergeText, opText, stateText, summary } from './runlist';
+import { askId, canDo, problemOf, discardAsk, FILES_OPEN, isActive, lineOf, mergeText, opText, stateText, summary } from './runlist';
 
 const WIDE = '(min-width: 1200px)';
 export function useWide(): boolean {
@@ -144,7 +144,7 @@ const Row = memo(function Row({ run, name, projectPath, busy, err, off, act }: R
   const li = useRef<HTMLLIElement>(null);
   const used = useRef(false);     // 이 일의 단추를 눌렀다: 그 단추가 사라지면 초점을 이 일에 둔다(키보드로 이어서 쓰게)
   useEffect(() => { if (used.current && !busy && document.activeElement === document.body) { used.current = false; li.current?.focus({ preventScroll: true }); } });
-  const active = isActive(run), st = stateText(run), line = lineOf(run), merge = mergeText(run), clash = conflictText(run), can = canDo(run);
+  const active = isActive(run), st = stateText(run), line = lineOf(run), merge = mergeText(run), clash = problemOf(run), can = canDo(run);
   const unknown = off && active;  // 서버가 꺼져 지금 상태를 모른다
   const inCard = run.ask?.kind === 'merge' && !run.ask.more;   // 카드가 파일을 다 보인다
   const files = run.changes?.files.length ?? 0;
@@ -171,7 +171,7 @@ const Row = memo(function Row({ run, name, projectPath, busy, err, off, act }: R
             {merge && !run.ask && <p className={`r-merge ${run.changes.merge ?? ''}`} data-testid="run-merge"><b>{merge.text}</b>{merge.hint && ` · ${merge.hint}`}</p>}
             {clash && (
               <div className="c-line warn" role="alert" data-testid="run-conflict"><Mark kind="warn" />
-                <div>{clash.why}<ul className="r-clash">{run.changes.conflicts.map((f, i) => <li key={i} className="mono">{f}</li>)}</ul>{clash.todo}</div>
+                <div>{clash.why}<ul className="r-clash">{clash.files.map((f, i) => <li key={i} className="mono">{f}</li>)}</ul>{clash.todo}</div>
               </div>
             )}
           </div>

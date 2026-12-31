@@ -4,7 +4,7 @@ import type { HiredWorker, RunInfo, RunReason } from '../server/chatTypes.ts';
 import { applyEvent, emptyView } from '../web/src/Chat.tsx';
 import type { Ai } from '../web/src/ais.ts';
 import { firstAi, freeName, mustTest, permFor, taken } from '../web/src/helperform.ts';
-import { answerRun, canDo, closeRuns, conflictText, discardAsk, dropRun, eventRun, firstLine, lineOf, listRuns, mergeText, reasonText, rememberClosed, shownRuns, stateText, summary, wasClosed } from '../web/src/runlist.ts';
+import { answerRun, canDo, closeRuns, problemOf, discardAsk, dropRun, eventRun, firstLine, leftText, lineOf, listRuns, mergeText, reasonText, rememberClosed, shownRuns, stateText, summary, wasClosed } from '../web/src/runlist.ts';
 
 const run = (id: string, o: Partial<RunInfo> = {}): RunInfo => ({
   id, worker: 'Codex', provider: 'codex', model: null, permission: 'copy', title: `일 ${id}`, task: '', state: 'running', reason: null, startedAt: 1000, endedAt: null,
@@ -60,7 +60,7 @@ describe('말', () => {
       .toEqual(['준비 중/run', '작업 중/run', '확인 필요/ask', '확인 필요/ask', '끝남 · 1분 8초/idle', '실패 · 1분 8초/bad', '멈춤/idle', '끝남/idle']);
   });
   it('이유마다 다른 말이 있다. 모르는 이유도 말한다. 남은 변경이 있으면 알린다', () => {
-    const all: RunReason[] = ['start', 'login', 'limit', 'denied', 'timeout', 'ai-error', 'exited', 'user-stopped', 'leader-stopped', 'leader-closed', 'server-closed'];
+    const all: RunReason[] = ['start', 'copy', 'login', 'limit', 'denied', 'timeout', 'ai-error', 'exited', 'user-stopped', 'leader-stopped', 'leader-closed', 'server-closed'];
     expect(new Set(all.map((reason) => reasonText(done({ reason })))).size).toBe(all.length);
     expect(reasonText(done({ reason: '새 이유' as RunReason }))).toBe('왜 멈췄는지 모른다');
     expect(reasonText(done({ reason: 'timeout', changes: changes() }))).toMatch(/그때까지 바꾼 것은 남아 있다$/);
@@ -71,10 +71,16 @@ describe('말', () => {
     expect([lineOf(run('a', { activity: '읽는 중', message: '옛말' })), lineOf(run('a')), lineOf(done({ message: '끝' })), lineOf(done({ message: '끝', reason: 'timeout' }))]).toEqual(['읽는 중', '', '끝', '너무 오래 걸려서 멈췄다']);
   });
   it('합침 상태와 안 맞은 파일', () => {
-    expect([undefined, null, 'pending', 'merged', 'undone'].map((merge) => mergeText(done({ changes: merge === undefined ? null : changes({ merge: merge as any }) }))?.text)).toEqual([undefined, '이 폴더에 바로 썼다', '아직 안 합침', '합침', '되돌림']);
-    expect(conflictText(done({ changes: changes() }))).toBeNull();
-    expect(conflictText(done({ changes: changes({ conflicts: ['a'] }) }))!.why).toMatch(/^합치지 못했다/);
-    expect(conflictText(done({ changes: changes({ conflicts: ['a'], merge: 'merged' }) }))!.why).toMatch(/^되돌리지 못했다/);
+    expect([undefined, null, 'pending', 'merged', 'undone', 'by-hand', 'none'].map((merge) => mergeText(done({ changes: merge === undefined ? null : changes({ merge: merge as any }) }))?.text)).toEqual([undefined, '이 폴더에 바로 썼다', '아직 안 합침', '합침', '되돌림', '따로 맞춰 넣음', '합칠 변경이 없다']);
+    expect(mergeText(done({ changes: changes({ merge: null, onlyRan: true }) }))).toEqual({ text: '이 폴더에서 명령을 돌렸다', hint: '파일이 바뀌었을 수 있다' });
+    expect(problemOf(done({ changes: changes() }))).toBeNull();
+    expect(problemOf(done({ changes: changes({ conflicts: ['a'] }) }))!.why).toMatch(/^합치지 못했다/);
+    expect(problemOf(done({ changes: changes({ conflicts: ['a'], merge: 'merged' }) }))!.why).toMatch(/^되돌리지 못했다/);
+    // 파일이 잠겨서 못 옮긴 것은 "네가 고쳤다"고 하지 않는다. 못 돌려놓았으면 "그대로다"라고 하지 않는다
+    const locked = done({ changes: changes({ blocked: { files: ['b'], why: '다른 프로그램이 쓰고 있다' } }) }), stuck = done({ changes: changes({ conflicts: ['a'], stuck: { files: ['c'], dir: '/설정/before' } }) });
+    expect([problemOf(locked)!.files, /네 폴더에서도/.test(problemOf(locked)!.why), /다른 프로그램이 쓰고 있다/.test(problemOf(locked)!.why)]).toEqual([['b'], false, true]);
+    expect([problemOf(stuck)!.files, /그대로다/.test(problemOf(stuck)!.why + mergeText(stuck)!.hint), problemOf(stuck)!.todo]).toEqual([['c'], false, '원래 내용은 여기에 남겨 두었다: /설정/before']);
+    expect([leftText(done()), leftText(done({ changes: changes({ leftover: 2 }) }))]).toEqual([null, 'git이 무시하는 파일 2개는 합치지 않는다. 복사본에만 있다']);
   });
   it('좁은 화면 한 줄', () => {
     expect(summary([run('a'), run('b', { state: 'waiting' }), done()])).toBe('맡긴 일 2개 작업 중 · 확인 필요 1');
@@ -95,6 +101,9 @@ describe('단추', () => {
     expect(can(done({ changes: changes({ merge: 'merged', undoable: true }) }))).toEqual(['undo', 'discard']);
     expect(can(done({ changes: changes({ merge: 'undone' }) }))).toEqual(['merge', 'discard']);
     expect(can(done({ changes: changes({ merge: null }) }))).toEqual(['discard']);
+    expect(can(done({ changes: changes({ conflicts: ['a'] }) }))).toEqual(['merge', 'byHand', 'discard']);
+    expect(can(done({ changes: changes({ merge: 'by-hand', conflicts: ['a'] }) }))).toEqual(['discard']);
+    expect(can(done({ changes: changes({ merge: 'none', files: [], leftover: 1, left: { dir: '/x', files: ['out/a'] } }) }))).toEqual(['open', 'discard']);
     expect(can(done({ changes: changes(), ask }))).toEqual([]);
   });
   it('지우기 전에: 없어지는 것이 있을 때만 묻는다', () => {
@@ -102,6 +111,8 @@ describe('단추', () => {
     expect(discardAsk(done({ changes: changes({ merge: 'merged' }) }))).toBeNull();
     expect(discardAsk(done({ changes: changes() }))).toMatch(/합치지 않은 변경\(파일 1개\)\. 다시/);
     expect(discardAsk(done({ changes: changes({ merge: 'merged', leftover: 2 }) }))).toMatch(/없어지는 것: 복사본에만 있는 파일 2개/);
+    expect(discardAsk(done({ changes: changes({ merge: 'merged', undoable: true }) }))).toMatch(/되돌릴 수 없다/);
+    expect(discardAsk(done({ changes: changes({ stuck: { files: ['a', 'b'], dir: '/x' } }) }))).toMatch(/합치기 전의 원래 내용\(파일 2개\)/);
     expect(discardAsk(done(), true)).toMatch(/합치지 않은 변경/);
   });
 });

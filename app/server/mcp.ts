@@ -93,6 +93,10 @@ function mergeText(r: MergeResult): Record<string, unknown> {
     case 'denied': return { state: 'denied', next: 'The user refused. The project is unchanged. Ask the user what to change instead of merging again.' };
     case 'nothing': return { state: 'nothing', next: 'This run has no changes to merge.' };
     case 'waiting_for_user': return { state: 'waiting_for_user', next: 'The user has not answered the merge card yet. Tell the user it is waiting in Plenum, then call merge_run again to keep waiting.' };
+    case 'blocked': return {
+      state: 'blocked', files: r.files, reason: r.why,
+      next: 'Nothing was merged, because Plenum could not move these files. This is not a content conflict, so do not merge by hand. Tell the user the reason, and call merge_run again after they fix it.',
+    };
     case 'conflict': return {
       state: 'conflict', files: r.files,
       next: 'Nothing was merged, because these files also changed in the project after the task started. Look at the changes with review_run, carry their intent over to the project files yourself with your own tools, keeping what is there now, and then tell the user what you adjusted and how.',

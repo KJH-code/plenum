@@ -594,7 +594,7 @@ export function createCopies(opts: CopiesOptions = {}): CopiesWithRecover {
     const st = await lstat(c.dir);
     if (!st || await lstat(own(c, c.id, 'removed'))) { // 폴더를 지운 뒤다. 마지막에 남긴 것을 준다
       const last = await text(c.gitDir, ['rev-parse', '--verify', '-q', ref(c.id, 'last')], { ok: [1] });
-      return last && last !== c.base ? { commit: last, files: runFiles(await entries(c, last, true)), leftover: 0 } : null;
+      return last && last !== c.base ? { commit: last, files: runFiles(await entries(c, last, true)), leftover: 0, left: [] } : null;
     }
     if (!st.isDirectory()) throw new Error('복사본 폴더가 다른 것으로 바뀌었다');
     const baseFiles = lines(await git(c.gitDir, ['ls-tree', '-r', '-z', '--name-only', c.base])), base = new Set(baseFiles), baseDirs = new Set(baseFiles.flatMap(parentsOf));
@@ -623,7 +623,7 @@ export function createCopies(opts: CopiesOptions = {}): CopiesWithRecover {
     if (tree === await text(c.gitDir, ['rev-parse', `${c.base}^{tree}`])) { await setRefs(c.gitDir, [`update ${ref(c.id, 'last')} ${c.base}`], durable); return null; }
     const commit = await commitTree(c.gitDir, tree, c.base, '맡긴 일의 결과', durable);
     await setRefs(c.gitDir, [`update ${ref(c.id, `c-${commit}`)} ${commit}`, `update ${ref(c.id, 'last')} ${commit}`], durable);
-    return { commit, files: runFiles(await entries(c, commit, true)), leftover };
+    return { commit, files: runFiles(await entries(c, commit, true)), leftover, left: [] };
   }
 
   // ── 보기 ──
