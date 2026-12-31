@@ -109,8 +109,71 @@ export type ChatEvent = { seq: number; at: number } & (
   | { type: 'result'; subtype: string; isError: boolean; text: string | null; denials: number }
   | { type: 'notice'; level: 'info' | 'warn' | 'error'; code: 'version-old' | 'concurrent' | 'unknown-request' | 'exit' | 'limit-rejected' | 'other'; message: string }
   | { type: 'unsent'; count: number }                                           // AI 에게 못 보낸 글이 있다 → POST /api/chats/:chatId/unsent 로 가져간다
+  | { type: 'run'; run: RunInfo; session?: string }                                               // 이 채팅이 다른 AI 에게 맡긴 일(session: 맡긴 세션. /clear 로 대화의 세션이 바뀌어도 그대로다). 바뀔 때마다 같은 run.id 로 통째로 다시 보낸다
+  | { type: 'run-gone'; runId: string }                                         // 지운 일. 다른 창의 목록에서도 뺀다
   | { type: 'exit'; code: number | null; signal: string | null }
 );
+
+// ── 맡길 AI · 맡긴 일 (채팅 중인 AI 가 다른 AI 에게 일을 나눠 준다) ──────
+// kit 의 워커(WorkerRun, 설정 › kit 워커)와 다른 것이다. 화면에서는 등록한 것을 "맡길 AI", 돌아가는 것을 "맡긴 일"이라고 부른다.
+export type WorkerPermission = 'read' | 'copy' | 'here';   // 읽기만 · 따로 복사본에서 쓰기 · 이 폴더에 바로 쓰기
+// <설정 폴더>/workers.json = { version: 1, workers: HiredWorker[] }
+export interface HiredWorker {
+  id: string;                 // 바뀌지 않는 8자
+  name: string;               // 지휘하는 AI 가 부르는 이름. 겹칠 수 없다(대소문자·한글 조합 차이는 같은 이름)
+  provider: string;           // ProviderInfo.id
+  model: string | null;       // null = 기본 모델
+  effort: string | null;
+  job: string;                // 하는 일
+  permission: WorkerPermission;
+  enabled: boolean;
+}
+export type RunState = 'starting' | 'running' | 'waiting' | 'done' | 'failed' | 'stopped'; // waiting = 사용자의 답을 기다린다(card 나 ask 가 있다)
+// start = AI 를 켜지 못함 · copy = 복사본을 만들지 못함(너무 크다, git 오류)
+export type RunReason = 'start' | 'copy' | 'login' | 'limit' | 'denied' | 'timeout' | 'ai-error' | 'exited' | 'user-stopped' | 'leader-stopped' | 'leader-closed' | 'server-closed';
+export interface RunFile { path: string; op: 'add' | 'update' | 'delete' | 'move'; from?: string }  // 프로젝트 폴더 기준 상대 경로, 구분자는 /
+// pending 아직 안 합침 · merged 합침 · undone 합쳤다가 되돌림
+// by-hand 안 맞아서 AI 나 사용자가 직접 맞춰 넣음(합칠 것이 더 없다) · none 합칠 변경은 없고 복사본에만 파일이 남음(leftover > 0)
+export type MergeState = 'pending' | 'merged' | 'undone' | 'by-hand' | 'none';
+export interface RunChanges {
+  files: RunFile[];
+  merge: MergeState | null;   // null = 'here' 로 돌아서 이미 이 폴더에 있다(합칠 것이 없다)
+  conflicts: string[];        // 마지막으로 합치려다 안 맞은 파일. 없으면 []
+  undoable: boolean;          // 되돌리기를 보일지
+  leftover: number;           // 복사본에만 남은, git 이 무시하는 파일 수. node_modules·.venv·venv·__pycache__ 안의 것은 안 센다
+  left?: { dir: string; files: string[] };                 // leftover > 0: 그 복사본 폴더와 파일 이름(앞 20개)
+  blocked?: { files: string[]; why: string } | null;       // 마지막 합치기·되돌리기가 내용이 달라서가 아니라 파일을 옮기지 못해서 안 됐다(잠김·권한·디스크). conflicts 는 []
+  stuck?: { files: string[]; dir: string } | null;         // 도중에 실패했는데 원래대로 돌려놓지 못한 파일. 원래 내용은 dir 에 있다. 이때 폴더는 그대로가 아니다
+  unsure?: { why: string; dir: string } | null;            // 합치기·되돌리기가 어디까지 됐는지 확인하지 못했다(끊긴 뒤 폴더가 안 보인다, 기록을 못 읽는다). 폴더는 그대로가 아닐 수 있다. 원래 내용은 dir 에 있다
+  onlyRan?: boolean;          // merge null 일 때: 파일을 고치는 도구는 안 쓰고 명령만 돌렸다(바뀌었는지 모른다)
+}
+// Plenum 이 묻는 카드. 워커가 묻는 카드(card)와 따로다
+//   merge: 바뀐 것을 이 폴더에 합칠까 · here: git 이 없어 복사본을 못 만든다. 이 폴더에 바로 쓰게 할까
+export interface RunAsk { requestId: string; kind: 'merge' | 'here'; changes: Change[]; more: number } // more = 카드에 다 못 실은 파일 수
+export interface RunInfo {
+  id: string;                 // "r-1a2b3c4d"
+  worker: string; provider: string; model: string | null;
+  permission: WorkerPermission;   // 실제로 돈 권한(ask 'here' 를 허용했으면 'here')
+  title: string; task: string;
+  state: RunState; reason: RunReason | null;
+  startedAt: number; endedAt: number | null;   // ms
+  activity: string | null;    // 지금 하는 일 한 줄
+  message: string | null;     // 워커의 마지막 말(전체)
+  chatId: string | null;      // card 에 답할 채팅(POST /api/chats/:chatId/respond). 끝났으면 null
+  card: Card | null;
+  ask: RunAsk | null;         // 답은 POST /api/runs/:id/reply. 끝난 뒤에도 있을 수 있다(합치기)
+  changes: RunChanges | null; // 아직 모르거나 바뀐 것이 없으면 null
+  notes: string[];
+}
+// 라우트
+//   GET·POST /api/workers, PUT·DELETE /api/workers/:id          → { workers: HiredWorker[] }
+//   POST /api/workers/test {provider, model, effort}             → { ok, message, seconds }
+//   GET  /api/projects/:id/runs?session=<sessionId>              → { runs: RunInfo[] }   지난 대화를 열 때
+//   POST /api/runs/:id/stop · /merge(합치기 카드를 띄운다) · /undo → { run: RunInfo }
+//   POST /api/runs/:id/by-hand · /open(남은 복사본 폴더를 연다)     → { run: RunInfo }   by-hand 는 conflicts 가 있을 때만(아니면 409)
+//   POST /api/runs/:id/reply {requestId, action: 'allow'|'deny'}  → { run: RunInfo }
+//   POST /api/runs/:id/discard {force?: boolean}                  → { ok: true }          안 합친 것은 force 가 없으면 409 reason 'unmerged'
+//   GET  /api/runs/:id/changes                                    → { changes: Change[], more: number }
 
 // ── 워커(작동 중) ─────────────────────────────────────
 // 채팅: id = Agent tool_use id(system/task_started 의 tool_use_id), 터미널: id = 훅의 agent_id
@@ -168,6 +231,12 @@ const toolBase = (p: string) => p.split(/[\\/]/).pop() || p;
 const toolCut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
 export function toolLabel(name: string, input: unknown): string {
   const i: Record<string, any> = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  // 맡긴 일 도구: Codex 는 이름이 execute 이고 입력에 서버·도구가 있다. 지난 기록에서도 제목(또는 일 번호)이 보이게
+  const codex = i.server === 'plenum' && typeof i.tool === 'string', job = codex ? `mcp__plenum__${i.tool}` : name;
+  if (job.startsWith('mcp__plenum__')) {
+    const a = codex ? i.arguments : i, to = a && typeof a === 'object' ? [a.title, a.run].find((x) => typeof x === 'string') : undefined;
+    return to ? `${job} ${toolCut(to, 80)}` : job;
+  }
   if (typeof i.file_path === 'string') return `${name} ${toolBase(i.file_path)}`;
   if (name === 'Grep' && typeof i.pattern === 'string') return `${name} "${toolCut(i.pattern, 30)}"`;
   if (name === 'Glob' && typeof i.pattern === 'string') return `${name} ${toolCut(i.pattern, 30)}`;
@@ -194,6 +263,8 @@ export interface ChatInfo {
   startedAt: number;         // ms
   lastAt: number;            // 마지막 이벤트 시각 ms
   turnAt: number;            // 마지막으로 글을 보낸 시각 ms (시작할 때의 글, 이어하기로 전달된 글 포함)
+  worker?: { runId: string; leaderChatId: string }; // 다른 채팅이 맡긴 일을 하는 채팅. 채팅 목록에는 안 나온다(findBySession·get·onEvent 로만 온다)
+  runs?: { active: number; asking: number }; // 맡긴 일: 도는 것 · 사용자의 답을 기다리는 것. 맡긴 적이 없으면 없음
 }
 
 // GET /api/sessions → { projects: ProjectSessions[], loading?: string[] } (설정의 프로젝트 순서)

@@ -4,7 +4,7 @@
 // 모르는 것은 'unknown' 으로 올리고 예외는 던지지 않는다.
 import { toolLabel, type PastToolState, type TranscriptItem } from '../chatTypes.ts';
 import type {
-  Driver, LimitWindow, PermissionOption, PermissionOutcome, PermissionRequestEvent, ProviderEvent, QuestionEvent, QuestionOutcome, Raw, StopReason, ToolKind, UnknownEvent,
+  Driver, LimitWindow, Memory, PermissionOption, PermissionOutcome, PermissionRequestEvent, ProviderEvent, QuestionEvent, QuestionOutcome, Raw, StopReason, ToolKind, UnknownEvent,
 } from './events.ts';
 
 // 승인 선택지 표(app/providers/<id>.options.json). ACP 의 kind 만으로는 '이 세션'과 '영구'를 못 가른다
@@ -19,6 +19,7 @@ export interface OptionRow {
 export interface OptionTable { adapter?: string; version?: string; options: OptionRow[]; words?: Record<string, string> }
 
 export interface AcpModel { id: string; label: string; efforts: string[]; isDefault: boolean }
+export interface AcpMcpServer { type: 'http'; name: string; url: string; headers: { name: string; value: string }[] }
 export interface AcpDriverOptions {
   provider: string;
   cwd: string;
@@ -26,7 +27,9 @@ export interface AcpDriverOptions {
   model?: string | null;
   effort?: string | null;
   permissionMode?: string | null;             // 세션을 연 직후 정할 승인 방식(session/set_mode). 거절되면 시작하지 않는다. 없으면 어댑터 기본
+  mcpServers?: AcpMcpServer[];                // 세션에 붙일 도구 서버. 어댑터가 http 를 모르면 안 붙이고 알린다
   options?: OptionTable | null;
+  memory?: Memory;                            // 같은 대화의 앞 드라이버가 기억하던 것
   appVersion: string;
   startTimeoutMs?: number;                    // 시간은 매니저가 잰다(waiting() 으로 문구를 만든다). 드라이버는 쓰지 않는다
 }
@@ -39,6 +42,10 @@ export type AcpDriver = Driver & {
   /** 턴이 도는 중(session/prompt 의 답을 기다린다). 밀린 글을 이어 보냈는지 매니저가 본다 */
   busy(): boolean;
   models(): AcpModel[];
+  /** 같은 세션을 다시 열면서 도구 서버를 붙일 수 있는 어댑터다 */
+  canReopenWithTools(): boolean;
+  /** 턴은 끝났는데 끝나지 않은 도구가 있다: 켜 둔 서버처럼 뒤에서 도는 명령 */
+  background(): boolean;
   /** session/load 가 다시 보내 준 지난 기록 */
   history(): TranscriptItem[];
 };
@@ -349,6 +356,7 @@ export function createAcpDriver(o: AcpDriverOptions): AcpDriver {
   let mode: string | null = null;              // 지금 승인 방식
   let modeSet = false;                         // 승인 방식을 정했다. 그 뒤에 바뀌면 알린다
   let config: unknown[] = [];
+  let reopens = false;
   let firstModel: string | null = null;        // 우리가 바꾸기 전의 모델 = 기본 모델
   let effortsByModel = new Map<string, string[]>();
 
@@ -362,10 +370,11 @@ export function createAcpDriver(o: AcpDriverOptions): AcpDriver {
   let stopped = 0;                             // 시작이 끝나기 전에 중단을 눌렀을 때 밀려 있던 글 수. 그 글은 보내지 않는다
   let denied = 0;
   let lastError: string | null = null;
-  const reasons: string[] = [];                // 거부 이유. 다음 글 앞에 붙인다
+  const reasons: string[] = [...o.memory?.reasons ?? []];                // 거부 이유. 다음 글 앞에 붙인다
 
   const pending = new Map<string, Pending>();
-  const allowed = new Set<string>();           // "이 세션 동안 허용"을 누른 요청. 이 드라이버(= 채팅 프로세스) 동안만
+  const allowed = new Set<string>(o.memory?.allowed);           // "이 세션 동안 허용"을 누른 요청. 이 드라이버(= 채팅 프로세스) 동안만
+  let chosen = false;                          // 어댑터가 기억하는 세션 허용을 골랐다
   const warned = new Set<string>();            // 경고한 optionId
 
   const tools = new Map<string, Tool>();
@@ -417,13 +426,17 @@ export function createAcpDriver(o: AcpDriverOptions): AcpDriver {
     if (res.protocolVersion !== 1) return fail('error', `${o.provider} 어댑터의 ACP 버전(${String(res.protocolVersion ?? '모름')})을 모른다. Plenum 은 1 만 안다`, 'error/protocol-version');
     version = isObj(res.agentInfo) ? str(res.agentInfo.version) : null;
     const caps = isObj(res.agentCapabilities) ? res.agentCapabilities : {};
-    if (!o.resume) { step('session/new', { cwd: o.cwd, mcpServers: [] }, onSession); return []; }
+    const http = isObj(caps.mcpCapabilities) && caps.mcpCapabilities.http === true;
     const resume = isObj(caps.sessionCapabilities) && isObj(caps.sessionCapabilities.resume);
+    reopens = http && (caps.loadSession === true || resume);
+    const mcpServers = http ? o.mcpServers ?? [] : [];
+    const evs = !http && o.mcpServers?.length ? [unknown(raw, 'field', 'initialize/mcpCapabilities', { notice: `이 ${o.provider} 어댑터에는 도구를 붙일 수 없어 다른 AI 에게 일을 맡기지 못한다` })] : [];
+    if (!o.resume) { step('session/new', { cwd: o.cwd, mcpServers }, onSession); return evs; }
     if (caps.loadSession !== true && !resume) return fail('error', `이 ${o.provider} 어댑터는 이어하기를 못 한다`, 'error/no-resume');
     sessionId = o.resume;                      // 재생은 답보다 먼저 온다
     replaying = caps.loadSession === true;
-    step(replaying ? 'session/load' : 'session/resume', { sessionId: o.resume, cwd: o.cwd, mcpServers: [] }, onSession);
-    return [];
+    step(replaying ? 'session/load' : 'session/resume', { sessionId: o.resume, cwd: o.cwd, mcpServers }, onSession);
+    return evs;
   }
 
   function onSession(raw: Raw, r: { result?: unknown; error?: Obj }): ProviderEvent[] {
@@ -617,6 +630,14 @@ export function createAcpDriver(o: AcpDriverOptions): AcpDriver {
       case 'tool_call_update': {
         const id = text(u.toolCallId);
         if (!id) return [unknown(raw, 'field', `session/update/${kind}`)];
+        // 우리가 붙인 도구 서버를 어댑터가 못 켰다(codex-acp 2.18.0: 사용자의 설정에 같은 이름의 서버가 있으면 우리 것을 건너뛴다)
+        const down = o.mcpServers?.find((s) => id.startsWith(`mcp_startup.${s.name}.`));
+        if (down) {
+          if (u.status !== 'failed') return [];
+          const why = /already defines/.test(JSON.stringify(u.content ?? ''))
+            ? `${o.provider} 설정에 ${down.name} 이라는 도구 서버가 이미 있어서 Plenum 의 것을 붙이지 못했다. 그 이름을 바꾸고 대화를 다시 연다` : `${o.provider} 가 Plenum 의 도구를 켜지 못했다. 대화를 닫고 다시 연다`;
+          return [unknown(raw, 'field', 'mcp_startup', { notice: `이 대화에서는 다른 AI 에게 일을 맡기지 못한다. ${why}` })];
+        }
         if (replaying) { past.add(u); return []; }
         return onTool(u, id);
       }
@@ -814,6 +835,9 @@ export function createAcpDriver(o: AcpDriverOptions): AcpDriver {
     waiting: () => waitingFor,
     busy: () => turn,
     history: () => past.items,
+    canReopenWithTools: () => reopens,
+    background: () => !turn && [...tools.values()].some((t) => t.started && t.kind === 'execute' && isObj(t.rawInput) && t.rawInput.command !== undefined), // 셸 명령만. 거부한 파일 고치기와 중단한 MCP 도구는 끝났다는 말이 안 온다
+    memory: () => ({ allowed: [...allowed], reasons: [...reasons], asksAgain: chosen }),
     models() {
       const opt = modelOption(config);
       if (!opt) return [];
@@ -846,7 +870,7 @@ export function createAcpDriver(o: AcpDriverOptions): AcpDriver {
       if (a.outcome === 'cancelled') return cancelReply(p);
       if (a.optionId === 'allow_once') return select(p.allow);
       if (a.optionId === 'allow_session' && (p.session !== null || p.key !== null)) {
-        if (p.session !== null) return select(p.session);
+        if (p.session !== null) { chosen ||= !p.ambiguous; return select(p.session); }
         if (!p.ambiguous) allowed.add(p.key!);
         return select(p.allow);
       }

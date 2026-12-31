@@ -64,6 +64,7 @@ export interface Live {
   ais: Ais;
   refresh(): void;                             // 세션·작동 중
   refreshProjects(): void;
+  onTick(f: () => void): () => void;           // 2초마다(작동 중을 읽을 때, 서버가 답했을 때만) 같이 부른다
   dropProject(id: string): void;               // 목록에서 뺀 프로젝트를 다시 읽기 전에 바로 지운다
 }
 
@@ -83,6 +84,8 @@ export function useLive(): Live {
   const [errors, setErrors] = useState<{ sessions: string | null; activity: string | null }>({ sessions: null, activity: null });
   const last = useRef({ groups: '', activity: '', shape: '' });
   const projectIds = useRef<string | null>(null);
+  const ticks = useRef(new Set<() => void>());
+  const onTick = useCallback((f: () => void) => { ticks.current.add(f); return () => { ticks.current.delete(f); }; }, []);
 
   // 같은 내용이면 다시 그리지 않는다(2초마다 긴 대화를 다시 그리지 않게)
   const load = useMemo(() => {
@@ -121,6 +124,7 @@ export function useLive(): Live {
         const { projects: a } = await api.allActivity();
         if (fails >= DOWN_AFTER) void sessions();   // 다시 이어졌다
         alive(); note('activity', null);
+        for (const f of [...ticks.current]) f();
         const s = JSON.stringify(a);
         if (s !== last.current.activity) { last.current.activity = s; setActivity(a); }
         // 세션이 생기거나 끝나거나 상태가 바뀌면 목록도 바로 다시 읽는다
@@ -168,6 +172,6 @@ export function useLive(): Live {
     projects, error, ready: groups !== null, down, unsure, listError: down ? null : errors.sessions ?? errors.activity,
     sessionsOf: (id) => groups?.find((g) => g.projectId === id) ?? null,
     activityOf: (id) => activity?.find((g) => g.projectId === id)?.sessions ?? [],
-    loading, limits, setLimits, aiLimits, setAiLimits, ais, refresh, refreshProjects, dropProject,
+    loading, limits, setLimits, aiLimits, setAiLimits, ais, refresh, refreshProjects, onTick, dropProject,
   };
 }

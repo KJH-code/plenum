@@ -8,6 +8,7 @@ import type { ChatInfo, ProjectSessions, SessionSummary, TranscriptItem, UnsentC
 import { UserError } from './errors.ts';
 import { byLastAt, findSessionFile, listSessions, listSessionsOf, oneLine, readTranscript, type HistoryOptions } from './history.ts';
 import { findProject } from './projects.ts';
+import { readSessions } from './store.ts';
 import type { Helpers } from './provider/helper.ts';
 import { claudeHome } from './versions.ts';
 
@@ -23,9 +24,11 @@ export interface HistoryDeps {
 
 const message = (e: any) => String(e?.message ?? e);
 
-// Claude 세션 목록에 ACP 세션을 섞는다(최근 순)
-function withAcp(projectPath: string, list: SessionSummary[], deps: HistoryDeps): SessionSummary[] {
-  const acp = deps.helpers?.sessionsOf(projectPath) ?? [];
+// Claude 세션 목록에 ACP 세션을 섞는다(최근 순). 맡긴 일의 세션은 뺀다
+function withAcp(projectPath: string, list: SessionSummary[], deps: HistoryDeps, cfgDir: string): SessionSummary[] {
+  const found = deps.helpers?.sessionsOf(projectPath) ?? [];
+  const meta = found.length ? readSessions(cfgDir) : {};
+  const acp = found.filter((s) => !meta[s.id]?.worker);
   if (!acp.length) return list;
   return [...list, ...acp.map((s): SessionSummary => ({
     id: s.id, title: s.title === null ? '제목 없음' : oneLine(s.title, 80), titleSource: 'first', startedAt: null, lastAt: s.updatedAt,
@@ -66,7 +69,7 @@ async function allSessions(ctx: RouteCtx, deps: HistoryDeps, opts: HistoryOption
     let chats: ChatInfo[] = [];
     try { chats = deps.chatsOf?.(p.id) ?? []; } catch (e) { errors.push(`채팅 목록을 읽지 못했다: ${message(e)}`); }
     const unsent = deps.unsentOf?.(p.id) ?? [];
-    return { projectId: p.id, sessions: withAcp(p.path, r.sessions, deps), chats, ...(unsent.length ? { unsent } : {}), ...(errors.length ? { error: errors.join(' / ') } : {}) };
+    return { projectId: p.id, sessions: withAcp(p.path, r.sessions, deps, ctx.cfgDir), chats, ...(unsent.length ? { unsent } : {}), ...(errors.length ? { error: errors.join(' / ') } : {}) };
   });
 }
 
@@ -85,7 +88,7 @@ export async function handleHistory(ctx: RouteCtx, deps: HistoryDeps = {}): Prom
   const project = findProject(ctx.cfg, id);
   if (sid === undefined) {
     if (trusted(ctx)) deps.helpers?.refresh();
-    ctx.send(200, withAcp(project.path, await listSessions(project.path, opts), deps));
+    ctx.send(200, withAcp(project.path, await listSessions(project.path, opts), deps, ctx.cfgDir));
   } else ctx.send(200, await transcript(ctx, project.path, sid, deps, opts));
   return true;
 }

@@ -1,11 +1,11 @@
-// 설정 폴더의 작은 JSON 파일들: sessions.json(세션 ID → 모드·버전·Plenum 시작 여부), limits.json(Claude 의 마지막 한도 값),
+// 설정 폴더의 작은 JSON 파일들: sessions.json(세션 ID → 모드·버전·Plenum 시작 여부·맡긴 일의 세션인지), limits.json(Claude 의 마지막 한도 값),
 // provider-limits.json(그 밖 AI 의 마지막 한도 값, { [id]: ProviderLimits }).
 // config.json 과 같이 임시 파일에 쓰고 rename 한다. 읽다가 깨졌으면 빈 값으로 본다(앱이 멈추지 않게).
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Limits, ModeName, ProviderLimits, ProviderMeter } from './chatTypes.ts';
 
-export interface SessionMeta { mode?: ModeName | null; version?: string | null; plenum?: boolean; projectId?: string; updatedAt?: number }
+export interface SessionMeta { mode?: ModeName | null; version?: string | null; plenum?: boolean; worker?: true; projectId?: string; updatedAt?: number }
 
 function readJson<T>(file: string, fallback: T): T {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')) as T; } catch { return fallback; }

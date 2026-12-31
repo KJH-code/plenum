@@ -556,6 +556,19 @@ describe('지난 세션 API', () => {
     expect(s.acp.argsCalls().filter((c) => c.args[0].startsWith('--plenum-chat=read-')).length).toBeLessThanOrEqual(2);
   });
 
+  it('도우미는 띄울 때의 환경 변수를 쓴다: 옛 값으로 채팅이 알린 한도를 덮지 않는다', async () => {
+    const s = setup(), got: (number | null)[] = [];
+    const h = createHelpers({ cfgDir: s.cfgDir, env: s.env, idleMs: 20, onQuota: (_, w) => got.push(w[0].usedPct) });
+    cleanups.push(() => h.shutdown());
+    h.refresh();
+    await until(() => got.length === 1, '첫 한도');
+    await until(() => s.acp.argsCalls().every((c) => !isAlive(c.pid)), '도우미가 스스로 꺼짐');
+    s.env.FAKE_ACP_QUOTA = JSON.stringify([{ poolId: 'codex', meters: [{ meterId: 'primary', window: 'PT5H', usedPercent: 100, status: 'ok' }] }]);
+    h.stale('codex');
+    h.refresh();
+    await until(() => got.length === 2, '둘째 한도');
+    expect(got).toEqual([12, 100]);
+  });
   it('기록을 읽은 프로세스가 세션을 놓은 뒤에 이어한다', async () => {
     const s = setup({ FAKE_ACP_LINGER: '700' });
     const srv = await server(s);
@@ -741,7 +754,8 @@ describe('고아 정리', () => {
   // 어댑터처럼 새 그룹으로 띄운 node. 아무것도 안 하고 살아 있다
   function run(dir: string, args: string[]): ChildProcess {
     const f = path.join(dir, 'other-acp.js');
-    fs.writeFileSync(f, 'setInterval(() => {}, 1000);');
+    // 한 번만 쓴다. 띄울 때마다 다시 쓰면 앞에 띄운 node 가 막 비워진 파일을 읽고 바로 끝난다(PC 가 바쁠 때 가끔 실패하던 원인)
+    if (!fs.existsSync(f)) fs.writeFileSync(f, 'setInterval(() => {}, 1000);');
     const c = spawn(process.execPath, [f, ...args], { stdio: 'ignore', detached: process.platform !== 'win32' });
     cleanups.push(async () => { c.kill('SIGKILL'); });
     return c;

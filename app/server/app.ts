@@ -1,6 +1,7 @@
 // 로컬 HTTP 서버. 127.0.0.1에만 묶는다.
 // 다른 사이트가 브라우저를 통해 이 서버를 부르지 못하게: Host가 127.0.0.1/localhost가 아니면 거부(DNS rebinding),
 // 바꾸는 요청(POST·PUT·DELETE)은 X-Plenum 헤더가 있어야 한다(사용자 정의 헤더는 CORS preflight가 필요한데 응답하지 않는다).
+// key 를 넘기면 /api/* 는 GET·SSE 까지 모두 쿠키와 화면 값의 짝이 있어야 한다(key.ts). 예외는 열쇠를 모르는 훅 POST /api/hook 하나.
 // GET 이어도 부작용이 있는 것(/api/kit/remote 는 git fetch, /api/claude/capabilities 는 claude --version 실행, /api/providers 는 AI 마다 감지 실행)은 같은 헤더가 있어야 한다.
 // /api/sessions·/api/limits 는 헤더가 없으면 가진 값만 답하고 ACP 도우미를 띄우지 않는다.
 import fs from 'node:fs';
@@ -27,17 +28,23 @@ import { handleChat } from './chatRoutes.ts';
 import { createProviders } from './provider/detect.ts';
 import { createHelpers, type HelperOptions } from './provider/helper.ts';
 import { findSessionFile } from './history.ts';
+import { createOrchestra, type OrchestraOptions } from './orchestra.ts';
+import { createMcp } from './mcp.ts';
+import { handleWorkers } from './workerRoutes.ts';
+import { enter, hasKey, type AppKey } from './key.ts';
 
 const DIST = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist');
 const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json', '.woff2': 'font/woff2', '.png': 'image/png' };
 
 export interface ServerOptions {
   cfgDir?: string; env?: NodeJS.ProcessEnv; launcher?: Launcher;
+  key?: AppKey;                        // 앱 열쇠. 없으면 검사하지 않는다(단위 테스트용). main.ts 는 언제나 넘긴다
   claudeHome?: string;                                         // 세션 기록 폴더(없으면 CLAUDE_CONFIG_DIR 또는 ~/.claude)
   runningOf?(sessionId: string): 'chat' | 'terminal' | null;   // 지난 세션 목록의 running
   workerModel?: (agentType: string) => string | null;  // 훅 agent_type → 모델. 없으면 kit 레포 워커 정의에서 읽는다
   chats?: ChatManager;                 // 채팅 매니저(main.ts 가 만들어 넣어 종료 때 정리). 없으면 여기서 만든다
   chatDeps?: Partial<ChatDeps>;        // chats 를 여기서 만들 때 쓸 연결(테스트·다른 단위)
+  orchestraOptions?: Partial<Omit<OrchestraOptions, 'cfgDir' | 'env' | 'chats'>> & { pingMs?: number }; // 맡긴 일의 시간(테스트)
   helperOptions?: Partial<Omit<HelperOptions, 'cfgDir' | 'env' | 'onQuota'>>; // ACP 도우미의 시간(테스트)
 }
 
@@ -112,11 +119,15 @@ export function createHandler(opts: ServerOptions = {}) {
   let activityRef: ReturnType<typeof createActivity> | null = null;
   // ACP(Codex 등)의 지난 세션·한도를 물어보는 도우미. 한도는 채팅 매니저가 한곳에 둔다
   const helpers = createHelpers({ cfgDir, env, ...opts.helperOptions, onQuota: (id, windows) => chats.setProviderLimits(id, windows) });
-  const chats: ChatManager = opts.chats ?? createChatManager({ cfgDir, env, deps: { caps: providers.claude, released: helpers.released, workerModel: kitModel, terminalAlive: (sid) => activityRef?.terminalAlive(sid) ?? false, ...opts.chatDeps } });
+  const chats: ChatManager = opts.chats ?? createChatManager({ cfgDir, env, deps: { caps: providers.claude, released: helpers.released, workerModel: kitModel, terminalAlive: (sid) => activityRef?.terminalAlive(sid) ?? false, leaderMcp: (id) => orchestra.leaderMcp(id), ...opts.chatDeps } });
+  // 다른 AI 에게 일 맡기기. 도구 서버 /mcp 는 지휘하는 채팅의 비밀 값으로 막는다
+  const orchestra = createOrchestra({ cfgDir, env, chats, providers: async () => (await providers.list()).providers, ...opts.orchestraOptions });
+  const mcp = createMcp({ orchestra, chats, pingMs: opts.orchestraOptions?.pingMs });
   const activity = createActivity({ cfgDir, chats, workerModel: kitModel });
   activityRef = activity;
   // 작동 중 칸은 채팅을 프로젝트 경로로 묶는다 — 채팅 init 때 그 채팅의 프로젝트 경로를 알려 준다
   chats.onEvent((chat, ev) => {
+    if (chat.worker) return; // 맡긴 일의 채팅은 어느 목록에도 안 나온다
     if (ev.type === 'result' && chat.provider !== undefined && chat.provider !== 'claude') helpers.stale(chat.provider); // 새 세션이 생겼거나 시각이 바뀌었다
     if (ev.type !== 'init') return;
     try { activity.registerChatProject(chat.chatId, findProject(loadConfig(cfgDir), chat.projectId).path); } catch { /* 지워진 프로젝트 */ }
@@ -265,18 +276,25 @@ export function createHandler(opts: ServerOptions = {}) {
     if (await handleActivity(ctx, { activity, chats, launcher, providerOf: sessionProvider })) return;
     if (a === 'limits' && !b && method === 'GET' && req.headers['x-plenum'] === '1') helpers.refresh(); // 답은 가진 값. 새 값은 다음에 부를 때
     if (await handleChat(ctx, chats, providers.claude)) return;
+    if (await handleWorkers(ctx, orchestra, launcher)) return;
     // ── 3단계 라우트 끝 ──
     throw new UserError(404, `없는 API: ${method} /api/${parts.join('/')}`);
   }
 
   const handler = async (req: http.IncomingMessage, res: http.ServerResponse) => {
+    res.setHeader('X-Frame-Options', 'DENY'); // 다른 페이지가 Plenum 을 투명하게 겹쳐 승인 단추를 누르게 하지 못하게
     try {
       if (!hostAllowed(req.headers.host)) throw new UserError(403, 'Host가 127.0.0.1·localhost가 아니다');
       const url = new URL(req.url || '/', 'http://127.0.0.1');
-      if (url.pathname.startsWith('/api/')) {
+      if (url.pathname === '/mcp') await mcp(req, res);
+      else if (url.pathname.startsWith('/api/')) {
         const parts = url.pathname.slice(5).split('/').filter(Boolean).map(decodeURIComponent);
+        const isHook = req.method === 'POST' && parts.length === 1 && parts[0] === 'hook';
+        const isStream = req.method === 'GET' && parts.length === 3 && parts[0] === 'chats' && parts[2] === 'events';
+        if (opts.key && !isHook && !hasKey(req, opts.key, isStream)) throw new UserError(401, '이 브라우저는 아직 연결되지 않았다 — Plenum 을 켠 창에 나온 주소를 연다', 'no-key');
         await api(req, res, parts);
-      } else if (req.method === 'GET') serveStatic(req, res);
+      } else if (opts.key && req.method === 'GET' && url.pathname === '/' && url.searchParams.has('k')) enter(req, res, opts.key, url.searchParams.get('k')!);
+      else if (req.method === 'GET') serveStatic(req, res);
       else throw new UserError(405, '허용하지 않는 메서드');
     } catch (e: any) {
       if (res.headersSent) { res.end(); return; }
@@ -285,10 +303,10 @@ export function createHandler(opts: ServerOptions = {}) {
     }
   };
   // main.ts 가 끌 때 채팅·도우미·감지를 정리하려고 꺼내 쓴다
-  return Object.assign(handler, { chats, activity, helpers, providers });
+  return Object.assign(handler, { chats, activity, helpers, providers, orchestra });
 }
 
-// 4317부터 빈 포트를 찾는다 (최대 20칸).
+// 4317부터 빈 포트를 찾는다 (최대 20칸). 찾으면 도구 서버의 주소를 알려 준다.
 export function listen(handler: http.RequestListener, startPort = 4317, host = '127.0.0.1'): Promise<{ server: http.Server; port: number }> {
   return new Promise((resolve, reject) => {
     let port = startPort;
@@ -298,7 +316,11 @@ export function listen(handler: http.RequestListener, startPort = 4317, host = '
         if (e.code === 'EADDRINUSE' && port < startPort + 20 && startPort !== 0) { port++; tryPort(); }
         else reject(e);
       });
-      server.listen(port, host, () => resolve({ server, port: (server.address() as any).port }));
+      server.listen(port, host, () => {
+        const found: number = (server.address() as any).port;
+        (handler as Partial<ReturnType<typeof createHandler>>).orchestra?.setPort(found);
+        resolve({ server, port: found });
+      });
     };
     tryPort();
   });

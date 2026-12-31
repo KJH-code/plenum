@@ -151,6 +151,7 @@ export function createActivity(opts: ActivityOptions): Activity {
   }
 
   function onChatEvent(chat: ChatInfo, ev: ChatEvent) {
+    if (chat.worker) return; // 맡긴 일은 지휘하는 채팅의 "맡긴 일"에 보인다
     const id = chat.chatId;
     if (ev.type === 'exit') {
       chatSessions.delete(id);

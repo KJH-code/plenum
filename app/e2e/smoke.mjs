@@ -1,7 +1,8 @@
-// 새 클론 연기 테스트: 서버를 실제로 띄워 /api/settings 와 웹 첫 페이지가 오는지 본다. (npm start 와 같은 진입점)
+// 새 클론 연기 테스트: 서버를 실제로 띄워 찍힌 주소로 들어간 뒤 /api/settings 와 웹 첫 페이지가 오는지 본다. (npm start 와 같은 진입점)
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { addressIn, enter } from './enter.mjs';
 
 const app = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tsx = path.join(app, 'node_modules', 'tsx', 'dist', 'cli.mjs');
@@ -16,18 +17,21 @@ const fail = (m) => { console.error(`smoke 실패: ${m}\n${out}`); child.kill();
 const timer = setTimeout(() => fail('서버가 30초 안에 안 떴다'), 30000);
 child.stdout.on('data', async (d) => {
   out += d;
-  const m = /Plenum: (http:\/\/127\.0\.0\.1:\d+)/.exec(out);
+  const m = addressIn(out);
   if (!m || checked) return;
   checked = true;
   clearTimeout(timer);
   try {
-    const s = await fetch(`${m[1]}/api/settings`);
+    const bare = await fetch(`${m.base}/api/settings`);
+    if (bare.status !== 401) fail(`열쇠 없이 /api/settings ${bare.status}`);
+    const headers = await enter(m.url);
+    const s = await fetch(`${m.base}/api/settings`, { headers });
     if (s.status !== 200) fail(`/api/settings ${s.status}`);
-    const k = await (await fetch(`${m[1]}/api/kit/workers`)).json();
+    const k = await (await fetch(`${m.base}/api/kit/workers`, { headers })).json();
     if (k.ok !== false || !/지정되지 않았다/.test(k.message)) fail(`kit 응답이 이상하다: ${JSON.stringify(k)}`);
-    const h = await fetch(`${m[1]}/`);
+    const h = await fetch(`${m.base}/`);
     if (h.status !== 200 || !(await h.text()).includes('<div id="root">')) fail('웹 첫 페이지가 안 온다');
-    console.log(`smoke 통과 (${m[1]})`);
+    console.log(`smoke 통과 (${m.base})`);
     child.kill();
   } catch (e) { fail(e.message); }
 });

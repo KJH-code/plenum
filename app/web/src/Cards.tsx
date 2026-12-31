@@ -335,7 +335,7 @@ const Long = memo(function Long({ text }: { text: string }) {
 });
 export const CARD_GREW = 'c-grew';
 // 높이를 제한한 칸. 글자 수로 짐작하지 않고 실제로 넘치는지 잰다(창 폭이 바뀌거나 접힌 것을 펼치면 ResizeObserver 가 다시 부른다)
-function Clip({ tag = 'code', className = 'cmd', label, children }: { tag?: 'code' | 'div'; className?: string; label: string; children: ReactNode }) {
+export function Clip({ tag = 'code', className = 'cmd', label, children }: { tag?: 'code' | 'div'; className?: string; label: string; children: ReactNode }) {
   const Tag = tag as 'div';
   const ref = useRef<HTMLDivElement>(null);
   const [over, setOver] = useState(false);
@@ -423,6 +423,15 @@ const What = memo(function What({ v, done = false }: { v: View; done?: boolean }
     </>
   );
 });
+const hiddenIn = (v: View, more: (string | null)[] = []): boolean => [v.title, v.body, ...v.files, v.cell, v.source, v.desc, ...v.notes, ...[...v.others, ...v.folded].flatMap((o) => [o.name, o.value]), ...v.hunks.flatMap((h) => [h.head, h.old, h.new]), ...more]
+  .some((t) => t !== null && hasHidden(t));
+const HiddenWarn = () => <p className="c-line warn" data-testid="hidden-warn"><Mark kind="warn" /><span>눈에 안 보이거나 글 방향을 바꾸는 문자가 있다. 표시한 곳을 확인한다</span></p>;
+// 파일 변경만(맡긴 일의 합치기 카드). 승인 카드와 같은 모양이다
+export const ChangesView = memo(function ChangesView({ changes }: { changes: Change[] }) {
+  const v = useMemo(() => viewOf({ kind: 'permission', requestId: '', toolName: 'edit', input: undefined, sessionRules: [], changes }), [changes]);
+  const hidden = useMemo(() => hiddenIn(v), [v]);
+  return <>{hidden && <HiddenWarn />}<What v={v} /></>;
+});
 function Scope({ list, star }: { list: string[]; star: boolean }) {
   return (
     <div className="c-sec">
@@ -434,16 +443,18 @@ function Scope({ list, star }: { list: string[]; star: boolean }) {
 }
 
 // 명령은 앞에서 cd 한 폴더에서 돈다. 서버가 알려 준 실제 폴더를 쓰고, 모르면 모른다고 한다. 파일 도구는 전체 경로가 카드에 있다
-function whereText(card: PermCard, project: string): string {
+// 맡긴 일이 복사본에서 돌면 프로젝트 폴더가 아니다(copy)
+function whereText(card: PermCard, project: string, copy?: boolean): string {
   const name = ACP_COMMANDS.includes(card.toolName) ? '명령' : card.toolName === 'edit' ? '파일 변경' : card.toolName;
-  if (!COMMANDS.includes(card.toolName)) return `${name} · 프로젝트 ${project}`;
-  return card.cwd !== undefined ? `${name} · 작업 폴더 ${card.cwd}` : `${name} · 지금 작업 폴더는 모른다 · 프로젝트 ${project}`;
+  const base = copy ? '따로 만든 복사본' : `프로젝트 ${project}`;
+  if (!COMMANDS.includes(card.toolName)) return `${name} · ${base}`;
+  return card.cwd !== undefined ? `${name} · 작업 폴더 ${card.cwd}` : `${name} · 지금 작업 폴더는 모른다 · ${base}`;
 }
 // ai: Claude 가 아닌 AI 의 이름. denyNote: 거부 단추 옆에 알릴 것
-type PermProps = { card: PermCard; resolved: Resolved | null; cwd: string; onReply: Reply; ai?: string; denyNote?: string };
+type PermProps = { card: PermCard; resolved: Resolved | null; cwd: string; onReply: Reply; ai?: string; denyNote?: string; copy?: boolean };
 // 답한 카드는 바뀔 것이 없다. 글을 칠 때마다 긴 diff 를 다시 그리지 않는다
-export const PermissionCard = memo(PermissionCardView, (a: PermProps, b: PermProps) => a.card === b.card && a.resolved === b.resolved && a.cwd === b.cwd && a.ai === b.ai && a.denyNote === b.denyNote && (a.resolved !== null || a.onReply === b.onReply));
-function PermissionCardView({ card, resolved, cwd, onReply, ai, denyNote }: PermProps) {
+export const PermissionCard = memo(PermissionCardView, (a: PermProps, b: PermProps) => a.card === b.card && a.resolved === b.resolved && a.cwd === b.cwd && a.ai === b.ai && a.denyNote === b.denyNote && a.copy === b.copy && (a.resolved !== null || a.onReply === b.onReply));
+function PermissionCardView({ card, resolved, cwd, onReply, ai, denyNote, copy }: PermProps) {
   const { busy, err, send } = useSend(onReply);
   const [denyOpen, setDenyOpen] = useState(false);
   const [reason, setReason] = useState('');
@@ -451,10 +462,9 @@ function PermissionCardView({ card, resolved, cwd, onReply, ai, denyNote }: Perm
   const canAllow = card.canAllow !== false;
   const canSession = card.sessionAllow ?? (card.remembers === true || card.sessionRules.length > 0);
   const scope = sessionScope(card, ai);
-  const meta = v.local ? whereText(card, cwd) : null;
-  const hidden = useMemo(() => [v.title, v.body, ...v.files, v.cell, v.source, v.desc, meta, ...v.notes, ...[...v.others, ...v.folded].flatMap((o) => [o.name, o.value]), ...v.hunks.flatMap((h) => [h.head, h.old, h.new]), ...card.sessionRules.map(ruleText)]
-    .some((t) => t !== null && hasHidden(t)), [v, card, meta]);
-  const warn = hidden && <p className="c-line warn" data-testid="hidden-warn"><Mark kind="warn" /><span>눈에 안 보이거나 글 방향을 바꾸는 문자가 있다. 표시한 곳을 확인한다</span></p>;
+  const meta = v.local ? whereText(card, cwd, copy) : null;
+  const hidden = useMemo(() => hiddenIn(v, [meta, ...card.sessionRules.map(ruleText)]), [v, card, meta]);
+  const warn = hidden && <HiddenWarn />;
   if (resolved) {
     // 답한 카드는 한 줄. 펼치면 무엇에 답했는지 그대로 있다
     const file = fileOf(card.toolName, card.input), changes = changesOf(card);

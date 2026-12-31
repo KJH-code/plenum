@@ -12,6 +12,7 @@ import { createClaudeDriver } from '../server/provider/claude.ts';
 import type { ProviderEvent, Raw } from '../server/provider/events.ts';
 import { chatArgs, cleanupHookFiles, createChatManager, hookCommand, hookDir, hookPathOk, hookSettings, newHookNonce, prepareHookSettings, type ChatManager } from '../server/chat.ts';
 import type { Card, ChatEvent } from '../server/chatTypes.ts';
+import { readPids } from '../server/proc.ts';
 import { PermissionCard, resolvedText } from '../web/src/Cards.tsx';
 import { applyEvent, emptyView } from '../web/src/Chat.tsx';
 import { makeFakeStreamClaude, writeScript } from './fakeclaudeStream.ts';
@@ -393,6 +394,9 @@ describe('채팅 매니저: 자동 허용', () => {
     const id = (await m.start({ id: 'p1', path: projDir }, { text: '시작' })).chat.chatId;
 
     const c1 = await waitEvent(m, id, 'card', (e) => e.card.requestId === 'r-1');
+    // 고아 정리가 이 프로세스를 알아볼 표시: PID 기록에 있고 명령줄에도 있다
+    expect(readPids(cfgDir)[0].match).toBe(`${id}.json`);
+    expect(fake.argsCalls()[0].args.some((x) => path.basename(x) === `${id}.json`)).toBe(true);
     const pc1 = c1.card as Extract<Card, { kind: 'permission' }>;
     expect(pc1.sessionRules).toEqual([]);
     expect(pc1.sessionAllow).toBe(true);

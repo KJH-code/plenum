@@ -4,16 +4,17 @@ import { CLAUDE, firstLimit, gateOf, PROBLEM, statusText, type Ai, type AiLimits
 import { AiMark } from './common';
 import type { Lost } from './lookup';
 
-export function AiPicker({ ais, picked, limits, aiLimits, onPick }: { ais: Ais; picked: string; limits: Limits | null; aiLimits: AiLimits; onPick(id: string): void }) {
+// labelId: 묶음의 이름이 있는 곳. off: 고를 수 없는 AI(맡길 AI 등록에서만 쓴다)
+export function AiPicker({ ais, picked, limits, aiLimits, onPick, labelId = 'ai-title', off }: { ais: Ais; picked: string; limits: Limits | null; aiLimits: AiLimits; onPick(id: string): void; labelId?: string; off?: (ai: Ai) => boolean }) {
   const now = Date.now();
   // 설정 파일에서 버린 칸 등. 쓰는 데는 지장이 없어서 조용히 둔다
   const warnings = [...ais.list.flatMap((a) => (a.info?.warnings ?? []).map((w) => `${a.name} 설정: ${w}`)), ...ais.warnings];
   return (
     <>
-      <div className="ai-cards" role="radiogroup" aria-labelledby="ai-title" data-checking={ais.checking}>
+      <div className="ai-cards" role="radiogroup" aria-labelledby={labelId} data-checking={ais.checking}>
         {ais.list.map((a) => (
           <label key={a.id} className="ai-card" data-testid="ai-card" data-ai={a.id} data-problem={a.info?.problem ?? ''}>
-            <input type="radio" name="ai" value={a.id} checked={a.id === picked} onChange={() => onPick(a.id)} aria-label={a.name} aria-describedby={`ai-st-${a.id}`} />
+            <input type="radio" name="ai" value={a.id} checked={a.id === picked} disabled={off?.(a)} onChange={() => onPick(a.id)} aria-label={a.name} aria-describedby={`ai-st-${a.id}`} />
             <span className="ai-card-name"><AiMark ai={a.id} size={16} />{a.name}</span>
             <span id={`ai-st-${a.id}`} className="ai-card-st">{statusText(a, ais.checking, gateOf(a.id, limits, aiLimits, now), firstLimit(a.id, limits, aiLimits, now))}</span>
           </label>
@@ -35,11 +36,11 @@ const MORE: Record<ProviderProblem, string | null> = {
 const LOGIN_CMD: Record<string, string> = { codex: 'codex.cmd login' };
 export const PROBLEM_ID = 'ai-problem';
 // problem 이 없으면 목록 자체를 못 받은 것(ais.error)
-export function AiProblem({ ai, ais }: { ai: Ai; ais: Ais }) {
+export function AiProblem({ ai, ais, id = PROBLEM_ID }: { ai: Ai; ais: Ais; id?: string }) {
   const problem = ai.info?.problem ?? null;
   const link = problem === 'not-installed' || problem === 'old-version' ? INSTALL[ai.id] : undefined;
   return (
-    <div id={PROBLEM_ID} className="notice ai-problem" role="alert" data-testid="ai-problem" data-problem={problem ?? ''}>
+    <div id={id} className="notice ai-problem" role="alert" data-testid="ai-problem" data-problem={problem ?? ''}>
       <div data-testid={ai.id === CLAUDE && problem === 'not-installed' ? 'no-claude' : undefined}>
         <b>{problem ? `${ai.name} — ${PROBLEM[problem]}` : 'AI 상태를 확인하지 못했다'}</b>
         <div>{problem ? ai.info!.hint : ais.error}</div>
