@@ -222,6 +222,12 @@ const toolBase = (p: string) => p.split(/[\\/]/).pop() || p;
 const toolCut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
 export function toolLabel(name: string, input: unknown): string {
   const i: Record<string, any> = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  // 맡긴 일 도구: Codex 는 이름이 execute 이고 입력에 서버·도구가 있다. 지난 기록에서도 제목(또는 일 번호)이 보이게
+  const codex = i.server === 'plenum' && typeof i.tool === 'string', job = codex ? `mcp__plenum__${i.tool}` : name;
+  if (job.startsWith('mcp__plenum__')) {
+    const a = codex ? i.arguments : i, to = a && typeof a === 'object' ? [a.title, a.run].find((x) => typeof x === 'string') : undefined;
+    return to ? `${job} ${toolCut(to, 80)}` : job;
+  }
   if (typeof i.file_path === 'string') return `${name} ${toolBase(i.file_path)}`;
   if (name === 'Grep' && typeof i.pattern === 'string') return `${name} "${toolCut(i.pattern, 30)}"`;
   if (name === 'Glob' && typeof i.pattern === 'string') return `${name} ${toolCut(i.pattern, 30)}`;

@@ -1,8 +1,8 @@
 // 도구 기록 한 줄(web/src/toolsum.ts)과 채팅 이벤트 → 도구 상태(Chat.tsx applyEvent·runInfo)
 import { describe, expect, it } from 'vitest';
-import type { ChatEvent } from '../server/chatTypes.ts';
+import { toolLabel, type ChatEvent } from '../server/chatTypes.ts';
 import { applyEvent, closeCards, effortName, emptyView, workerState, modelName, openUnknown, pendingCard, runInfo, type Item } from '../web/src/Chat.tsx';
-import { bareCommand, busyMs, duration, execKind, pastRuns, toolParts, toolText, type RunInfo } from '../web/src/toolsum.ts';
+import { bareCommand, busyMs, duration, execKind, jobOf, pastRuns, toolParts, toolText, withTitle, type RunInfo } from '../web/src/toolsum.ts';
 
 const run = (name: string, target = '', extra: Partial<RunInfo> = {}): RunInfo => ({ name, target, state: 'done', ...extra });
 
@@ -188,5 +188,40 @@ describe('Codex(ACP) 도구', () => {
   });
   it('지난 기록: 파일 수를 모르는 고치기는 지어내지 않는다', () => {
     expect(toolText(pastRuns(["exec_command /bin/bash -lc 'touch a.txt'", 'exec_command a.txt', 'edit']))).toBe('파일 1개 읽음 · 명령 1개 실행 · 파일 고치기 1번');
+  });
+});
+
+describe('맡긴 일 도구', () => {
+  const tool = (name: string, input: unknown, isError: boolean | null = false) => {
+    const v = emptyView();
+    applyEvent(v, { seq: 1, at: 0, type: 'tool', toolUseId: 't', name, input, parentToolUseId: null });
+    if (isError !== null) applyEvent(v, { seq: 2, at: 0, type: 'tool-result', toolUseId: 't', isError, text: '' });
+    return runInfo((v.items[0] as Extract<Item, { k: 'tools' }>).tools[0]);
+  };
+  const codex = (t: string, args: unknown) => ['execute', { server: 'plenum', tool: t, arguments: args }] as const;
+  it('Claude 와 Codex 가 같은 말이 된다', () => {
+    for (const [name, input] of [['mcp__plenum__start_worker', { worker: 'Codex', title: '자막', task: 'x' }], codex('start_worker', { worker: 'Codex', title: '자막', task: 'x' })] as const) {
+      expect(toolText([tool(name, input)])).toBe('일 맡김: 자막');
+      expect(toolText([tool(name, input, null)])).toBe('일 맡기는 중: 자막');
+      expect(toolParts([tool(name, input, true)])).toEqual([{ text: '일 맡기기 실패: 자막', tone: 'bad' }]);
+    }
+  });
+  it('기다리기는 횟수로, 합치기는 번호를 아는 제목으로. 다른 도구와 섞여도 따로 센다', () => {
+    const wait = tool('mcp__plenum__wait_workers', {}), merge = tool(...codex('merge_run', { run: 'r-1' }));
+    expect(toolText([run('Bash', 'ls'), wait, wait, tool('mcp__plenum__review_run', { run: 'r-1' }), merge])).toBe('명령 1개 실행 · 맡긴 일을 기다림 2번 · 바뀐 내용을 봄: r-1 · 합치기: r-1');
+    expect(withTitle(merge, (id) => (id === 'r-1' ? '자막' : undefined)).target).toBe('자막');
+    expect(withTitle(merge, () => undefined).target).toBe('r-1');
+  });
+  it('다른 서버·모르는 도구·이상한 입력은 전과 같다', () => {
+    expect(jobOf('execute', { server: 'mine', tool: 'start_worker' })).toBeNull();
+    expect(jobOf('execute', { server: 'plenum', tool: 'constructor' })).toBeNull();
+    expect(toolText([tool('mcp__mine__start_worker', { title: 'x' })])).toBe('mcp__mine__start_worker 1번');
+    expect(toolText([tool(...codex('start_worker', null))])).toBe('일 맡김');
+    expect(toolText([tool('mcp__plenum__start_worker', null)])).toBe('일 맡김');
+  });
+  it('지난 기록: 서버의 한 줄(toolLabel)에서도 같은 말이 된다', () => {
+    const labels = [toolLabel('mcp__plenum__start_worker', { title: '자막 당기기' }), toolLabel(...codex('merge_run', { run: 'r-1' })), toolLabel(...codex('wait_workers', {}))];
+    expect(labels).toEqual(['mcp__plenum__start_worker 자막 당기기', 'mcp__plenum__merge_run r-1', 'mcp__plenum__wait_workers']);
+    expect(toolText(pastRuns(labels))).toBe('일 맡김: 자막 당기기 · 합치기: r-1 · 맡긴 일을 기다림');
   });
 });

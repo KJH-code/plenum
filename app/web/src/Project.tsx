@@ -97,6 +97,8 @@ export function ProjectPage({ route, projects, live, hasKit, menu }: { route: Pr
   const [choices, setChoices] = useState<Record<string, { model: string; effort: string }>>({}); // 이번에 고른 것. 없으면 저장된 값
   const [term, setTerm] = useState<{ pid: string; sid: string; chatLive: boolean } | null>(null);
   const known = projects.some((p) => p.id === route.id);
+  const [helpers, setHelpers] = useState<number | null>(null);   // 등록한 맡길 AI 수. 모르면 아무 말도 하지 않는다
+  useEffect(() => { api.helpers().then((r) => setHelpers(r.workers.length)).catch(() => {}); }, []);
 
   // 다시 확인해서 claude 를 찾았으면 기능도 다시 본다
   const claudeOk = !ais.of(CLAUDE).info?.problem;
@@ -181,7 +183,7 @@ export function ProjectPage({ route, projects, live, hasKit, menu }: { route: Pr
 
   return (
     <>
-      <Chat key={m.key} projectId={p.id} projectPath={p.path} projectName={p.name} hasKit={hasKit} target={m.target} sessions={group?.sessions ?? []} chats={chats} listing={live.loading} limits={live.limits} aiLimits={live.aiLimits} ais={ais} picked={picked}
+      <Chat key={m.key} projectId={p.id} projectPath={p.path} projectName={p.name} hasKit={hasKit} target={m.target} sessions={group?.sessions ?? []} chats={chats} listing={live.loading} limits={live.limits} aiLimits={live.aiLimits} ais={ais} serverDown={live.down} picked={picked}
         newOptions={newOptions} onLimits={live.setLimits} onAiLimits={live.setAiLimits} onChanged={live.refresh} onTerminal={(sid) => { void openTerminal(sid); }}
         onStarted={(c) => {
           if (!here()) return;
@@ -208,6 +210,7 @@ export function ProjectPage({ route, projects, live, hasKit, menu }: { route: Pr
         newFoot={(
           <>
             <ProjectNotices p={p} claude={picked === CLAUDE} />
+            {helpers === 0 && <p className="hint r-invite" data-testid="helper-invite">다른 AI에게 일을 나눠 맡기려면 <a href={href.settings('helpers')}>맡길 AI를 추가한다</a></p>}
           </>
         )} />
       {term && <TerminalDialog projectId={term.pid} sid={term.sid} chatLive={term.chatLive} onClose={() => setTerm(null)} onDone={live.refresh} />}

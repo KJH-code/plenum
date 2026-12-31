@@ -52,8 +52,9 @@ export function buildRows(sessions: SessionSummary[], chats: ChatInfo[], activit
     const a = activity.find((x) => x.source === 'chat' && x.chatId === c.chatId);
     const state = a?.state ?? c.state;
     const last = Math.max(ms(s?.lastAt) ?? 0, c.lastAt, c.turnAt); // 목록(10초마다)이 기록보다 늦을 수 있어 가장 늦은 것
-    const status: Row['status'] = state === 'waiting' ? { kind: 'ask', text: '확인 필요' }
-      : state === 'running' || state === 'starting' ? { kind: 'run', text: '작업 중' }
+    // 맡긴 일: 답을 기다리면 턴이 돌고 있어도 확인이 먼저다. 턴이 끝나도 맡긴 일이 돌면 작업 중이다
+    const status: Row['status'] = state === 'waiting' || !!c.runs?.asking ? { kind: 'ask', text: '확인 필요' }
+      : state === 'running' || state === 'starting' || !!c.runs?.active ? { kind: 'run', text: '작업 중' }
         : { kind: 'idle', text: dayText(last, now) };
     return { key: c.chatId, ai: c.provider ?? s?.provider ?? 'claude', sid: c.sessionId ?? s?.id ?? null, chatId: c.chatId, title: s?.title || c.title || '새 세션', status, active: status.kind !== 'idle', at: status.kind === 'idle' ? last : c.turnAt, workers: workersOf(a) };
   };

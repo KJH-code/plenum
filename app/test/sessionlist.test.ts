@@ -50,6 +50,10 @@ describe('줄 만들기', () => {
   });
   it('기록이 두 번 와도 한 줄', () => expect(buildRows([sess('a', NOW), sess('a', NOW)], [], [], NOW)).toHaveLength(1));
 
+  it('맡긴 일: 답을 기다리면 확인 필요(턴이 돌고 있어도), 턴이 끝나도 돌면 작업 중, 다 끝났으면 전과 같다', () => {
+    const kind = (state: ChatInfo['state'], active: number, asking: number) => { const [r] = buildRows([], [chat('c', { state, runs: { active, asking } })], [], NOW); return `${r.status.kind} ${r.active}`; };
+    expect([kind('idle', 0, 1), kind('running', 1, 1), kind('idle', 1, 0), kind('idle', 0, 0), kind('waiting', 1, 0)]).toEqual(['ask true', 'ask true', 'run true', 'idle false', 'ask true']);
+  });
   it('상태 글자: 확인 필요·작업 중(starting·running)·터미널·날짜', () => {
     const text = (state: ChatInfo['state']) => buildRows([], [chat('c', { state })], [], NOW)[0].status;
     expect(text('waiting')).toEqual({ kind: 'ask', text: '확인 필요' });

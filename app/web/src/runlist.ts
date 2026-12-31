@@ -1,0 +1,131 @@
+// 맡긴 일(대화의 run 이벤트와 지난 대화의 목록)을 모으고 말로 바꾼다 (순수 함수, test/runs.test.ts)
+// 화면은 Runs.tsx. 이름을 runs.ts 로 하면 대소문자를 안 가리는 Windows 에서 './Runs' 가 이 파일로 풀린다
+import type { RunFile, RunInfo, RunReason } from './api';
+import { duration } from './toolsum';
+
+// ── 모으기 ────────────────────────────────────────────
+// now: 이벤트나 누른 단추의 답으로 받았다 → 목록(GET)이 덮지 못한다. run 이 null 이면 지운 일(늦게 온 소식으로 되살리지 않는다)
+export interface RunEntry { run: RunInfo | null; now: boolean }
+export type Runs = Record<string, RunEntry>;
+
+export function eventRun(rs: Runs, run: RunInfo): Runs {
+  return rs[run.id]?.run === null ? rs : { ...rs, [run.id]: { run, now: true } };
+}
+export function listRuns(rs: Runs, list: RunInfo[]): Runs {
+  const add = list.filter((r) => !rs[r.id] || (rs[r.id].run !== null && !rs[r.id].now));
+  return add.length ? { ...rs, ...Object.fromEntries(add.map((r) => [r.id, { run: r, now: false }])) } : rs;
+}
+// 단추를 누를 때(before)와 지금이 다르면 그사이 이벤트가 왔다. 답이 더 옛것이라 버린다
+export function answerRun(rs: Runs, before: RunInfo, got: RunInfo): Runs {
+  return rs[before.id]?.run === before ? { ...rs, [before.id]: { run: got, now: true } } : rs;
+}
+export const dropRun = (rs: Runs, id: string): Runs => ({ ...rs, [id]: { run: null, now: true } });
+// 서버를 다시 켰다: 돌던 일은 멈췄다. 이제부터는 새 서버의 목록이 맞다
+export function closeRuns(rs: Runs): Runs {
+  return Object.fromEntries(Object.entries(rs).map(([id, e]) => [id, !e.run ? e : {
+    now: false, run: isActive(e.run) ? { ...e.run, state: 'stopped', reason: 'server-closed', activity: null, chatId: null, card: null, ask: null } : e.run,
+  } satisfies RunEntry]));
+}
+// 새로 맡긴 일이 위
+export const shownRuns = (rs: Runs): RunInfo[] => Object.values(rs).flatMap((e) => (e.run ? [e.run] : []))
+  .sort((a, b) => b.startedAt - a.startedAt || (a.id < b.id ? 1 : -1));
+
+// ── 상태 ─────────────────────────────────────────────
+export const isActive = (r: RunInfo): boolean => r.state === 'starting' || r.state === 'running' || r.state === 'waiting';
+// 답할 것의 번호. 없으면 null
+export const askId = (r: RunInfo): string | null => r.ask?.requestId ?? r.card?.requestId ?? null;
+export const isAsking = (r: RunInfo): boolean => askId(r) !== null || r.state === 'waiting';
+const unmerged = (r: RunInfo): boolean => r.changes?.merge === 'pending' || r.changes?.merge === 'undone';
+
+export type Tone = 'ask' | 'run' | 'bad' | 'idle';
+// 시간은 도는 동안 따로 붙인다(1초마다 그 글자만 다시 그린다)
+export function stateText(r: RunInfo): { text: string; tone: Tone } {
+  if (isAsking(r)) return { text: '확인 필요', tone: 'ask' };
+  if (r.state === 'starting') return { text: '준비 중', tone: 'run' };
+  if (r.state === 'running') return { text: '작업 중', tone: 'run' };
+  const took = r.endedAt === null ? '' : duration(r.endedAt - r.startedAt), end = (t: string) => (took ? `${t} · ${took}` : t);
+  if (r.state === 'failed') return { text: end('실패'), tone: 'bad' };
+  return { text: end(r.state === 'stopped' ? '멈춤' : '끝남'), tone: 'idle' };
+}
+
+const REASON: Record<RunReason, string> = {
+  start: 'AI를 켜지 못했다',
+  login: 'AI에 로그인이 안 되어 있다. 로그인한 뒤 다시 맡긴다',
+  limit: 'AI의 한도를 다 썼다. 다시 채워진 뒤에 맡긴다',
+  denied: '허락받지 못한 것이 있어서 멈췄다',
+  timeout: '너무 오래 걸려서 멈췄다',
+  'ai-error': 'AI 쪽에서 오류가 났다',
+  exited: 'AI가 갑자기 꺼졌다',
+  'user-stopped': '중단을 눌러서 멈췄다',
+  'leader-stopped': '일을 맡긴 AI가 멈췄다',
+  'leader-closed': '대화가 끝나서 같이 멈췄다',
+  'server-closed': 'Plenum이 꺼져서 멈췄다',
+};
+export const reasonText = (r: RunInfo): string | null => (!r.reason ? null : (REASON[r.reason] ?? '왜 멈췄는지 모른다') + (unmerged(r) ? '. 그때까지 바꾼 것은 남아 있다' : ''));
+
+// 끝난 일의 마지막 말에서 첫 줄. 마크다운 표시는 뗀다
+export function firstLine(message: string | null): string {
+  const line = (message ?? '').slice(0, 600).split('\n').find((l) => /[^\s#>*`|_~-]/.test(l)) ?? '';
+  return line.replace(/^\s*(?:#{1,6}|>|[-*+]|\d+\.)\s+/, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\*\*|__|`/g, '').trim();
+}
+// 제목 아래 한 줄
+export const lineOf = (r: RunInfo): string => (isActive(r) ? r.activity ?? '' : reasonText(r) ?? firstLine(r.message));
+
+// ── 바뀐 파일 ──────────────────────────────────────────
+export const FILES_OPEN = 5;   // 이보다 많으면 접는다
+const OP: Record<RunFile['op'], string> = { add: '새 파일', update: '고침', delete: '지움', move: '옮김' };
+export const opText = (f: RunFile): string => OP[f.op] ?? '바꿈';
+export function mergeText(r: RunInfo): { text: string; hint: string } | null {
+  switch (r.changes?.merge) {
+    case undefined: return null;
+    case null: return { text: '이 폴더에 바로 썼다', hint: '' };
+    case 'pending': return { text: '아직 안 합침', hint: '네 폴더는 그대로다' };
+    case 'merged': return { text: '합침', hint: '' };
+    case 'undone': return { text: '되돌림', hint: '네 폴더는 합치기 전으로 돌아갔다' };
+  }
+}
+// 안 맞은 파일이 있을 때 무슨 일인지와 무엇을 하면 되는지
+export function conflictText(r: RunInfo): { why: string; todo: string } | null {
+  if (!r.changes?.conflicts.length) return null;
+  return r.changes.merge === 'merged'
+    ? { why: '되돌리지 못했다. 합친 뒤에 아래 파일이 또 바뀌었다. 네 폴더는 그대로다', todo: '' }
+    : { why: '합치지 못했다. 맡긴 뒤에 네 폴더에서도 아래 파일이 바뀌어서 서로 안 맞는다. 네 폴더는 그대로다', todo: '대화창에 "안 맞는 파일을 맞춰서 합쳐 줘"라고 쓰면 된다' };
+}
+
+// ── 단추 ─────────────────────────────────────────────
+export interface Can { stop: boolean; merge: boolean; undo: boolean; discard: boolean }
+export function canDo(r: RunInfo): Can {
+  const still = !isActive(r) && !isAsking(r);
+  return { stop: isActive(r), merge: still && unmerged(r) && r.changes!.files.length > 0, undo: still && !!r.changes?.undoable, discard: still };
+}
+// 지우기 전에 물을 말. 없어지는 것이 없으면 null
+export function discardAsk(r: RunInfo, force = false): string | null {
+  const lost = [
+    ...(force || unmerged(r) ? [`합치지 않은 변경${r.changes?.files.length ? `(파일 ${r.changes.files.length}개)` : ''}`] : []),
+    ...(r.changes?.leftover ? [`복사본에만 있는 파일 ${r.changes.leftover}개`] : []),
+  ];
+  return lost.length ? `"${r.title}" 일을 지울까? 같이 없어지는 것: ${lost.join(', ')}. 다시 살릴 수 없다.` : null;
+}
+
+// ── 한 줄 요약(좁은 화면) ─────────────────────────────────
+// off: 서버가 꺼져 지금 상태를 모른다
+export function summary(runs: RunInfo[], off = false): string {
+  if (off) return `맡긴 일 ${runs.length}개`;
+  const active = runs.filter(isActive).length, asking = runs.filter(isAsking).length;
+  const left = active ? 0 : runs.filter((r) => unmerged(r) && !isAsking(r)).length;
+  return [active ? `맡긴 일 ${active}개 작업 중` : `맡긴 일 ${runs.length}개`, ...(asking ? [`확인 필요 ${asking}`] : []), ...(left ? [`아직 안 합침 ${left}`] : [])].join(' · ');
+}
+
+// ── 여닫음 기억 ─────────────────────────────────────────
+// 닫은 대화만 적는다(세션 ID 와 채팅 ID). 최근 것이 뒤
+const CLOSED = 'plenum.runs.closed';
+const MAX_CLOSED = 200;
+const read = (): string[] => {
+  try { const v = JSON.parse(localStorage.getItem(CLOSED) ?? '[]'); return Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []; } catch { return []; }
+};
+export const wasClosed = (keys: (string | null)[]): boolean => { const all = read(); return keys.some((k) => k !== null && all.includes(k)); };
+export function rememberClosed(keys: (string | null)[], closed: boolean) {
+  const mine = keys.filter((k): k is string => k !== null);
+  const next = [...read().filter((k) => !mine.includes(k)), ...(closed ? mine : [])].slice(-MAX_CLOSED);
+  try { localStorage.setItem(CLOSED, JSON.stringify(next)); } catch { /* 저장 못 해도 동작 */ }
+}
