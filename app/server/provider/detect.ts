@@ -12,7 +12,7 @@ import { killTree, waitGone } from '../proc.ts';
 import { claudeCommand, loadProviders, loginGuide, PROVIDER_ID, type ProviderConfig } from './config.ts';
 import { launchFor, notInstalled, programFor, type Launch } from './launch.ts';
 
-const TIMEOUT_MS = 10000;    // 감지 한 번 전체
+const TIMEOUT_MS = 20000;    // 감지 한 번 전체. 컴퓨터를 켠 뒤 처음 뜨는 Codex 는 10초를 넘긴 적이 있다(백신 검사가 끼면 더 걸린다)
 const CACHE_MS = 30000;
 const KILL_GRACE_MS = 2000;  // runProbe 가 시간 초과 뒤 파이프를 기다리는 시간
 const MAX_LINE = 1024 * 1024;

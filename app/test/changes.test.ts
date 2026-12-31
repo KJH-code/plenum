@@ -14,6 +14,7 @@ function disk(files: Record<string, string | null>, denied: string[] = []): Disk
   return {
     exists: (f) => (denied.some((n) => at(n) === f) ? null : has(f) !== undefined),
     read: (f) => { const n = has(f); return n === undefined ? null : files[n]; },
+    renamedCase: () => false,
   };
 }
 const up = (name: string, old: string, now: string): FileDiff => ({ path: at(name), old, new: now, kind: 'update' });
@@ -105,5 +106,16 @@ describe('그 밖', () => {
     expect(['없음', '폴더', '글.txt', '큰.txt'].map((n) => realDisk.read(f(n)))).toEqual([null, null, '가', null]);
     if (process.platform !== 'win32') { fs.symlinkSync(f('어디에도'), f('링크')); expect(realDisk.exists(f('링크'))).toBe(true); }
     expect(short(changesOf([{ path: '글.txt', old: '', new: '나', kind: 'add' }], ['글.txt'], dir))).toEqual(['add 글.txt yes']);
+  });
+  it('대소문자만 바꾼 이름: 대소문자를 가리지 않는 디스크에서도 내용이 없어진다고 하지 않는다', () => {
+    const dir = tmpDir('홍길동 변경-');
+    onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const from = path.join(dir, 'Memo.txt'), to = path.join(dir, 'memo.txt');
+    fs.writeFileSync(from, '가');
+    const rename: FileDiff[] = [{ path: to, old: '', new: '', kind: 'update' }];
+    expect(realDisk.renamedCase(from, to)).toBe(fs.existsSync(to)); // Windows·macOS 는 참, Linux 는 거짓
+    expect(short(changesOf(rename, [from, to], dir))).toEqual(['move memo.txt <Memo.txt']);
+    // 대소문자를 가리는 디스크에 정말 두 파일이 있으면 없어진다
+    if (!fs.existsSync(to)) { fs.writeFileSync(to, '나'); expect(short(changesOf(rename, [from, to], dir))).toEqual(['move memo.txt <Memo.txt yes']); }
   });
 });

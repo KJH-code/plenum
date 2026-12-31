@@ -677,7 +677,7 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
     switch (reply.action) {
       case 'allow':
         if (c.acp && card.kind !== 'permission') throw new UserError(400, '승인 카드가 아니다');
-        if (card.kind === 'permission' && card.canAllow === false) throw new UserError(400, `이 요청은 ${c.provider.name} 가 한 번만 허용하는 선택지를 주지 않아 허용할 수 없다 — 거부만 된다`);
+        if (card.kind === 'permission' && card.canAllow === false) throw new UserError(400, `이 요청은 ${c.provider.name} 가 한 번만 허용하는 선택지를 주지 않아 한 번만 허용할 수 없다`);
         msg = c.driver.answerPermission(reply.requestId, { outcome: 'selected', optionId: 'allow_once' });
         outcome = 'allow';
         break;

@@ -693,7 +693,7 @@ export function createAcpDriver(o: AcpDriverOptions): AcpDriver {
       ...t.texts,
       allowNote,
       session !== null && sessionName ? `이 세션 동안 허용의 뜻: ${say(sessionName)}` : null,
-      allow === null ? '한 번만 허용하는 선택지가 없어 Plenum 에서는 허용할 수 없다' : null,
+      allow === null ? session === null ? '한 번만 허용하는 선택지가 없어 Plenum 에서는 허용할 수 없다' : '한 번만 허용하는 선택지는 없다. 허용하면 이 세션 동안 이어진다' : null,
     ];
 
     // Plenum 이 기억하는 세션 허용: 어댑터에 세션 선택지가 없고, 명령과 폴더를 알 때만. 종류·명령 원문·폴더와 함께 온 나머지 입력·제목·설명, 대신 보낼 선택지까지 모두 같아야 한다

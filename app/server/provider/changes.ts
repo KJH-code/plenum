@@ -11,6 +11,7 @@ export type FileDiff = NonNullable<PermissionRequestEvent['diff']>[number];
 export interface Disk {
   exists(file: string): boolean | null;       // 폴더·심볼릭 링크도 있는 것이다. null = 모른다
   read(file: string): string | null;          // null = 못 읽거나, 파일이 아니거나, 너무 크다
+  renamedCase(from: string, to: string): boolean; // 대소문자만 바꾼 같은 파일(Windows·macOS 는 대소문자를 가리지 않는다)
 }
 
 const READ_MAX = 2 * 1024 * 1024;
@@ -23,6 +24,9 @@ export const realDisk: Disk = {
       const s = fs.statSync(file);
       return s.isFile() && s.size <= READ_MAX ? fs.readFileSync(file, 'utf8') : null;
     } catch { return null; }
+  },
+  renamedCase(from, to) {
+    try { return from.toLowerCase() === to.toLowerCase() && fs.realpathSync.native(from) === fs.realpathSync.native(to); } catch { return false; }
   },
 };
 
@@ -70,7 +74,7 @@ export function changesOf(diffs: FileDiff[], locations: string[], cwd: string, d
     const there = disk.exists(file);
     if (from !== null && disk.exists(from) !== false) {
       const move: Change = { path: p, ...text, op: 'move', from: names.get(from)! };
-      if (there === false) return move;
+      if (there === false || disk.renamedCase(from, file)) return move;
       if (empty) return { ...move, replaces: there ? 'yes' : 'maybe' }; // 이름만 바꾸기는 늘 이 모양이다
       const a = holds(disk, from, hunks), b = there ? holds(disk, file, hunks) : null;
       if (a === true && b === false) return { ...move, replaces: 'yes' };
