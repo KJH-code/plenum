@@ -68,7 +68,7 @@ interface Helper {
 
 export function createHelpers(o: HelperOptions): Helpers {
   const { cfgDir, platform = process.platform, idleMs = IDLE_MS, callMs = CALL_MS, refreshMs = REFRESH_MS, retryMs = RETRY_MS, closeMs = CLOSE_MS } = o;
-  const env = chatEnv(o.env);
+  const envNow = () => chatEnv(o.env);       // 사본이라 띄울 때마다 새로 만든다
   const helpers = new Map<string, Helper>();
   const conns = new Set<{ close(): Promise<void>; killNow(): void }>();
   const loads = new Map<string, { items: Promise<TranscriptItem[]>; ended: Promise<unknown> }>(); // 세션 id → 읽는 중이거나 끄는 중인 프로세스
@@ -91,7 +91,7 @@ export function createHelpers(o: HelperOptions): Helpers {
   async function connect(cfg: ProviderConfig, kind: 'helper' | 'read', onGone: () => void): Promise<Conn> {
     if (stopped) throw new Error('끄는 중이다');
     const mark = `${kind}-${randomUUID()}`;
-    const l = launchFor(cfg, { env, platform, chatId: mark });
+    const l = launchFor(cfg, { env: envNow(), platform, chatId: mark });
     if ('problem' in l) throw new Error(l.hint);
     const child = spawn(l.cmd, l.args, {
       cwd: os.tmpdir(), env: l.env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, windowsVerbatimArguments: !!l.verbatim, detached: platform !== 'win32',
@@ -212,7 +212,7 @@ export function createHelpers(o: HelperOptions): Helpers {
     h.triedAt = Date.now();
     h.urgent = h.first || h.stale;
     h.stale = false;
-    const l = launchFor(h.cfg, { env, platform });
+    const l = launchFor(h.cfg, { env: envNow(), platform });
     h.absent = 'problem' in l && l.problem === 'not-installed';
     if ('problem' in l) { h.sessions = []; h.failed = true; h.first = false; h.why = l.hint; return Promise.resolve(); } // 안 깔렸으면 띄울 것이 없다
     h.running = use(h, async (c) => {
