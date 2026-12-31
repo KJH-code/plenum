@@ -80,6 +80,16 @@ describe('Codex', () => {
     }
   });
 
+  it('거부한 파일 고치기는 뒤에서 도는 명령이 아니다: 그 뒤 보낸 글로 도구를 붙인다', async () => {
+    const b = makeBox(), s = await serve(b), l = await s.lead({ text: steps('해', [{ say: '준비' }]) });
+    await say(s, l.id, steps('고쳐', [{ edit: [{ path: path.join(b.dir, 'a.txt'), old: '하나', new: '둘' }] }]));
+    s.chats.respond(l.id, { requestId: (await card(s, l.id)).card.requestId, action: 'deny' });
+    await idle(s, l.id);
+    await s.hire();
+    const r = await say(s, l.id, '맡겨 줘');
+    expect([r.chat.chatId === l.id, r.body.warnings]).toEqual([false, []]);
+  });
+
   it('뒤에서 도는 명령이 있으면 말없이 끄지 않는다. 왜 못 맡기는지 알리고, 그 명령이 끝나면 도구를 붙인다', async () => {
     const b = makeBox(), s = await serve(b), l = await s.lead({ text: steps('해', [{ say: '준비' }]) }), over = path.join(b.root, '끝');
     await say(s, l.id, steps('개발 서버', [{ cmd: 'npm run dev', bg: over }]));
@@ -250,6 +260,21 @@ describe('Claude', () => {
     mid.s.chats.respond(mid.id, { requestId: 'r-1', action: 'allow' });
     await until(() => of(mid.s, mid.id, 'result').length > 0);
     expect((await say(mid.s, mid.id, '바로 또')).chat.chatId).toBe(mid.id);
+  });
+
+  it('중단해서 같이 죽은 명령은 뒤에서 도는 것이 아니다. 시간이 넘어 뒤로 넘어간 명령(답이 이미 왔다)은 중단해도 돈다', async () => {
+    const task = out({ type: 'system', subtype: 'task_started', task_id: 't', tool_use_id: 'tu-9', session_id: SID, description: '오래 걸리는 명령', is_backgrounded: false });
+    const moved = out({ type: 'user', session_id: SID, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu-9', content: 'moved to the background' }] } });
+    const cut = { dir: 'in' as const, msg: { type: 'control_request', request: { subtype: 'interrupt' } } };
+    for (const [lines, stays] of [[[task], false], [[task, moved], true]] as const) {
+      const { s, id } = await open(() => [...lines, cut, end, user]);
+      await until(() => of(s, id, stays ? 'tool-result' : 'worker').length > 0);
+      s.chats.interrupt(id);
+      await idle(s, id);
+      await s.hire();
+      const r = await say(s, id, '맡겨 줘');
+      expect([r.chat.chatId === id, r.body.warnings]).toEqual([stays, stays ? [expect.stringContaining('뒤에서 도는 명령')] : []]);
+    }
   });
 
   it('터미널에서 열려 있는 세션은 닫지 않고 그 채팅에 보낸다', async () => {

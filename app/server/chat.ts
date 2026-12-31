@@ -72,7 +72,7 @@ export interface ChatManager extends ChatRegistry {
   unsentOf(projectId: string): UnsentChat[];           // 못 보낸 글을 아직 안 가져간 채팅
   takeUnsent(chatId: string): string[];                // 못 보낸 글을 주고 지운다
   mcpReady(chatId: string): void;                      // 도구 서버가 이 채팅의 initialize 를 받았다 → 비밀 값이 든 파일을 지운다
-  emitRun(leaderChatId: string, run: RunInfo): void;   // 맡긴 일의 지금 모양을 지휘하는 채팅에 알린다. 버퍼에는 run.id 마다 마지막 것만 남는다
+  emitRun(leaderChatId: string, run: RunInfo, session?: string | null): void;   // 맡긴 일의 지금 모양을 지휘하는 채팅에 알린다. 버퍼에는 run.id 마다 마지막 것만 남는다
   dropRun(leaderChatId: string, runId: string): void;  // 지운 일: 붙어 있는 화면에 run-gone 을 알리고 버퍼에서 뺀다(나중에 붙는 화면에는 처음부터 없다)
   setRuns(chatId: string, runs: { active: number; asking: number }): void; // ChatInfo.runs
   shutdownAll(capMs?: number): Promise<void>;          // 모든 채팅 close 병렬, 전체 상한(기본 10초)이 넘으면 트리째 종료
@@ -127,6 +127,8 @@ interface Chat {
   listeners: Set<(ev: ChatEvent) => void>;
   cards: Map<string, PendingCard>;
   workers: Map<string, WorkerRun>;
+  answered: Set<string>;                                  // 답이 온 도구
+  cut: Set<string>;                                       // 중단할 때 돌던 명령(같이 죽었다)
   driver: ClaudeDriver | AcpDriver;
   acp: AcpDriver | null;                                   // driver 가 ACP 면 같은 것
   resume: string | null;                                   // 이어하기로 시작한 세션
@@ -429,6 +431,7 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
             if (mode) setMode(c, mode);
           }
         } else if (ev.output) {
+          c.answered.add(ev.toolCallId);
           emit(c, { type: 'tool-result', toolUseId: ev.toolCallId, isError: ev.output.isError, text: ev.output.text });
         }
         return;
@@ -707,7 +710,7 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
         title: resume ? null : oneLine(text, 80), startedAt, lastAt: startedAt, turnAt: startedAt,
         ...(worker ? { worker: { ...worker.worker } } : {}),
       },
-      worker, tools: role.mcp !== null, asked: { model, effort }, midTurn: false, settledAt: 0, marked: null, projectId: project.id, cwd: worker?.cwd ?? project.path, child, events: [], listeners: new Set(), cards: new Map(), workers: new Map(),
+      worker, tools: role.mcp !== null, asked: { model, effort }, midTurn: false, settledAt: 0, marked: null, projectId: project.id, cwd: worker?.cwd ?? project.path, child, events: [], listeners: new Set(), cards: new Map(), workers: new Map(), answered: new Set(), cut: new Set(),
       provider, driver, acp: driver.kind === 'acp' ? driver as AcpDriver : null, ...(hook ? { hookFile: hook.path } : {}), ...(mcpFile ? { mcpFile } : {}), resume: resume ?? null, early: cfg ? null : [], unsent: [], closing: null, exited: new Promise<void>((r) => { resolveExited = r; }), stderr: '',
     };
     chats.set(chatId, c);
@@ -860,7 +863,7 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
     if (c.tools || c.worker || !sid || c.info.state !== 'idle' || isClosing(c) || pendingCount(c) || Date.now() < c.settledAt) return null;
     if (c.acp ? c.acp.busy() || c.acp.unsent().length > 0 || !c.acp.canReopenWithTools() : !!c.early?.length || deps.terminalAlive(sid)) return null;
     if (!deps.leaderMcp?.(c.info.chatId)) return null;     // 이 값은 쓰지 않는다. 채팅이 끝나면 지워진다
-    return c.acp?.background() || [...c.workers.values()].some((w) => w.state === 'running') ? 'busy' : 'yes';
+    return c.acp?.background() || [...c.workers.values()].some((w) => w.state === 'running' && !c.cut.has(w.id)) ? 'busy' : 'yes';
   }
   async function reopen(c: Chat, text: string): Promise<{ chat: ChatInfo; warnings: string[] }> {
     gate(c.provider);                                      // 보낼 수 없으면 닫지도 않는다
@@ -885,6 +888,8 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
     return info(c);
   }
   function stop(c: Chat) {
+    // 멈추면 기다리던 명령도 같이 죽는데 끝났다는 소식은 안 온다. 뒤로 보낸 것과 시간이 넘어 뒤로 넘어간 것(답이 이미 왔다)은 계속 돈다
+    for (const w of c.workers.values()) if (w.state === 'running' && !w.background && !c.answered.has(w.id)) c.cut.add(w.id);
     write(c, c.driver.interrupt());
     flush(c);
   }
@@ -988,10 +993,10 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
     unsentOf: (projectId) => [...chats.values()].filter((c) => c.projectId === projectId && !c.worker && c.unsent.length).map((c) => ({ chatId: c.info.chatId, sessionId: c.resume ?? c.info.sessionId })),
     takeUnsent(chatId) { return must(chatId).unsent.splice(0); },
     mcpReady(chatId) { const c = chats.get(chatId); if (c) dropMcp(c); },
-    emitRun(leaderChatId, run) {
+    emitRun(leaderChatId, run, session) {
       const c = must(leaderChatId);
       c.events = c.events.filter((e) => !(e.type === 'run' && e.run.id === run.id));
-      emit(c, { type: 'run', run: structuredClone(run) }); // 부른 쪽이 같은 객체를 계속 고쳐도 보낸 것은 그대로
+      emit(c, { type: 'run', run: structuredClone(run), ...(session ? { session } : {}) }); // 부른 쪽이 같은 객체를 계속 고쳐도 보낸 것은 그대로
     },
     dropRun(leaderChatId, runId) {
       const c = must(leaderChatId);

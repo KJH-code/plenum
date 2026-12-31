@@ -681,15 +681,18 @@ describe('옮기지 못했을 때', () => {
   });
 
   it('합치는 도중에 폴더가 사라지면(USB) 그대로라고 하지 않고 원래 내용이 있는 곳을 말한다. 다시 꽂고 누르면 돌려놓고 합친다', async () => {
-    let b!: Box, on = true;
-    const x = await mergeable((step, f) => { if (on && step === 'place' && f === '새.txt') fs.renameSync(b.dir, path.join(b.root, '뺀 USB')); });
+    let b!: Box, on = true, pulled: unknown = '안 뺐다';
+    const x = await mergeable(async (step, f) => {
+      if (!on || step !== 'place' || f !== '새.txt') return;
+      pulled = await fs.promises.rename(b.dir, path.join(b.root, '뺀 USB')).then(() => null, (e) => e);
+    });
     b = x.b;
-    const m = x.s.orchestra.merge(x.l.id, x.id, never()), ask = await until(() => x.get().ask);
-    const got = (await x.s.post(`/api/runs/${x.id}/reply`, { requestId: ask.requestId, action: 'allow' })).body.run as RunInfo;
+    await x.s.chats.close(x.l.id);   // Windows 는 그 폴더에서 도는 프로세스가 있으면 이름을 못 바꾼다(진짜로 뽑히면 상관없다)
+    const got = (await x.merge()).body.run as RunInfo;
+    expect(pulled).toBeNull();
     expect(got.changes).toMatchObject({ merge: 'pending', unsure: { why: expect.stringContaining('폴더가 안 보여서') } });
     expect(fs.readFileSync(path.join(got.changes!.unsure!.dir, 'a.txt'), 'utf8')).toBe('하나 고침\n');
-    expect(await m).toMatchObject({ state: 'blocked' });
-    expect(finishedRun(got)).toMatchObject({ project_state: { known: false, originals: got.changes!.unsure!.dir }, next: expect.stringContaining('Do not say the project is unchanged') });
+    expect(finishedRun(got)).toMatchObject({ project_state: { known: false, originals: got.changes!.unsure!.dir }, next: expect.stringContaining('Do not say that the project is unchanged') });
     // 아직 없을 때 또 눌러도 같은 말을 한다. 그냥은 못 지운다
     expect((await x.merge()).body.run.changes).toMatchObject({ merge: 'pending', unsure: { dir: got.changes!.unsure!.dir } });
     expect(await x.s.post(`/api/runs/${x.id}/discard`)).toMatchObject({ status: 409, body: { reason: 'unmerged' } });
@@ -698,6 +701,44 @@ describe('옮기지 못했을 때', () => {
     expect((await x.merge()).body.run.changes).toMatchObject({ merge: 'merged', unsure: null, stuck: null });
     expect((await x.s.post(`/api/runs/${x.id}/undo`)).body.run.changes).toMatchObject({ merge: 'undone' });
     expect([read(b, 'a.txt'), has(b, '새.txt'), fs.readdirSync(b.dir).filter((f) => f.startsWith('.plenum'))]).toEqual(['하나 고침\n', false, []]);
+  });
+
+  it('맡긴 일의 이벤트는 맡긴 세션을 알려 준다', async () => {
+    const x = await mergeable(), got: unknown[] = [];
+    x.s.chats.subscribe(x.l.id, 0, (e) => { if (e.type === 'run') got.push([e.run.id, e.session]); })();
+    expect(got).toEqual([[x.id, x.l.sid]]);
+  });
+
+  it('되돌리는 도중에 폴더가 사라졌다가 다시 켤 때 돌아오면, 되돌리기를 마치고 못 했다는 말도 지운다', async () => {
+    let b!: Box, on = false, pulled: unknown = '안 뺐다';
+    const x = await mergeable(async (step, f) => {
+      if (on && step === 'place' && f === 'a.txt') pulled = await fs.promises.rename(b.dir, path.join(b.root, '뺀 USB')).then(() => null, (e) => e);
+    });
+    b = x.b;
+    await x.s.chats.close(x.l.id);
+    await x.merge();
+    on = true;
+    expect((await x.s.post(`/api/runs/${x.id}/undo`)).body.run.changes).toMatchObject({ merge: 'merged', blocked: expect.anything(), unsure: expect.anything() });
+    expect(pulled).toBeNull();
+    let s = await x.reboot();
+    expect(s.orchestra.get(x.id)!.changes).toMatchObject({ merge: 'merged', unsure: expect.anything() });
+    await s.close();
+    fs.renameSync(path.join(b.root, '뺀 USB'), b.dir);
+    s = await serve(b);
+    await s.orchestra.recover();
+    expect(s.orchestra.get(x.id)!.changes).toMatchObject({ merge: 'undone', undoable: false, blocked: null, unsure: null, stuck: null, conflicts: [] });
+    expect([read(b, 'a.txt'), has(b, '새.txt')]).toEqual(['하나 고침\n', false]);
+  });
+
+  it('합치다가 폴더가 사라졌으면 기다리던 지휘자도 못 합쳤고 어디까지 됐는지 모른다고 듣는다', async () => {
+    const b = makeBox(), real = createCopies({ cfgDir: b.cfgDir, env: b.env });
+    const s = await serve(b, { copies: { ...real, apply: async () => ({ ok: false, conflicts: [], message: '폴더가 없다' }), stuck: async () => undefined } });
+    await s.hire();
+    const l = await s.lead(), { id } = await s.over((await s.give(l.id, [write('a.txt', '워커\n')])).id);
+    const m = s.orchestra.merge(l.id, id, never()), ask = await until(() => s.orchestra.get(id)!.ask);
+    await s.post(`/api/runs/${id}/reply`, { requestId: ask.requestId, action: 'allow' });
+    expect(await m).toEqual({ state: 'blocked', files: [], why: '폴더가 없다' });
+    expect(s.orchestra.get(id)!.changes).toMatchObject({ merge: 'pending', unsure: { why: expect.stringContaining('폴더가 안 보여서') } });
   });
 
   it('돌려놓지 못한 파일을 사용자가 직접 되살렸으면 그냥 지워진다', async () => {

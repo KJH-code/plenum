@@ -139,6 +139,7 @@ async function runTurn(s, text) {
         t.unref();
         continue;
       }
+      if (!ok && st.edit) return { stopReason: 'cancelled' };   // 진짜 codex-acp 는 거부한 파일 고치기에 끝났다는 말을 안 보낸다
       record({ sessionUpdate: 'tool_call_update', toolCallId, status: ok ? 'completed' : 'failed', ...(ok && st.cmd ? { _meta: { terminal_output_delta: { data: '실행: ' + st.cmd + '\n', terminal_id: toolCallId } } } : {}) });
       if (!ok) return { stopReason: 'cancelled' };
     }

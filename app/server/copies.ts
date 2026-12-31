@@ -230,7 +230,7 @@ async function transact(root: string, tmp: string, steps: Step[], prune: (dir: s
   };
   let now = '';
   try {
-    await fsp.mkdir(path.join(tmp, 'o'), { recursive: true });
+    await fsp.mkdir(path.join(tmp, 'o'));        // recursive 면 사라진 프로젝트 폴더를 새로 만든다
     for (const s of steps) if (s.from !== null) {
       now = s.path;
       await onStep?.('aside', s.path);
@@ -821,7 +821,7 @@ export function createCopies(opts: CopiesOptions = {}): CopiesWithRecover {
   async function stuckNow(c: Copy, commit: string): Promise<Stuck | null | undefined> {
     const j = await readJournal(c.id, commit);
     if (!j || !(half(j) || j.stuck)) return null;
-    if (!await isDir(c.projectPath)) return undefined;
+    if (!await isDir(c.projectPath)) return half(j) ? undefined : { files: j.stuck!, dir: beforeDir(c.id, commit) };
     const files = await notBack(j, half(j) ? undefined : j.stuck);
     return files.length ? { files, dir: beforeDir(c.id, commit) } : null;
   }
@@ -894,7 +894,8 @@ export function createCopies(opts: CopiesOptions = {}): CopiesWithRecover {
       j.made = [...new Set([...(done?.made ?? []), ...(await each(newDirs, async (d) => (await folder.hasDir(d) ? null : d))).filter((d) => d !== null)])];
       await writeJournal(j);
       written = true;
-      await fsp.mkdir(path.join(tmp, 's'), { recursive: true });
+      await fsp.mkdir(tmp);
+      await fsp.mkdir(path.join(tmp, 's'));
       const files = todo.filter((t) => t.to?.t === 'f');
       if (files.length) await withIndex(c.gitDir, async (index) => {
         const o = { index, workTree: path.join(tmp, 's') };
@@ -913,6 +914,7 @@ export function createCopies(opts: CopiesOptions = {}): CopiesWithRecover {
       await transact(root, tmp, steps, () => true, opts.onStep);
     } catch (e: any) {
       if (e?.stuck?.length) { await keepOriginals(j).catch(() => {}); return failed(e); } // 기록과 임시 폴더를 두면 다음에 다시 돌려놓는다
+      if (written && !await isDir(root)) return no([], `폴더가 없다: ${root}`); // 파일을 옮기기 전에 사라졌다. 임시 폴더가 거기 남았을 수 있어 기록을 둔다
       await removeTree(tmp).catch(() => {});
       if (written) { if (prev) await writeJournal({ ...prev, stuck: undefined }); else await fsp.rm(journalFile(c.id, commit), { force: true }); }
       return e instanceof Undone ? failed(e) : no([], `${say(e)}. 아무것도 바꾸지 않았다`);

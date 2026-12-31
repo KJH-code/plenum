@@ -2,8 +2,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { RunInfo } from '../server/chatTypes.ts';
-import { finishedRun, REVIEW_MAX, shorten, TOOLS } from '../server/mcp.ts';
+import type { RunChanges, RunInfo } from '../server/chatTypes.ts';
+import { finishedRun, mergeText, REVIEW_MAX, shorten, TOOLS } from '../server/mcp.ts';
+import type { MergeResult } from '../server/orchestraTypes.ts';
 import { MCP_TOOLS } from '../server/chat.ts';
 import { createCopies } from '../server/copies.ts';
 import { steps } from './fakeacp.ts';
@@ -25,6 +26,22 @@ async function box(o: Parameters<typeof serve>[1] = {}, b: Box = makeBox()) {
   return { b, s, l: await s.lead() };
 }
 const task = (list: Record<string, unknown>[], title = '시험') => ({ worker: 'codex', title, task: steps('해', list) });
+
+it('merge_run 의 답은 일부만 바뀌었을 수 있으면 그대로라고도, 합쳤다고도 하지 않는다', () => {
+  const changes = (o: Partial<RunChanges>) => ({ files: [], merge: 'pending', undoable: false, conflicts: [], leftover: 0, ...o }) as RunChanges;
+  const answers: MergeResult[] = [{ state: 'merged' }, { state: 'denied' }, { state: 'nothing' }, { state: 'blocked', files: ['a'], why: '없다' }, { state: 'conflict', files: ['a'] }];
+  const claims = /The project is unchanged|changes are in the project now|has no changes to merge|Nothing was merged/;
+  for (const a of answers) {
+    expect(JSON.stringify(mergeText(a, changes({}))), a.state).toMatch(claims);
+    const lost = mergeText(a, changes({ unsure: { why: '폴더가 안 보인다', dir: '/설정/before' } }));
+    expect([JSON.stringify(lost).match(claims), lost.project_state], a.state).toEqual([null, expect.objectContaining({ known: false, originals: '/설정/before' })]);
+    const half = mergeText(a, changes({ stuck: { files: ['b'], dir: '/설정/before' } }));
+    expect(half.not_restored, a.state).toMatchObject({ files: ['b'], originals: '/설정/before' });
+    if (a.state !== 'conflict') expect(JSON.stringify(half)).not.toMatch(claims);
+  }
+  expect(mergeText({ state: 'denied' }, changes({ unsure: { why: '폴더가 안 보인다', dir: '/설정/before' } })).next).toMatch(/^The user refused/);
+  expect(mergeText({ state: 'waiting_for_user' }, changes({ unsure: { why: '폴더가 안 보인다', dir: '/설정/before' } })).state).toBe('waiting_for_user');
+});
 
 describe('문지기', () => {
   it('비밀 값이 없거나 틀리면 403, Origin·Host 는 403, GET 은 405', async () => {

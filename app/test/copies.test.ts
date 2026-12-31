@@ -753,6 +753,20 @@ describe('옮기지 못한 것과 돌려놓지 못한 것', () => {
     expect(snap(b.top)).toEqual(first);
   });
 
+  it('첫 파일을 옮기기 직전에 폴더가 사라지면 "안 맞음"이 아니라 폴더가 없다고 한다. 빈 폴더를 새로 만들지 않고, 돌아오면 임시 폴더를 치운다', async () => {
+    for (const at of ['checked', 'aside'] as const) {
+      let on = false;
+      const { b, c, commit } = await merged(undefined, { onStep: (s) => { if (on && s === at) { on = false; fs.renameSync(b.top, away); } } }), first = snap(b.top), away = path.join(b.home, '뺀 USB');
+      on = true;
+      expect(await b.copies.apply(c, commit), at).toEqual({ ok: false, conflicts: [], message: expect.stringContaining('폴더가 없다') });
+      expect([fs.existsSync(b.top), stateIn(b, c, commit), await b.copies.stuck(c, commit)]).toEqual([false, 'applying', undefined]);
+      fs.renameSync(away, b.top);
+      expect(await b.copies.recover()).toEqual([]);
+      expect(snap(b.top)).toEqual(first);
+      expect(await b.copies.apply(c, commit)).toEqual({ ok: true });
+    }
+  });
+
   it('프로젝트 폴더가 없으면 합치기 기록을 그대로 둔다. 도중에 사라져도, 다시 나타나면 돌려놓는다', async () => {
     let gone = false;
     const { b, c, commit } = await merged(undefined, { onStep: (s, f) => { if (gone && s === 'place' && f === '2') fs.renameSync(b.top, away); } }), first = snap(b.top), away = path.join(b.home, '뺀 USB');

@@ -29,8 +29,8 @@ const TEST_MS = 60000;
 const ACTIVITY_MS = 1000;
 const ALL_CHANGES = 5000;                       // "마저 보기"에 싣는 파일 수
 const NOTE_MAX = 500;
-const NO_FOLDER = '프로젝트 폴더가 안 보여서 어디까지 바뀌었는지 모른다';
-const NO_JOURNAL = '합치던 기록을 읽지 못해서 어디까지 바뀌었는지 모른다';
+const NO_FOLDER = '합치기나 되돌리기가 끊겼는데 프로젝트 폴더가 안 보여서 어디까지 바뀌었는지 모른다';
+const NO_JOURNAL = '합친 기록을 읽지 못해서 네 폴더가 어디까지 바뀌었는지 모른다';
 
 export interface OrchestraOptions {
   cfgDir: string;
@@ -181,7 +181,7 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
     const l = r.x.live;
     if (l) { clearTimeout(l.later); l.later = undefined; l.sentAt = Date.now(); }
     count(r.leader);
-    try { chats.emitRun(r.leader, r.run); } catch { /* 없는 채팅(다시 켠 뒤) */ }
+    try { chats.emitRun(r.leader, r.run, r.session); } catch { /* 없는 채팅(다시 켠 뒤) */ }
     ring();
   }
   // 지금 하는 일은 초당 한 번까지
@@ -441,6 +441,7 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
     let stuck: RunChanges['stuck'];
     try { stuck = await copies.stuck(r.copy, r.commit); } catch { c.unsure = unsure(r, NO_JOURNAL); return; } // 다음에 다시 본다
     if (stuck === undefined) { c.unsure = unsure(r, NO_FOLDER); return; }
+    const was = c.stuck || c.unsure;
     c.unsure = null;
     if (r.op || c.merge === 'merged') {
       const merged = state === 'merged' || state === 'undoing', what = r.op === 'merge' ? '합치는' : '되돌리는';
@@ -448,7 +449,7 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
       if (r.op && stuck) note(r, `${what} 도중에 Plenum 이 꺼졌다. 원래대로 돌려놓지 못한 파일이 있다`);
       else if (r.op === 'merge' && !merged) note(r, '합치는 도중에 Plenum 이 꺼져서 합치기 전으로 돌려놓았다');
     }
-    if (c.stuck && !stuck) c.blocked = null;
+    if (was && !stuck) c.blocked = null;
     c.stuck = stuck;
     r.op = null;
   }

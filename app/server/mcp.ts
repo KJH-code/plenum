@@ -67,14 +67,16 @@ function extras(c: RunInfo['changes'] | undefined): Record<string, unknown> {
       count: c.leftover, files: (c.left?.files ?? []).slice(0, LEFT_FILES), ...(c.left ? { folder: c.left.dir } : {}),
       why: 'Git ignores these files, so merging does not bring them into the project. They exist only in this folder. If the user needs them, tell the user and copy them from there.',
     } } : {}),
-    ...(c?.unsure ? { project_state: { known: false, originals: c.unsure.dir, why: `A merge or undo was cut off and Plenum has not been able to check how far it got: ${c.unsure.why}. Project files may be changed. Tell the user.` } } : {}),
+    ...(c?.unsure ? { project_state: { known: false, originals: c.unsure.dir, why: `Plenum could not check how much of a merge or undo reached the project: ${c.unsure.why}. Project files may be changed.` } } : {}),
     ...(c?.stuck ? { not_restored: { files: c.stuck.files.slice(0, FILES), originals: c.stuck.dir, why: 'A merge or undo failed partway and Plenum could not put these project files back. Their original content is in the `originals` folder. Tell the user.' } } : {}),
   };
 }
+const UNSURE = 'Nobody knows how much of this run is in the project now (see project_state). Do not say that the project is unchanged or that the changes are in it, and do not edit those files yourself. Tell the user the reason; the panel of delegated tasks in Plenum says what to do.';
+const STUCK = 'A merge or undo stopped partway, and some project files could not be put back (see not_restored). Do not say that the project is unchanged, and do not edit those files yourself. Tell the user which files and where the originals are.';
 function nextOf(r: RunInfo): string {
   const merge = r.changes?.merge;
   if (r.changes?.stuck && merge !== 'by-hand') return 'Some project files are not in their original state (see not_restored). Tell the user before you do anything else with this run.';
-  if (r.changes?.unsure && merge !== 'by-hand') return 'A merge or undo was cut off, and nobody knows how far it got (see project_state). Do not say the project is unchanged. Tell the user before you do anything else with this run.';
+  if (r.changes?.unsure && merge !== 'by-hand') return UNSURE;
   if (merge === 'none') return 'It changed nothing that can be merged. Its files exist only in the separate copy (see left_out).';
   if (merge === 'pending' || merge === 'undone') return `The project is unchanged so far. Call review_run, then merge_run.${r.state === 'done' ? '' : ' The work may be incomplete.'}`;
   if (merge === 'merged') return 'Already merged into the project.';
@@ -106,19 +108,25 @@ function runningRun(r: RunInfo): Record<string, unknown> {
     ...(asks ? { next: 'This worker needs an answer from the user. Tell the user to answer the card in the panel of delegated tasks in Plenum, then call wait_workers again.' } : {}),
   };
 }
-function mergeText(r: MergeResult, changes?: RunInfo['changes']): Record<string, unknown> {
+// 폴더가 그대로인지, 합쳐졌는지는 답(r)이 아니라 지금 상태(changes)가 안다. 어긋나면 상태를 말한다
+export function mergeText(r: MergeResult, changes?: RunInfo['changes']): Record<string, unknown> {
+  const wrong = r.state === 'waiting_for_user' ? null : changes?.unsure ? UNSURE : changes?.stuck && r.state !== 'conflict' ? STUCK : null;
+  if (wrong) return {
+    state: changes?.unsure && r.state !== 'denied' ? 'unknown' : r.state, ...('files' in r ? { files: r.files } : {}), ...('why' in r ? { reason: r.why } : {}), ...extras({ ...changes!, leftover: 0 }),
+    next: r.state === 'denied' ? `The user refused. Ask the user what to change instead of merging again. ${wrong}` : r.state === 'blocked' ? `${wrong} After the user fixes the reason, call merge_run again.` : wrong,
+  };
   switch (r.state) {
     case 'merged': return { state: 'merged', ...extras(changes), next: 'The changes are in the project now. Check that they work together with the rest.' };
     case 'denied': return { state: 'denied', next: 'The user refused. The project is unchanged. Ask the user what to change instead of merging again.' };
     case 'nothing': return { state: 'nothing', ...extras(changes), next: 'This run has no changes to merge.' };
     case 'waiting_for_user': return { state: 'waiting_for_user', next: 'The user has not answered the merge card yet. Tell the user it is waiting in Plenum, then call merge_run again to keep waiting.' };
     case 'blocked': return {
-      state: 'blocked', files: r.files, reason: r.why, ...extras(changes?.stuck || changes?.unsure ? { ...changes, leftover: 0 } : null),
-      next: changes?.unsure ? 'The merge was cut off, and nobody knows how far it got (see project_state). Do not say the project is unchanged, and do not edit those files yourself. Tell the user the reason, and call merge_run again after they fix it; Plenum first puts the files back.' : changes?.stuck ? 'The merge failed partway, and some project files could not be put back (see not_restored). Do not edit those files yourself. Tell the user the reason, and call merge_run again after they fix it.' : 'Nothing was merged, because Plenum could not move these files. This is not a content conflict, so do not merge by hand. Tell the user the reason, and call merge_run again after they fix it.',
+      state: 'blocked', files: r.files, reason: r.why,
+      next: 'Nothing was merged, because Plenum could not move these files. This is not a content conflict, so do not merge by hand. Tell the user the reason, and call merge_run again after they fix it.',
     };
     case 'conflict': return {
-      state: 'conflict', files: r.files,
-      next: 'Nothing was merged, because these files also changed in the project after the task started. Look at the changes with review_run, carry their intent over to the project files yourself with your own tools, keeping what is there now. Carry over the other files of this run too, since none of them were merged. When all of it is in the project, call merge_run with `resolved`: true, and then tell the user what you adjusted and how.',
+      state: 'conflict', files: r.files, ...extras(changes?.stuck ? { ...changes, leftover: 0 } : null),
+      next: (changes?.stuck ? 'An earlier merge or undo left some project files changed (see not_restored). Tell the user about them. ' : '') + 'Nothing was merged, because these files also changed in the project after the task started. Look at the changes with review_run, carry their intent over to the project files yourself with your own tools, keeping what is there now. Carry over the other files of this run too, since none of them were merged. When all of it is in the project, call merge_run with `resolved`: true, and then tell the user what you adjusted and how.',
     };
   }
 }
