@@ -33,6 +33,7 @@ const runs = new Map<string, RunInfo>();
 let log: { url: string; method: string; body: any }[] = [];
 let hold: Promise<void> | null = null;         // 답을 붙들어 둔다
 let refuse: { status: number; body: unknown } | null = null; // 다음 요청 하나를 거절한다
+let listed = 0;                                // 맡긴 일 목록을 읽은 횟수
 let down = false;                              // 서버가 꺼진 척
 const sockets = new Set<import('node:net').Socket>();
 let n = 0;
@@ -55,7 +56,7 @@ async function orchestra(req: http.IncomingMessage, url: URL): Promise<[number, 
     if (m === 'DELETE') workers = workers.filter((w) => w.id !== p[1]);
     return [200, { workers }];
   }
-  if (p[0] === 'projects') return [200, { runs: url.searchParams.get('session') ? [...runs.values()] : [] }];
+  if (p[0] === 'projects') { listed++; return [200, { runs: url.searchParams.get('session') ? [...runs.values()] : [] }]; }
   if (p[0] === 'chats') return [200, {}];
   const r = runs.get(p[1]);
   if (!r) return [404, { error: '없는 일' }];
@@ -64,6 +65,8 @@ async function orchestra(req: http.IncomingMessage, url: URL): Promise<[number, 
     case 'stop': return put({ state: 'stopped', reason: 'user-stopped', endedAt: Date.now(), activity: null, card: null, ask: null, chatId: null });
     case 'merge': return put({ ask: { requestId: `ask-${++n}`, kind: 'merge', changes: DIFF, more: 0 } });
     case 'reply': return put({ ask: null, ...(body.action === 'allow' && r.ask!.kind === 'merge' ? { changes: { ...r.changes!, merge: 'merged', undoable: true, conflicts: [] } } : {}) });
+    case 'by-hand': return put({ changes: { ...r.changes!, merge: 'by-hand', conflicts: [] } });
+    case 'open': return put({});
     case 'undo': return put({ changes: { ...r.changes!, merge: 'undone', undoable: false } });
     case 'discard': if (r.changes?.merge === 'pending' && !body?.force) return [409, { error: '안 합친 변경이 있다', reason: 'unmerged' }]; runs.delete(r.id); return [200, { ok: true }];
     case 'changes': return [200, { changes: [...DIFF, { path: 'src/뒤.ts', op: 'add', old: '', new: '마지막 파일\n' }], more: 0 }];
@@ -107,7 +110,7 @@ const errors: string[] = [];
 async function open(width = 1440): Promise<Page> {
   const p = await browser.newPage({ viewport: { width, height: 900 }, colorScheme: 'dark', deviceScaleFactor: shots ? 2 : 1 });
   p.on('pageerror', (e) => errors.push(e.message));
-  // window.push(run): 이 대화의 이벤트로 넣는다. 번호는 마지막 진짜 번호 뒤의 소수라 진짜 이벤트를 막지 않는다
+  // window.push(run)·gone(지운 일): 이 대화의 이벤트로 넣는다. 번호는 마지막 진짜 번호 뒤의 소수라 진짜 이벤트를 막지 않는다
   await p.addInitScript(() => {
     let send: ((m: MessageEvent) => void) | null = null, seq = 0;
     window.EventSource = class extends EventSource {
@@ -116,7 +119,9 @@ async function open(width = 1440): Promise<Page> {
         super.onmessage = (m) => { seq = Math.max(seq, JSON.parse(m.data).seq); f(m); };
       }
     };
-    (window as any).push = (run: unknown) => { seq += 0.0001; send!(new MessageEvent('message', { data: JSON.stringify({ seq, at: Date.now(), type: 'run', run }) })); };
+    (window as any).put = (ev: object) => { seq += 0.0001; send!(new MessageEvent('message', { data: JSON.stringify({ seq, at: Date.now(), ...ev }) })); };
+    (window as any).push = (run: unknown) => (window as any).put({ type: 'run', run });
+    (window as any).gone = (runId: string) => (window as any).put({ type: 'run-gone', runId });
   });
   return p;
 }
@@ -394,7 +399,7 @@ try {
   assert.deepEqual(await buttons(row('r-1')), ['다시 합치기', '지우기']);
   await push(over('r-1', { title: '자막 당기기', changes: changes({ conflicts: ['src/자막.ts'] }) }));
   await row('r-1').getByTestId('run-conflict').filter({ hasText: '서로 안 맞는다' }).waitFor(T);
-  assert.deepEqual(await buttons(row('r-1')), ['합치기', '지우기']);
+  assert.deepEqual(await buttons(row('r-1')), ['합치기', '다 맞췄다', '지우기']);
   await shot('runs-3-conflict');
   await fits('충돌');
   calls();
@@ -444,6 +449,140 @@ try {
   await page.reload();
   await row('r-4').waitFor(T);
   pass('(9) 닫음 기억, 답할 것이 생기면 열림, 다시 열면 또 기억, 다시 불러온 화면은 목록에서');
+
+  // ── (9-2) 복사본에만 남은 파일, 직접 맞춘 것, 못 옮긴 것, 못 돌려놓은 것 ──
+  const LEFT = Array.from({ length: 20 }, (_, i) => `out/아주-긴-이름의-영상-미리보기-폴더/render-${i}.mp4`), WIN = 'C:\\Users\\홍길동\\AppData\\Roaming\\plenum';
+  const left23 = { leftover: 23, left: { dir: `${WIN}\\copies\\l-1`, files: LEFT } };
+  await push(
+    over('l-1', { title: '미리보기 만들기', changes: changes({ conflicts: ['src/자막.ts'], ...left23 }) }),
+    over('l-2', { title: '영상만 뽑기', changes: changes({ files: [], merge: 'none', leftover: 1, left: { dir: `${WIN}\\copies\\l-2`, files: ['out/끝.mp4'] } }) }),
+    over('l-3', { title: '잠긴 파일', changes: changes({ blocked: { files: ['src/자막.ts'], why: '다른 프로그램이 쓰고 있다' } }) }),
+    over('l-4', { title: '반쯤 된 것', changes: changes({ stuck: { files: ['src/자막.ts'], dir: `${WIN}\\runs\\l-4\\before\\${'a1b2c3d4'.repeat(8)}` } }) }),
+  );
+  const leftBox = (id: string) => row(id).getByTestId('run-left');
+  assert.match(await leftBox('l-1').innerText(), /파일 23개는 합치지 않는다/);
+  assert.deepEqual([await leftBox('l-1').locator('li').count(), await leftBox('l-1').getByText('그 밖에').count()], [5, 0]);
+  await btn(leftBox('l-1'), '파일 15개 더 보기').click();
+  assert.deepEqual([await leftBox('l-1').locator('li').count(), await leftBox('l-1').getByText('그 밖에 3개').count()], [20, 1]);
+  await btn(leftBox('l-1'), '접기').click();
+  assert.deepEqual(await Promise.all(['l-1', 'l-2', 'l-3', 'l-4'].map((id) => buttons(row(id)))), [['합치기', '다 맞췄다', '폴더 열기', '지우기'], ['폴더 열기', '지우기'], ['합치기', '지우기'], ['합치기', '지우기']]);
+  assert.match(await row('l-2').innerText(), /합칠 변경이 없다[\s\S]*out\/끝\.mp4/);
+  assert.match(await row('l-3').getByTestId('run-conflict').innerText(), /네 폴더는 그대로다\. 다른 프로그램이 쓰고 있다/);
+  assert.match(await row('l-4').getByTestId('run-conflict').innerText(), /돌려놓지도 못했다[\s\S]*before/);
+  assert.doesNotMatch(await row('l-4').innerText(), /그대로다/);
+  assert.doesNotMatch(await row('l-1').innerText(), /`/, '단추 이름의 표시가 글자로 보인다');
+  // 단추 넷이 칸 안에 있고 글자가 잘리지 않는다. 368 = 칸이 320 일 때
+  for (const width of [1440, 900, 368]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.waitForTimeout(120);
+    if (width < 1200) await line().click();
+    const m = await page.evaluate(() => {
+      const box = document.querySelector('.r-scroll')!.getBoundingClientRect(), bad: string[] = [];
+      for (const e of document.querySelectorAll<HTMLElement>('.r-acts button, .r-changes, .r-changes p, .r-changes li, .r-changes .c-line > div')) {
+        const b = e.getBoundingClientRect();
+        if (b.left < box.left || b.right > box.right + 0.5 || e.scrollWidth > e.clientWidth + 1) bad.push(`${e.className} ${e.innerText.slice(0, 30)} ${Math.round(b.right)}/${Math.round(box.right)} ${e.scrollWidth}/${e.clientWidth}`);
+      }
+      return { panel: Math.round(document.querySelector('.r-panel')!.getBoundingClientRect().width), rows: new Set([...document.querySelectorAll('[data-run="l-1"] .r-acts button')].map((b) => Math.round(b.getBoundingClientRect().top))).size, bad };
+    });
+    assert.deepEqual(m.bad, [], `${width}px 에서 넘친다`);
+    console.log(`    ${width}px: 칸 ${m.panel}px, 단추 넷이 ${m.rows}줄`);
+    for (const id of ['l-1', 'l-4']) { await row(id).scrollIntoViewIfNeeded(); await row(id).evaluate((e) => e.scrollIntoView({ block: 'start' })); await shot(`runs-6-${id}-${width}`); }
+    if (width < 1200) { await page.keyboard.press('Escape'); await panel().waitFor({ state: 'detached', ...T }); }
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await fits('남은 파일·충돌', [1440, 1200, 900, 390]);
+  calls();
+  await btn(row('l-1'), '폴더 열기').click();
+  await until(() => btn(row('l-1'), '폴더 열기').isEnabled(), '여는 단추가 안 풀린다');
+  await btn(row('l-1'), '다 맞췄다').click();
+  await row('l-1').getByTestId('run-merge').filter({ hasText: '따로 맞춰 넣음' }).waitFor(T);
+  assert.deepEqual([calls(), await buttons(row('l-1')), await row('l-1').getByTestId('run-conflict').count()], [['POST /api/runs/l-1/open', 'POST /api/runs/l-1/by-hand'], ['폴더 열기', '지우기'], 0]);
+  pass('(9-2) 복사본에만 남은 파일과 폴더 열기, 다 맞췄다, 못 옮김·못 돌려놓음. 1440·900·좁은 칸에서 안 넘친다');
+
+  // ── (9-3) 합친 일을 지울 때도 묻는다 ──
+  await push(over('m-1', { title: '합친 일', changes: changes({ merge: 'merged', undoable: true }) }));
+  assert.deepEqual(await buttons(row('m-1')), ['되돌리기', '지우기']);
+  said = answer(false);
+  await btn(row('m-1'), '지우기').click();
+  await until(() => said.length > 0, '되돌릴 수 있는 일을 묻지 않고 지웠다');
+  assert.match(said[0], /이 일을 더는 되돌릴 수 없다/);
+  assert.deepEqual([calls(), await row('m-1').count()], [[], 1]);
+  // 서버에 화면이 모르는 것이 남아 있다(409 unmerged) → 한 번 더 묻는다. 그만두면 안 지운다
+  const more: string[] = [], twice = (d: import('playwright').Dialog) => { more.push(d.message()); void (more.length === 1 ? d.accept() : d.dismiss()); };
+  page.on('dialog', twice);
+  refuse = { status: 409, body: { error: '안 합친 변경이 있다', reason: 'unmerged' } };
+  await btn(row('m-1'), '지우기').click();
+  await until(() => more.length === 2, '다시 묻지 않았다');
+  await until(() => btn(row('m-1'), '지우기').isEnabled(), '단추가 안 풀린다');
+  page.off('dialog', twice);
+  assert.match(more[1], /합치지 않은 변경/);
+  assert.deepEqual([calls(), await row('m-1').count()], [['POST /api/runs/m-1/discard {"force":true}'], 1]);
+  pass('(9-3) 합친 일: 되돌릴 수 없게 된다고 묻는다. 409 면 다시 묻고, 그만두면 그대로');
+
+  // ── (9-4) 다른 창에서 한 일 ──
+  await page.evaluate(() => (window as any).gone('l-3'));
+  await row('l-3').waitFor({ state: 'detached', ...T });
+  runs.delete('l-3');
+  // 409: 저쪽에서 먼저 되돌렸다 → 사실과 이유를 보인다
+  const set = (id: string, o: Partial<NonNullable<RunInfo['changes']>>) => runs.set(id, { ...runs.get(id)!, changes: { ...runs.get(id)!.changes!, ...o } });
+  set('m-1', { merge: 'undone', undoable: false });
+  refuse = { status: 409, body: { error: '되돌릴 것이 없다' } };
+  await btn(row('m-1'), '되돌리기').click();
+  await row('m-1').getByTestId('run-error').filter({ hasText: '되돌릴 것이 없다' }).waitFor(T);
+  assert.deepEqual([await row('m-1').getByTestId('run-merge').innerText().then((t) => t.split(' · ')[0]), await buttons(row('m-1'))], ['되돌림', ['다시 합치기', '지우기']]);
+  // 404: 저쪽에서 지웠다
+  runs.delete('m-1');
+  await btn(row('m-1'), '다시 합치기').click();
+  await row('m-1').waitFor({ state: 'detached', ...T });
+  // 이벤트를 놓쳤어도 창으로 돌아오면 맞춘다. 도는 대화는 저절로 다시 읽지 않는다
+  set('l-4', { merge: 'merged', undoable: true, stuck: null });
+  const before = listed;
+  await page.waitForTimeout(4500);
+  assert.equal(listed, before, '이벤트가 오는 대화인데 목록을 계속 읽는다');
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await btn(row('l-4'), '되돌리기').waitFor(T);
+  // 앱을 다시 켠 뒤 아직 이어 말하지 않은 대화를 두 창에서 본다: 이벤트가 없다
+  const main = page, pastUrl = `${base}/#/project/${encodeURIComponent(proj.id)}/session/00000099-1111-4222-8333-444444444444`;
+  page = await open();
+  await page.goto(pastUrl);
+  await row('l-4').waitFor(T);
+  const other = await open();
+  await other.goto(pastUrl);
+  const there = other.locator('[data-testid=run][data-run="l-4"]');
+  await btn(there, '되돌리기').click();
+  await btn(row('l-4'), '다시 합치기').waitFor({ timeout: 6000 });
+  other.once('dialog', (d) => { void d.accept(); });
+  await btn(there, '지우기').click();
+  await row('l-4').waitFor({ state: 'detached', timeout: 6000 });
+  await other.close();
+  const from = listed;
+  await page.waitForTimeout(5000);
+  assert.ok(listed - from >= 1 && listed - from <= 4, `5초에 목록을 ${listed - from}번 읽었다`);
+  await page.close();
+  page = main;
+  calls();
+  pass('(9-4) 다른 창: 지움·되돌림이 보인다. 409·404 면 사실을 보인다. 이벤트가 없는 대화는 2초마다, 도는 대화는 돌아올 때만 읽는다');
+
+  // ── (9-5) 터미널로 열기: 도는 맡긴 일도 멈춘다고 알린다 ──
+  let active = 2;
+  await page.route(/\/api\/projects\/[^/]+\/chats$/, async (r) => {
+    const x = await r.fetch(), j = await x.json();
+    if (Array.isArray(j)) for (const c of j) if (c.chatId === chatId) c.runs = { active, asking: 0 };
+    await r.fulfill({ response: x, json: j });
+  });
+  const dialog = page.getByTestId('terminal-dialog');
+  await page.getByRole('button', { name: '터미널로 열기' }).first().click();
+  await dialog.getByText('맡긴 일 2개도 멈춘다.').waitFor(T);
+  assert.match(await dialog.innerText(), /채팅 쪽은 먼저 끝낸다\.[\s\S]*그때까지 바꾼 것은 남는다/);
+  await shot('runs-7-terminal');
+  await btn(dialog, '취소').click();
+  active = 0;
+  await page.getByRole('button', { name: '터미널로 열기' }).first().click();
+  await dialog.getByText('채팅 쪽은 먼저 끝낸다').waitFor(T);
+  assert.doesNotMatch(await dialog.innerText(), /맡긴 일/);
+  await btn(dialog, '취소').click();
+  await page.unroute(/\/api\/projects\/[^/]+\/chats$/);
+  pass('(9-5) 터미널로 열기: 도는 맡긴 일이 있을 때만 함께 멈춘다고 알린다');
 
   // ── (10) 왼쪽 목록: 맡긴 일이 있으면 "확인 필요"·"작업 중" ──
   let info: unknown = { active: 1, asking: 1 };

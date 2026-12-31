@@ -9,7 +9,7 @@ import { sidOf, type Live } from './live';
 import { href, planRoute, replaceRoute, type Plan, type ProjectRoute } from './route';
 
 // ── 터미널로 열기 확인창 ─────────────────────────────────
-function TerminalDialog({ projectId, sid, chatLive, onClose, onDone }: { projectId: string; sid: string; chatLive: boolean; onClose(): void; onDone(): void }) {
+function TerminalDialog({ projectId, sid, chatLive, runs, onClose, onDone }: { projectId: string; sid: string; chatLive: boolean; runs: number; onClose(): void; onDone(): void }) {
   const [busy, setBusy] = useState(false);
   const [res, setRes] = useState<TerminalResult | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -43,6 +43,7 @@ function TerminalDialog({ projectId, sid, chatLive, onClose, onDone }: { project
             <span>
               같은 세션을 {win ? 'Windows Terminal' : '터미널'}에서 이어서 연다.
               {chatLive && <> 기록이 섞이지 않게 <b>채팅 쪽은 먼저 끝낸다.</b></>}
+              {runs > 0 && <> <b>맡긴 일 {runs}개도 멈춘다.</b> 그때까지 바꾼 것은 남는다.</>}
             </span>
           )}
           {busy && chatLive && <p className="hint" role="status">채팅을 끝내는 중…</p>}
@@ -95,7 +96,7 @@ export function ProjectPage({ route, projects, live, hasKit, menu }: { route: Pr
   const [saved, setSaved] = useState(savedAi);
   const picked = pickAi(ais.list, saved).id;
   const [choices, setChoices] = useState<Record<string, { model: string; effort: string }>>({}); // 이번에 고른 것. 없으면 저장된 값
-  const [term, setTerm] = useState<{ pid: string; sid: string; chatLive: boolean } | null>(null);
+  const [term, setTerm] = useState<{ pid: string; sid: string; chatLive: boolean; runs: number } | null>(null);
   const known = projects.some((p) => p.id === route.id);
   const [helpers, setHelpers] = useState<number | null>(null);   // 등록한 맡길 AI 수. 모르면 아무 말도 하지 않는다
   useEffect(() => { api.helpers().then((r) => setHelpers(r.workers.length)).catch(() => {}); }, []);
@@ -153,7 +154,8 @@ export function ProjectPage({ route, projects, live, hasKit, menu }: { route: Pr
   const openTerminal = async (sid: string) => {
     let cs = chats;
     try { cs = await api.chats(p.id); } catch { /* 목록을 못 읽으면 가진 것으로 */ }
-    setTerm({ pid: p.id, sid, chatLive: cs.some((c) => c.sessionId === sid && c.state !== 'ended') });
+    const chat = cs.find((c) => c.sessionId === sid && c.state !== 'ended');
+    setTerm({ pid: p.id, sid, chatLive: !!chat, runs: chat?.runs?.active ?? 0 });
   };
   // 보내는 사이에 다른 세션으로 옮겨 갔으면 주소를 건드리지 않는다
   const here = () => mRef.current?.key === m.key;
@@ -184,7 +186,7 @@ export function ProjectPage({ route, projects, live, hasKit, menu }: { route: Pr
   return (
     <>
       <Chat key={m.key} projectId={p.id} projectPath={p.path} projectName={p.name} hasKit={hasKit} target={m.target} sessions={group?.sessions ?? []} chats={chats} listing={live.loading} limits={live.limits} aiLimits={live.aiLimits} ais={ais} serverDown={live.down} picked={picked}
-        newOptions={newOptions} onLimits={live.setLimits} onAiLimits={live.setAiLimits} onChanged={live.refresh} onTerminal={(sid) => { void openTerminal(sid); }}
+        newOptions={newOptions} onLimits={live.setLimits} onAiLimits={live.setAiLimits} onChanged={live.refresh} onTick={live.onTick} onTerminal={(sid) => { void openTerminal(sid); }}
         onStarted={(c) => {
           if (!here()) return;
           show({ ...mRef.current!, pid: c.projectId, chatId: c.chatId });
@@ -213,7 +215,7 @@ export function ProjectPage({ route, projects, live, hasKit, menu }: { route: Pr
             {helpers === 0 && <p className="hint r-invite" data-testid="helper-invite">다른 AI에게 일을 나눠 맡기려면 <a href={href.settings('helpers')}>맡길 AI를 추가한다</a></p>}
           </>
         )} />
-      {term && <TerminalDialog projectId={term.pid} sid={term.sid} chatLive={term.chatLive} onClose={() => setTerm(null)} onDone={live.refresh} />}
+      {term && <TerminalDialog projectId={term.pid} sid={term.sid} chatLive={term.chatLive} runs={term.runs} onClose={() => setTerm(null)} onDone={live.refresh} />}
     </>
   );
 }
