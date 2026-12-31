@@ -940,6 +940,7 @@ try {
   assert.equal(await page.getByTestId('session-row').count(), nRows, '못 읽었더니 전에 읽은 목록이 사라졌다');
   await page.reload();
   await listErr.waitFor(T);
+  await g3.waitFor(T);   // 프로젝트 목록이 더 늦게 오면 그동안의 "불러오는 중…"은 맞는 표시다
   assert.deepEqual([await page.getByText('아직 세션이 없다').count(), await page.getByTestId('session-list').getByText('불러오는 중…').count()], [0, 0]);
   await page.unroute('**/api/sessions');
   await g3.getByTestId('session-row').first().waitFor(T);

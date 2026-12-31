@@ -43,8 +43,8 @@ export async function inProcess(opts: Parameters<typeof createHandler>[0] = {}) 
   return { base, call, handler, close: async () => { await handler.helpers.shutdown(); await new Promise<void>((r) => server.close(() => r())); } };
 }
 
-// 실제 서버 프로세스 (tsx server/main.ts). 표준출력의 "Plenum: http://127.0.0.1:<port>/?k=<열쇠>" 줄에서 주소를 읽고, 그 주소로 들어가 쿠키를 받아 둔다
-export async function spawnServer(env: Record<string, string>): Promise<{ base: string; url: string; key: string; cookie: string; output: () => string; child: ChildProcess; stop: () => Promise<void> }> {
+// 실제 서버 프로세스 (tsx server/main.ts). 표준출력의 "Plenum: http://127.0.0.1:<port>/?k=<열쇠>" 줄에서 주소를 읽고, 그 주소로 들어가 요청에 붙일 짝(auth)을 받아 둔다
+export async function spawnServer(env: Record<string, string>): Promise<{ base: string; url: string; key: string; auth: Awaited<ReturnType<typeof enter>>; output: () => string; child: ChildProcess; stop: () => Promise<void> }> {
   // tsx.cmd 를 셸로 부르지 않고 node 로 tsx cli 를 직접 부른다 (Windows 한글·공백 경로에서도 인자 그대로)
   const tsxCli = path.join(APP, 'node_modules', 'tsx', 'dist', 'cli.mjs');
   const child = spawn(process.execPath, [tsxCli, 'server/main.ts'], { cwd: APP, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -60,5 +60,5 @@ export async function spawnServer(env: Record<string, string>): Promise<{ base: 
     child.once('exit', (c) => { clearTimeout(t); reject(new Error(`서버가 종료됨(${c}): ${out}`)); });
   });
   const stop = () => new Promise<void>((r) => { child.once('exit', () => r()); child.kill(); });
-  return { ...at, cookie: await enter(at.url), output: () => out, child, stop };
+  return { ...at, auth: await enter(at.url), output: () => out, child, stop };
 }
