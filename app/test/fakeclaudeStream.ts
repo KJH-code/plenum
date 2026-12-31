@@ -11,6 +11,7 @@
 // out 줄의 __PLENUM_NONCE__ 는 받은 --settings 훅 명령의 nonce 로 바꿔 낸다(합성 대본이 우리 훅 hook_response 를 흉내 낼 때).
 // FAKE_STREAM_WAITS(선택): in 자리에서 기다리기 시작할 때 "<대본 인덱스> <msg.type>", exit 자리에서 stdin 닫힘을 기다리기 시작할 때
 //   "<대본 인덱스> exit" 를 한 줄씩 덧붙인다. 대본 인덱스 = in·out·exit 만 남긴 줄 순서(0부터). 계약 테스트(test/contract/replay.ts)가 쓴다.
+// FAKE_STREAM_BG=1: 시작하자마자 배경 명령 둘을 띄우고(하나는 자기 그룹, 하나는 같은 그룹. FAKE_STREAM_PIDS 에 "자기 하나 둘") 자기는 보통대로 끝난다. 진짜 claude 처럼 배경 명령을 정리하지 않는다.
 // FAKE_STREAM_HANG=1: 시작하자마자 손자 프로세스 하나를 띄우고(FAKE_STREAM_PIDS 에 "자기 손자" pid 기록) 무엇을 받아도 안 끝난다.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -42,6 +43,10 @@ if (hang) {
   const g = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
   if (env.FAKE_STREAM_PIDS) fs.appendFileSync(env.FAKE_STREAM_PIDS, process.pid + ' ' + g.pid + '\n');
   setInterval(() => {}, 1000);
+}
+if (env.FAKE_STREAM_BG === '1') {
+  const bg = [true, false].map((detached) => { const g = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached }); g.unref(); return g.pid; });
+  fs.appendFileSync(env.FAKE_STREAM_PIDS, [process.pid, ...bg].join(' ') + '\n');
 }
 const delay = Number(env.FAKE_STREAM_DELAY_MS || 0);
 let script = [];
@@ -113,7 +118,7 @@ export interface FakeStreamClaude {
   env(o?: { script?: string; hang?: boolean; delayMs?: number; version?: string; helpEffort?: boolean; helpHooks?: boolean; extra?: Record<string, string> }): NodeJS.ProcessEnv;
   stdin(): any[];
   argsCalls(): { args: string[]; cwd: string; sessionEnv: (string | null)[]; notify: string | null; env: Record<string, string> }[];
-  hangPids(): number[][];
+  hangPids(): number[][];   // BG 도 여기에
 }
 
 export function makeFakeStreamClaude(dir: string, form: FakeForm = defaultForm()): FakeStreamClaude {

@@ -97,6 +97,45 @@ export function killTreeNow(pid: number, platform = process.platform) {
   void killTree(pid, platform);
 }
 
+// ── AI 가 배경에 띄운 명령 ──
+// claude 는 끝날 때 배경 명령(Bash run_in_background)을 남긴다. 그 명령은 자기 프로세스 그룹이라 그룹째 죽여도 안 죽고,
+// claude 가 끝나면 부모가 바뀌어 찾을 수 없다. 그래서 끝내기 전에 자손을 적어 두고, 끝난 뒤 아직 있는 것만 끝낸다.
+// 띄운 셸이 먼저 끝난 것(`cmd &`)은 claude 의 자손이 아니게 돼서 못 찾는다.
+export interface Proc { pid: number; ppid: number; pgid: number | null; start: string }  // start: 같은 프로세스인지 대조할 글자. Windows 는 FileTime 숫자, 그 밖은 lstart
+let reading: Promise<Proc[] | null> | null = null;
+// 지금 도는 프로세스 모두. 못 읽으면 null. 동시에 부르면 한 번만 읽는다(Windows PowerShell 은 1초쯤 걸린다)
+export function listProcs(platform: NodeJS.Platform = process.platform): Promise<Proc[] | null> {
+  return reading ??= (async () => {
+    const win = platform === 'win32';
+    const out = win
+      ? await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', "Get-CimInstance Win32_Process | Where-Object { $_.CreationDate } | ForEach-Object { '' + $_.ProcessId + ' ' + $_.ParentProcessId + ' 0 ' + $_.CreationDate.ToFileTimeUtc() }"])
+      : await run('ps', ['-A', '-o', 'pid=,ppid=,pgid=,lstart='], { ...process.env, LC_ALL: 'C', LANG: 'C' });
+    const list = out.split(/\r?\n/).flatMap((l) => { const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S.*?)\s*$/.exec(l); return m ? [{ pid: Number(m[1]), ppid: Number(m[2]), pgid: win ? null : Number(m[3]), start: m[4] }] : []; });
+    return list.length ? list : null;
+  })().finally(() => { reading = null; });
+}
+// root 의 자손과, 그 자손의 그룹에 남은 것. Windows 는 부모가 죽어도 부모 번호가 그대로라, 부모보다 먼저 뜬 것은 번호를 물려받은 남의 부모다
+export function descendants(all: Proc[], root: number): Proc[] {
+  const mine = new Map<number, Proc | null>([[root, all.find((p) => p.pid === root) ?? null]]);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const p of all) {
+      if (mine.has(p.pid)) continue;
+      const parent = mine.get(p.ppid);
+      const child = mine.has(p.ppid) && (p.pgid !== null || !parent || Number(p.start) >= Number(parent.start));
+      if (child || (p.pgid !== null && mine.has(p.pgid))) { mine.set(p.pid, p); grew = true; }
+    }
+  }
+  mine.delete(root);
+  return [...mine.values()].filter((p) => p !== null);
+}
+// 적어 둔 것 중 아직 있는 것만 끝낸다. 그사이 번호를 물려받은 남의 것은 시작 시각이 달라서 안 건드린다. 못 읽으면 아무것도 안 한다
+export async function endLeftovers(was: Proc[], platform: NodeJS.Platform = process.platform, list = listProcs): Promise<void> {
+  if (!was.some((p) => isAlive(p.pid))) return;
+  const now = new Map((await list(platform) ?? []).map((p) => [p.pid, p.start]));
+  for (const p of was) if (now.get(p.pid) === p.start) { try { process.kill(p.pid, 'SIGKILL'); } catch { /* 그사이 끝남 */ } }
+}
+
 // Windows PowerShell 한 줄 읽기. PC 가 바쁘면 실패(빈 값)할 수 있어, 그 pid 가 살아 있으면 한 번 더 읽는다
 async function readPowerShell(pid: number, command: string): Promise<string> {
   const read = async () => (await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command])).trim();

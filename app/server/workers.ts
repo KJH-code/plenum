@@ -16,11 +16,18 @@ const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 
 export const nameKey = (s: string): string => s.normalize('NFC').trim().toLowerCase();
 
 // ── JSON 파일 ── (runs.json 도 같이 쓴다)
-export function saveJson(file: string, value: unknown): void {
+// Windows 는 바이러스 검사기가 막 쓴 파일을 잠깐 잡고 있으면 바꿔치기가 막힌다(copies.ts patient 와 같다). 동기 함수라 서버가 멈추므로 모두 0.45초까지만
+const LOCKED = ['EPERM', 'EBUSY', 'EACCES'], RETRIES = 9, RETRY_MS = 50;
+export function saveJson(file: string, value: unknown, platform: NodeJS.Platform = process.platform): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', 'utf8');
-  fs.renameSync(tmp, file);
+  for (let i = 0; ; i++) {
+    try { fs.renameSync(tmp, file); return; } catch (e: any) {
+      if (platform !== 'win32' || i >= RETRIES || !LOCKED.includes(e?.code)) throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, RETRY_MS);
+    }
+  }
 }
 // 깨진 파일은 옆에 남긴다. 다음에 저장할 때 덮어써서 사용자의 것을 잃지 않게
 function keepBroken(file: string): void {
