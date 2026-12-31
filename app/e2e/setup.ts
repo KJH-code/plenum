@@ -90,7 +90,8 @@ try {
   await page.goto(base);
   await state('claude', '안 깔림');
   await state('codex', '안 깔림');
-  assert.deepEqual(await primary(), ['설치']);
+  assert.deepEqual(await primary(), ['설치', '설치']); // 하나만 있으면 된다 → 둘을 똑같이
+  assert.equal(await page.getByText('Claude 한도').count(), 0, '안 깔린 AI 의 한도를 말한다');
   await page.getByText('둘 중 하나만 있으면 된다').waitFor(T);
   assert.equal(await button('폴더 고르기').isEnabled(), true);
   await fits('안 깔림');
@@ -100,7 +101,7 @@ try {
   await button('폴더 고르기').focus();
   assert.ok(await button('폴더 고르기').evaluate((e) => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= window.innerHeight; }), '낮은 창에서 폴더 단추까지 못 간다');
   await page.setViewportSize({ width: 1280, height: 800 });
-  pass('처음 켜면 두 단계가 한 화면에: 안 깔림, 주 단추는 설치 하나, 낮은 창에서도 끝까지 간다');
+  pass('처음 켜면 두 단계가 한 화면에: 안 깔림, 두 설치 단추가 똑같이 돋보인다, 낮은 창에서도 끝까지 간다');
 
   // ── 설치 중: 키보드로 누르고, 새로고침·다른 화면에서도 보인다 ──
   await button('Codex 설치').focus();
@@ -176,6 +177,12 @@ try {
   await page.waitForURL(/#\/project\/[^/]+\/new$/, T);
   await page.locator('#composer').waitFor(T);
   pass('폴더를 고르면 바로 추가되고 새 세션이 열린다. 취소하면 그대로, 없는 폴더는 이유가 나온다');
+
+  // ── 고른 적이 없으면 준비된 AI 가 골라져 있다 ──
+  assert.equal(await page.getByRole('radio', { name: 'Codex', exact: true }).isChecked(), true, '준비된 Codex 대신 안 깔린 Claude 가 골라져 있다');
+  assert.equal(await page.getByTestId('ai-problem').count(), 0);
+  await shot('5-new-session-ready');
+  pass('새 세션은 준비된 Codex 로 열린다');
 
   // ── 새 세션의 안내에도 같은 단추 ──
   await page.getByRole('radio', { name: 'Claude', exact: true }).check();

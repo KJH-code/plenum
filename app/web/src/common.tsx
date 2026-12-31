@@ -35,6 +35,7 @@ export function GitBadges({ p }: { p: Project }) {
   );
 }
 
+// jh-kit 의 모드 이야기다. kit 레포를 설정하지 않은 사람에게는 보이지 않는다
 export function NotGitNotice() {
   return (
     <div className="notice" role="note">
@@ -70,11 +71,11 @@ export function FolderMissingNotice({ path }: { path: string }) {
 }
 
 // 새 세션 화면의 안내(설정 › 프로젝트에는 배지만 있다). 없으면 아무것도 안 그린다. 모드 이야기는 Claude 만의 것이다
-export function ProjectNotices({ p, claude }: { p: Project; claude: boolean }) {
+export function ProjectNotices({ p, claude, hasKit }: { p: Project; claude: boolean; hasKit: boolean }) {
   const d = p.detection;
   if (!d.exists) return <FolderMissingNotice path={p.path} />;
   if (d.git !== 'none') return null;
-  return <>{claude && <NotGitNotice />}{d.parentRepo && <ParentRepoNotice parent={d.parentRepo} claude={claude} />}</>;
+  return <>{claude && hasKit && <NotGitNotice />}{d.parentRepo && <ParentRepoNotice parent={d.parentRepo} claude={claude} />}</>;
 }
 
 // 소스와 설치본 버전 (설정 화면 머리)

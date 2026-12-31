@@ -69,7 +69,7 @@ export function AiMore({ ai }: { ai: Ai }) {
 }
 
 const OPEN = { kind: 'open' } as const;
-function AiRows({ ais, primary }: { ais: Ais; primary: SetupAi | null }) {
+function AiRows({ ais, primary = [] }: { ais: Ais; primary?: SetupAi[] }) {
   const s = useContext(SetupContext);
   return (
     <ul className="s-rows" aria-label="AI 목록" data-checking={ais.checking}>
@@ -85,7 +85,7 @@ function AiRows({ ais, primary }: { ais: Ais; primary: SetupAi | null }) {
               {problem && !running && s.info && (!mine || problem === 'old-version') && <div className="hint">{a.info!.hint}{!mine && DOCS[a.id] && problem !== 'login' && <> <a href={DOCS[a.id]} target="_blank" rel="noreferrer">설치 안내</a></>}</div>}
               {problem === 'failed' && mine && <div className="hint">{failedHint(a)}</div>}
             </div>
-            <div className="s-acts"><AiButton ai={a} primary={primary === a.id} /></div>
+            <div className="s-acts"><AiButton ai={a} primary={primary.some((id) => id === a.id)} /></div>
             <AiMore ai={a} />
           </li>
         );
@@ -123,7 +123,7 @@ export function StartPage({ ais, menu, onAdd, onAdded }: { ais: Ais; menu: React
           <div className="s-head"><h2 id="s-ai">1. AI 연결하기</h2><Recheck ais={ais} /></div>
           <p className="muted">둘 중 하나만 있으면 된다. 나머지는 나중에 설정에서 더할 수 있다.</p>
           {ais.error && <p className="error" role="alert">AI 상태를 확인하지 못했다. {ais.error}</p>}
-          <AiRows ais={ais} primary={next === 'folder' ? null : next} />
+          <AiRows ais={ais} primary={next === 'folder' ? [] : next} />
         </section>
         <section aria-labelledby="s-folder">
           <h2 id="s-folder">2. 폴더 고르기</h2>
@@ -146,7 +146,7 @@ export function AiSettings({ ais }: { ais: Ais }) {
     <>
       <div className="title-row plist-head"><h1>AI 연결</h1><Recheck ais={ais} /></div>
       {ais.error && <p className="error" role="alert">AI 상태를 확인하지 못했다. {ais.error}</p>}
-      <div className="narrow"><AiRows ais={ais} primary={null} /></div>
+      <div className="narrow"><AiRows ais={ais} /></div>
       <div className="narrow">
         <h2>함께 쓰는 프로그램</h2>
         <ul className="s-rows" aria-label="함께 쓰는 프로그램">

@@ -19,6 +19,11 @@ describe('목록과 고른 AI', () => {
     const [a] = seenList(JSON.stringify([{ id: 'codex', name: 'Codex', effortSelect: true, models: [{ id: 'm', label: 'M', isDefault: true, efforts: ['low'] }, { id: 'n' }] }]));
     expect([a.models.map((m) => m.id), a.effortSelect, a.info]).toEqual([['m'], true, null]);
   });
+  it('고른 적이 없으면 바로 쓸 수 있는 AI, 골랐으면 지금 안 돼도 그것', () => {
+    const bad = (id: string, problem: ProviderInfo['problem']) => ai(id, {}, { problem });
+    const l = [bad('claude', 'not-installed'), ai('codex')];
+    expect([pickAi(l, '').id, pickAi(l, 'claude').id, pickAi([bad('claude', 'login'), bad('codex', 'login')], '').id]).toEqual(['codex', 'claude', 'claude']);
+  });
   it('없어진 AI 를 골라 뒀으면 첫 번째', () => { const l = [ai('claude'), ai('codex')]; expect([pickAi(l, 'codex').id, pickAi(l, '사라짐').id, pickAi(l, '').id]).toEqual(['codex', 'claude', 'claude']); });
   it('이름: Claude 는 줄여서, 나머지는 서버가 준 이름, 없으면 id', () => { expect([aiName('claude', 'Claude Code'), aiName('codex', 'Codex'), aiName('my-ai')]).toEqual(['Claude', 'Codex', 'my-ai']); });
 });
@@ -104,6 +109,8 @@ describe('그리기', () => {
     expect([meterName('Codex', '5시간'), meterName('Codex', 'codex 주간')]).toEqual(['Codex 5시간', 'codex 주간']);
     const draw = (l: Record<string, ProviderLimits>) => renderToStaticMarkup(createElement(LimitsBar, { limits: null, others: l, ais: ais([ai('claude'), ai('codex')]) }));
     expect(draw({})).not.toContain('limit-codex');
+    expect(draw({})).toContain('Claude 한도');
+    expect(renderToStaticMarkup(createElement(LimitsBar, { limits: null, others: {}, ais: ais([ai('claude', {}, { problem: 'not-installed' }), ai('codex')]) }))).not.toContain('Claude 한도'); // 안 깔린 AI 의 한도는 말하지 않는다
     expect(draw({ codex: lim(null, 'ok') })).toContain('모름');
     expect(draw({ codex: lim(61, 'ok') })).toContain('61%');
   });

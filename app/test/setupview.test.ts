@@ -22,21 +22,24 @@ describe('지금 눌러야 할 것', () => {
   const c = (p: any) => ai('claude', p), x = (p: any) => ai('codex', p);
   it('되는 AI 가 있으면 폴더, 없으면 준비에 가까운 AI, 확인·설치하는 동안은 없다', () => {
     expect(nextStep([c('not-installed'), x(null)], setup())).toBe('folder');
-    expect(nextStep([c('not-installed'), x('not-installed')], setup())).toBe('claude');
-    expect(nextStep([c('not-installed'), x('old-version')], setup())).toBe('codex');
-    expect(nextStep([c('not-installed'), x('login')], setup())).toBe('codex');
+    expect(nextStep([c('not-installed'), x('not-installed')], setup())).toEqual(['claude', 'codex']);          // 하나만 있으면 된다 → 어느 쪽도 먼저 권하지 않는다
+    expect(nextStep([c('not-installed'), x('not-installed')], setup({ job: job({ state: 'failed' }) }))).toEqual(['codex']);
+    expect(nextStep([c('not-installed'), x('not-installed')], setup({ job: job({ state: 'cancelled' }) }))).toEqual(['claude', 'codex']);
+    expect(nextStep([c('not-installed'), x('old-version')], setup())).toEqual(['codex']);
+    expect(nextStep([c('not-installed'), x('login')], setup())).toEqual(['codex']);
     expect(nextStep([c('failed'), x('failed')], setup())).toBe('folder');
-    expect(nextStep([c(undefined), x('login')], setup())).toBeNull();
-    expect(nextStep([c('login'), x('not-installed')], setup({ job: job() }))).toBeNull();
-    expect(nextStep([c('login')], setup({}, { settling: true }))).toBeNull();
-    expect(nextStep([c('login')], setup(null))).toBeNull();
+    expect(nextStep([c(undefined), x('login')], setup())).toEqual([]);
+    expect(nextStep([c('login'), x('not-installed')], setup({ job: job() }))).toEqual([]);
+    expect(nextStep([c('login')], setup({}, { settling: true }))).toEqual([]);
+    expect(nextStep([c('login')], setup(null))).toEqual([]);
     expect(nextStep([c('login'), x('login')], NO_SETUP)).toBe('folder');          // 단추로 할 수 없는 OS
-    expect(nextStep([ai('my-ai', 'login'), x('not-installed')], setup())).toBe('codex');
+    expect(nextStep([ai('my-ai', 'login'), x('not-installed')], setup())).toEqual(['codex']);
     expect(nextStep([], setup())).toBe('folder');
   });
-  it('화면의 주 단추는 언제나 하나까지', () => {
+  it('화면의 주 단추는 한 단계의 것만: 폴더 하나이거나, 똑같이 가까운 AI 들', () => {
     for (const s of [setup(), NO_SETUP, setup({ job: job() }), setup(null)]) for (const a of ['not-installed', 'old-version', 'login', 'failed', null, undefined] as any[]) for (const b of ['not-installed', 'login', null, undefined] as any[]) {
-      expect((start([c(a), x(b)], s).match(/class="btn[^"]* primary/g) ?? []).length, `${a} ${b}`).toBeLessThanOrEqual(1);
+      const html = start([c(a), x(b)], s), n = (html.match(/class="btn[^"]* primary/g) ?? []).length;
+      expect(n, `${a} ${b}`).toBeLessThanOrEqual(a === b && !/class="btn big primary/.test(html) ? 2 : 1);
     }
   });
 });

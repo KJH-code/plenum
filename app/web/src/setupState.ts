@@ -26,13 +26,15 @@ export const hasButtons = (s: Setup, id: string): id is SetupAi => !!s.info?.can
 export const jobOf = (s: Setup, id: string) => (s.info?.job?.tool === id ? s.info.job : null);
 export const isRunning = (s: Setup) => s.info?.job?.state === 'running';
 
-// 첫 화면에서 지금 눌러야 할 것 하나. 되는 AI 가 있으면 폴더, 없으면 준비에 가장 가까운 AI. 확인·설치하는 동안은 없다
-export function nextStep(list: Ai[], s: Setup): 'folder' | SetupAi | null {
+// 첫 화면에서 지금 눌러야 할 것. 되는 AI 가 있으면 폴더, 없으면 준비에 가장 가까운 AI. 확인·설치하는 동안은 없다([]).
+// 똑같이 가까우면 둘 다다: 하나만 돋보이면 구독이 없는 쪽으로 이끌 수 있다. 하다가 안 된 것이 있으면 그것
+export function nextStep(list: Ai[], s: Setup): 'folder' | SetupAi[] {
   if (list.some((a) => a.info && !a.info.problem)) return 'folder';
-  if (!s.info || isRunning(s) || s.settling || !list.every((a) => a.info)) return null;
+  if (!s.info || isRunning(s) || s.settling || !list.every((a) => a.info)) return [];
   for (const p of ['login', 'old-version', 'not-installed']) {
-    const hit = list.find((a) => a.info?.problem === p && hasButtons(s, a.id));
-    if (hit) return hit.id as SetupAi;
+    const near = list.filter((a) => a.info?.problem === p).map((a) => a.id).filter((id): id is SetupAi => hasButtons(s, id));
+    const failed = near.filter((id) => jobOf(s, id)?.state === 'failed');
+    if (near.length) return failed.length ? failed : near;
   }
   return 'folder';
 }

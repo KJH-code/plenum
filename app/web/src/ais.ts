@@ -41,7 +41,8 @@ export function seenList(raw: string): Ai[] {
 const PICKED = 'plenum.chat.ai';
 export const savedAi = () => read(PICKED);
 export const saveAi = (id: string) => write(PICKED, id);
-export const pickAi = (list: Ai[], saved: string): Ai => list.find((a) => a.id === saved) ?? list[0];
+// 고른 적이 없으면 바로 쓸 수 있는 첫 번째. 고른 것이 있으면 지금 안 되더라도 그것(왜 안 되는지 보인다)
+export const pickAi = (list: Ai[], saved: string): Ai => list.find((a) => a.id === saved) ?? list.find((a) => a.info && !a.info.problem) ?? list[0];
 
 // 모델·노력도는 AI 마다 따로. Claude 는 전부터 쓰던 이름 그대로
 const choiceKey = (what: 'model' | 'effort', id: string) => `plenum.chat.${what}${id === CLAUDE ? '' : `.${id}`}`;

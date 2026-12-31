@@ -6,7 +6,7 @@ import { Close } from './icons';
 
 const gitText = (d: Detection) => (!d.exists ? '폴더 없음' : d.git === 'none' ? '아님' : d.git === 'empty' ? '커밋 없음' : `있음 · ${d.branch || '브랜치 없음'}`);
 
-export function AddProject({ onClose, onAdded }: { onClose: () => void; onAdded: () => void }) {
+export function AddProject({ hasKit, onClose, onAdded }: { hasKit: boolean; onClose: () => void; onAdded: () => void }) {
   const [tab, setTab] = useState<'github' | 'local'>('local');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -85,7 +85,7 @@ export function AddProject({ onClose, onAdded }: { onClose: () => void; onAdded:
                     <div><span>CLAUDE.md</span>{found.detection.hasClaudeMd ? '있음' : '없음'}</div>
                     <div><span>.claude/</span>{found.detection.hasClaudeDir ? '있음' : '없음'}</div>
                   </section>
-                  {found.detection.exists && found.detection.git === 'none' && <NotGitNotice />}
+                  {hasKit && found.detection.exists && found.detection.git === 'none' && <NotGitNotice />}
                   {found.detection.exists && found.detection.git === 'none' && found.detection.parentRepo && <ParentRepoNotice parent={found.detection.parentRepo} />}
                   <label className="field">표시 이름
                     <input className="input" value={name} onChange={(e) => setName(e.target.value)} />

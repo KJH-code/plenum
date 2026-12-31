@@ -98,7 +98,8 @@ try {
   assert.deepEqual(await placeholders(page), ['[아무 낱말]', '[이름]']);
   await page.evaluate(() => document.getElementById('fake-ph')!.remove());
   assert.equal(await hash(), `#/project/${encodeURIComponent(proj.id)}/new`, '돌고 있는 채팅이 없는데 새 세션 주소가 아니다');
-  await page.getByText('git이 아니라서 절약~극한 모드는 끝까지 못 간다').waitFor(T);
+  // 모드 이야기는 jh-kit 을 쓰는 사람에게만 한다
+  assert.equal(await page.getByText('git이 아니라서 절약~극한 모드는').count(), 0, 'kit 레포가 없는데 모드 안내가 있다');
 
   // ── (1) 01 녹화: 질문 → 허용 → 이 세션 동안 허용 → 거부+이유 ──
   await sendText('시작');
@@ -652,6 +653,7 @@ try {
   await putKit(kit.repo);
   await page.reload();
   await startBtn.waitFor(T);
+  await page.getByText('git이 아니라서 절약~극한 모드는 끝까지 못 간다').waitFor(T);
   await ta.fill('할 일');
   await startBtn.click();
   await startBtn.click();
@@ -660,7 +662,7 @@ try {
   await page.reload();
   await page.locator('.c-opts[data-caps=effort]').waitFor(T);
   assert.equal(await startBtn.count(), 0);
-  pass('(p) /jh-kit:start 단추는 kit 레포가 있을 때만, 누르면 글 앞에 한 번만 붙음');
+  pass('(p) /jh-kit:start 단추와 모드 안내는 kit 레포가 있을 때만, 누르면 글 앞에 한 번만 붙음');
 
   // ── (q) 코드 복사 단추, 긴 줄·넓은 표는 칸 안에서만 스크롤 ──
   const qScript = path.join(root, 'code.jsonl');

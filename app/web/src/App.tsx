@@ -169,7 +169,7 @@ function Main() {
       {listOpen && <div className="scrim" role="presentation" onClick={() => closeList()} />}
       <div ref={body} className="body">{main}</div>
       <div className="sr-only" aria-live="polite" data-testid="setup-live">{setup.said}</div>
-      {adding && <AddProject onClose={closeAdd} onAdded={() => { setAdding(false); refreshProjects(); }} />}
+      {adding && <AddProject hasKit={!!versions?.source} onClose={closeAdd} onAdded={() => { setAdding(false); refreshProjects(); }} />}
       {doc && <DocDialog name={doc.name} text={doc.text} onClose={closeDoc} />}
       {toast && (
         <div className={`toast ${toast.kind}`} role={toast.kind === 'error' ? 'alert' : 'status'}>
