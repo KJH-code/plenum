@@ -72,11 +72,11 @@ const GIT_PAGE = 'https://git-scm.com/downloads/win';
 const DOCS: Record<SetupTool, string> = { claude: 'https://code.claude.com/docs/en/setup', codex: 'https://developers.openai.com/codex/cli', git: 'https://git-scm.com/downloads' };
 
 export function installCommand(ai: Ai, env: Env): Command & { env: Env } {
-  const { args, script } = OFFICIAL[ai];
-  return {
-    cmd: powershellExe(env), args: ['-NoProfile', '-NonInteractive', ...args, '-Command', script],
-    env: { ...withoutPsModules(env), ...(ai === 'codex' ? { CODEX_NON_INTERACTIVE: '1' } : {}) }, // 묻지 않게
-  };
+  const { args, script } = OFFICIAL[ai], exe = powershellExe(env);
+  const own: Env = { ...withoutPsModules(env), ...(ai === 'codex' ? { CODEX_NON_INTERACTIVE: '1' } : {}) }; // 묻지 않게
+  // 스크립트는 tar 를 이름으로 부른다. Git·MSYS2 의 tar 가 먼저 잡히면 C:\… 를 다른 컴퓨터의 이름으로 읽고 실패한다 → Windows 의 것이 먼저
+  frontPath(own, path.win32.resolve(exe, '..', '..', '..'));
+  return { cmd: exe, args: ['-NoProfile', '-NonInteractive', ...args, '-Command', script], env: own };
 }
 
 // 줄마다 따로 읽는다: PowerShell 은 콘솔 글자표(한국어 Windows 는 CP949), 설치 프로그램은 UTF-8 로 쓴다. 줄바꿈 바이트는 두 글자표에서 같다

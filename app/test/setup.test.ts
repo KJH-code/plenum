@@ -117,6 +117,12 @@ describe('설치', () => {
     expect([claude.env.CODEX_NON_INTERACTIVE, codex.env.CODEX_NON_INTERACTIVE, env.PSModulePath !== undefined]).toEqual([undefined, '1', true]);
   });
 
+  it('설치 스크립트가 부르는 tar 는 Windows 의 것이다: System32 가 맨 앞. 우리 PATH 는 그대로', () => {
+    const PATH = 'C:\\Git\\usr\\bin;C:\\Windows\\System32;D:\\도구', env = baseEnv(PATH);
+    for (const ai of ['claude', 'codex'] as const) expect(installCommand(ai, env).env.PATH).toBe('C:\\Windows\\System32;C:\\Git\\usr\\bin;D:\\도구');
+    expect(env.PATH).toBe(PATH);
+  });
+
   it('성공: PATH 를 새로 읽고 진짜로 찾아진 뒤에만. 그 폴더가 맨 앞으로 온다', async () => {
     let read = 0;
     const m = make({ script: "console.log('Installation complete!')", env: baseEnv(`${NPM};C:\\Windows\\System32`), disk: [CODEX_EXE, `${NPM}\\codex.cmd`], opts: { registry: async () => { read++; return []; } } });
@@ -340,6 +346,19 @@ describe.runIf(WIN)('진짜 Windows', () => {
     child.stderr.on('data', (d) => { text += d; });
     expect(await new Promise((r) => child.once('close', r)), text).toBe(0);
     expect(text.trim()).toBe('BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD');
+  });
+
+  it('Git 의 tar 가 PATH 앞에 있어도 설치 스크립트는 Windows 의 tar 를 부른다', async () => {
+    const git = tmpDir('git-');
+    fs.copyFileSync(process.execPath, path.join(git, 'tar.exe'));
+    const { PATH, Path, ...rest } = process.env;
+    const c = installCommand('codex', { ...rest, PATH: `${git};${PATH ?? Path}` });
+    const child = spawn(c.cmd, [...c.args.slice(0, -1), '(Get-Command tar).Source'], { env: c.env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let text = '';
+    child.stdout.on('data', (d) => { text += d; });
+    child.stderr.on('data', (d) => { text += d; });
+    expect(await new Promise((r) => child.once('close', r)), text).toBe(0);
+    expect(text.trim()).toMatch(/\\system32\\tar\.exe$/i);
   });
 
   // codex.exe·claude.exe 는 node 복사본. NODE_OPTIONS 로 먼저 읽히는 파일이 무엇으로 불렸는지 적고 끝낸다
