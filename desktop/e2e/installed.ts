@@ -40,7 +40,9 @@ const INSTALL = WIN && process.env.PLENUM_E2E_INSTALL === '1';
 // 공식 설치 스크립트가 쓰는 폴더만 영어 이름이다: 압축을 푸는 tar 가 영어 Windows(CI)에서는 한글 경로를 못 읽는다. 한국어 Windows 는 노트북에서 본다
 const plain = INSTALL ? fs.mkdtempSync(path.join(process.env.RUNNER_TEMP ?? os.homedir(), 'plenum-install-')) : root;
 const cfgDir = path.join(root, '설정'), project = path.join(root, '내 프로젝트'), codexHome = path.join(plain, 'codex-home');
-for (const d of [cfgDir, project, codexHome]) fs.mkdirSync(d);
+// 임시 폴더는 CODEX_HOME 의 밖이다: 안이면 codex 가 --version 에도 경고를 찍고, PowerShell 5.1 의 설치 스크립트가 그것을 실패로 본다
+const plainTemp = path.join(plain, 'temp');
+for (const d of [cfgDir, project, codexHome, plainTemp]) fs.mkdirSync(d);
 const progDir = WIN ? path.join(root, '플레넘 프로그램') : path.join(out, 'linux-unpacked');
 const exe = path.join(progDir, WIN ? 'Plenum.exe' : 'plenum');
 const setup = path.join(out, `Plenum-Setup-${version}.exe`);
@@ -69,7 +71,7 @@ function appEnv(): NodeJS.ProcessEnv {
   const drop = /^(NODE_.*|ELECTRON_.*|PLENUM_.*|OPENAI_API_KEY|CODEX_.*|ANTHROPIC_.*|no_proxy)$/i;
   for (const [k, v] of Object.entries(process.env)) if (!drop.test(k) && k.toUpperCase() !== 'PATH') env[k] = v;
   const dirs = (process.env.PATH ?? '').split(path.delimiter).filter((d) => d && !absent.some((n) => ['', '.exe', '.cmd'].some((x) => fs.existsSync(path.join(d, n + x)))));
-  return { ...env, PATH: dirs.join(path.delimiter), PLENUM_CONFIG_DIR: cfgDir, PLENUM_PORT: '0', CLAUDE_CONFIG_DIR: path.join(root, 'claude'), CODEX_HOME: codexHome, ...(INSTALL ? { CODEX_RELEASE, TEMP: plain, TMP: plain } : { CODEX_PATH: codex }), NO_BROWSER: '1', NO_PROXY: '127.0.0.1,localhost' };
+  return { ...env, PATH: dirs.join(path.delimiter), PLENUM_CONFIG_DIR: cfgDir, PLENUM_PORT: '0', CLAUDE_CONFIG_DIR: path.join(root, 'claude'), CODEX_HOME: codexHome, ...(INSTALL ? { CODEX_RELEASE, TEMP: plainTemp, TMP: plainTemp } : { CODEX_PATH: codex }), NO_BROWSER: '1', NO_PROXY: '127.0.0.1,localhost' };
 }
 const env = appEnv();
 
