@@ -71,6 +71,7 @@ export interface ChatManager extends ChatRegistry {
   takeUnsent(chatId: string): string[];                // 못 보낸 글을 주고 지운다
   mcpReady(chatId: string): void;                      // 도구 서버가 이 채팅의 initialize 를 받았다 → 비밀 값이 든 파일을 지운다
   emitRun(leaderChatId: string, run: RunInfo): void;   // 맡긴 일의 지금 모양을 지휘하는 채팅에 알린다. 버퍼에는 run.id 마다 마지막 것만 남는다
+  dropRun(leaderChatId: string, runId: string): void;  // 지운 일을 버퍼에서도 뺀다(다시 이어 붙은 화면에 되살아나지 않게)
   setRuns(chatId: string, runs: { active: number; asking: number }): void; // ChatInfo.runs
   shutdownAll(capMs?: number): Promise<void>;          // 모든 채팅 close 병렬, 전체 상한(기본 10초)이 넘으면 트리째 종료
   killAllNow(): void;
@@ -248,6 +249,16 @@ export function chatEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   }
   out.PLENUM_NOTIFY = '0';
   out.PLENUM_APP_DIR = APP_DIR; // 플러그인 스크립트가 $PLENUM_APP_DIR/providers/ 를 읽는다
+  return out;
+}
+
+// 지휘하는 채팅만: 도구 서버(127.0.0.1)로 가는 요청이 회사·학교 프록시로 가지 않게 한다. 있던 값 뒤에 붙인다
+export function withLocalDirect(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
+  const out = { ...env }, had = Object.keys(env).filter((k) => /^no_proxy$/i.test(k));
+  const add = (v: string | undefined) => [...(v?.trim() ? [v.trim()] : []), ...['127.0.0.1', 'localhost'].filter((h) => !(v ?? '').split(/[\s,]+/).includes(h))].join(',');
+  const any = had.map((k) => env[k]).find((v) => v?.trim());
+  if (platform === 'win32') { for (const k of had) delete out[k]; out.NO_PROXY = add(any); return out; } // 대소문자가 다른 이름도 같은 변수다
+  for (const k of ['NO_PROXY', 'no_proxy']) out[k] = add(env[k]?.trim() ? env[k] : any);
   return out;
 }
 
@@ -615,7 +626,7 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
     let child: ChildProcess;
     try {
       child = spawn(cmd.cmd, cmd.args, {
-        cwd: worker?.cwd ?? project.path, env: chatEnv(claudeEnv), stdio: ['pipe', 'pipe', 'pipe'],
+        cwd: worker?.cwd ?? project.path, env: mcpFile ? withLocalDirect(chatEnv(claudeEnv), platform) : chatEnv(claudeEnv), stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true, windowsVerbatimArguments: !!cmd.verbatim, detached: platform !== 'win32',
       });
     } catch (e) { dropFiles(); throw e; }
@@ -623,7 +634,7 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
   }
 
   function launchAcp(project: { path: string }, cfg: ProviderConfig, chatId: string, { model, effort, resume }: Picked, { worker, mcp }: Role): Started {
-    const l = launchFor(cfg, { env: chatEnv(env), platform, chatId });
+    const l = launchFor(cfg, { env: mcp ? withLocalDirect(chatEnv(env), platform) : chatEnv(env), platform, chatId });
     if ('problem' in l) throw new UserError(400, l.hint);
     const cwd = worker?.cwd ?? project.path;
     const sandbox = cfg.sandboxEnv ? sandboxConfig(cfg.sandboxEnv, { env: l.env, platform, dirs: [cwd, project.path] }) : null;
@@ -923,6 +934,7 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
       c.events = c.events.filter((e) => !(e.type === 'run' && e.run.id === run.id));
       emit(c, { type: 'run', run: structuredClone(run) }); // 부른 쪽이 같은 객체를 계속 고쳐도 보낸 것은 그대로
     },
+    dropRun(leaderChatId, runId) { const c = must(leaderChatId); c.events = c.events.filter((e) => !(e.type === 'run' && e.run.id === runId)); },
     setRuns(chatId, runs) { must(chatId).info.runs = { ...runs }; },
   };
 }

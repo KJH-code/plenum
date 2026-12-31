@@ -622,6 +622,14 @@ export function createAcpDriver(o: AcpDriverOptions): AcpDriver {
       case 'tool_call_update': {
         const id = text(u.toolCallId);
         if (!id) return [unknown(raw, 'field', `session/update/${kind}`)];
+        // 우리가 붙인 도구 서버를 어댑터가 못 켰다(codex-acp 2.18.0: 사용자의 설정에 같은 이름의 서버가 있으면 우리 것을 건너뛴다)
+        const down = o.mcpServers?.find((s) => id.startsWith(`mcp_startup.${s.name}.`));
+        if (down) {
+          if (u.status !== 'failed') return [];
+          const why = /already defines/.test(JSON.stringify(u.content ?? ''))
+            ? `${o.provider} 설정에 ${down.name} 이라는 도구 서버가 이미 있어서 Plenum 의 것을 붙이지 못했다. 그 이름을 바꾸고 대화를 다시 연다` : `${o.provider} 가 Plenum 의 도구를 켜지 못했다. 대화를 닫고 다시 연다`;
+          return [unknown(raw, 'field', 'mcp_startup', { notice: `이 대화에서는 다른 AI 에게 일을 맡기지 못한다. ${why}` })];
+        }
         if (replaying) { past.add(u); return []; }
         return onTool(u, id);
       }
