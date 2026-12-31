@@ -130,6 +130,13 @@ describe('맡기기', () => {
     expect((await s.get('/api/projects/p1/chats')).body.map((c: any) => [c.chatId, c.runs])).toEqual([[l.id, { active: 0, asking: 0 }]]);
   });
 
+  it('프로세스가 끝난 뒤에 거둔다: 끝나는 순간에 쓴 것도 담긴다', async () => {
+    const b = makeBox({ FAKE_ACP_LINGER: '300' }), s = await serve(b);
+    await s.hire();
+    const l = await s.lead(), r = await s.over((await s.give(l.id, [{ atExit: { path: '끝.txt', text: '끝' } }])).id);
+    expect(r.changes!.files).toEqual([{ path: '끝.txt', op: 'add' }]);
+  });
+
   it('바뀐 것이 없으면 복사본 자료까지 지운다', async () => {
     const b = makeBox(), s = await serve(b);
     await s.hire();

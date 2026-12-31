@@ -15,6 +15,7 @@
 //   {update:{...}} {raw:"줄"}  update 나 줄을 그대로 낸다
 //   {wait:ms} {hang:true}      기다린다 / 중단될 때까지 기다린다
 //   {touch:"경로"} {until:"경로"}  빈 파일을 만든다 / 그 파일이 생길 때까지 기다린다(두 워커가 겹쳐 도는지 볼 때)
+//   {atExit:{path,text}}       프로세스가 끝나는 순간에 파일을 쓴다(끝나기 전에 거두면 놓친다)
 //   {write:{path,text}}        묻지 않고 파일을 쓴다(샌드박스 안에서 도는 명령처럼)
 //   {cmd, withdraw:true}       승인 요청을 보냈다가 바로 거둬들인다($/cancel_request)
 //   {error:{code,message}}     턴을 오류로 끝낸다 · {exit:n} 프로세스를 끝낸다
@@ -101,6 +102,7 @@ async function runTurn(s, text) {
     if (st.wait) await Promise.race([new Promise((r) => setTimeout(r, st.wait)), cancelled]);
     if (st.hang) await cancelled;
     if (st.touch) fs.writeFileSync(st.touch, '');
+    if (st.atExit) process.on('exit', () => fs.writeFileSync(st.atExit.path, st.atExit.text));
     if (st.write) { fs.mkdirSync(path.dirname(path.resolve(st.write.path)), { recursive: true }); fs.writeFileSync(st.write.path, st.write.text); }
     while (st.until && !s.stopped && !fs.existsSync(st.until)) await new Promise((r) => setTimeout(r, 10));
     if (st.exit !== undefined) { await writing; process.exit(st.exit); }
