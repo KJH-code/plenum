@@ -53,13 +53,6 @@
      "paths": [
       "/tmp/홍길동/프로젝트/메모.txt",
       "/tmp/홍길동/프로젝트/새.txt"
-     ],
-     "otherChanges": [
-      {
-       "path": "/tmp/홍길동/프로젝트/새.txt",
-       "old": "",
-       "new": "새 파일\n"
-      }
      ]
     },
     "locations": [
@@ -95,12 +88,14 @@
     {
      "path": "/tmp/홍길동/프로젝트/메모.txt",
      "old": "하나\n둘\n셋\n",
-     "new": "하나\n두울\n셋\n"
+     "new": "하나\n두울\n셋\n",
+     "kind": "update"
     },
     {
      "path": "/tmp/홍길동/프로젝트/새.txt",
      "old": "",
-     "new": "새 파일\n"
+     "new": "새 파일\n",
+     "kind": "add"
     }
    ],
    "reason": "이 세션 동안 허용의 뜻: 이 파일들은 다시 묻지 않는다",

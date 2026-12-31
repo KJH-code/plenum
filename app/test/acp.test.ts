@@ -139,6 +139,84 @@ describe('시작', () => {
   });
 });
 
+describe('승인 방식', () => {
+  const RO = 'read-only';
+  const start = (o: Partial<AcpDriverOptions> = {}) => {
+    const x = open({ permissionMode: RO, ...o });
+    x.d.initialize(); x.d.prompt('가'); x.get({ id: 1, result: INIT }); x.d.drain();
+    return x;
+  };
+  const opened = { sessionId: 's1', configOptions: CONFIG, modes: { currentModeId: RO } };
+  it.each([[null, 'session/new'], ['s1', 'session/load']])('세션을 연 직후(resume %s) 같은 값이어도 모델보다 먼저 보낸다', (resume, _method) => {
+    const { d, get } = start({ resume, model: 'b' });
+    expect(get({ id: 2, result: opened })).toEqual([]);
+    expect(d.waiting()).toBe('session/set_mode');
+    expect(d.drain()).toEqual([{ jsonrpc: '2.0', id: 3, method: 'session/set_mode', params: { sessionId: 's1', modeId: RO } }]);
+    expect(get({ id: 3, result: {} })).toEqual([]);
+    expect(d.drain()).toMatchObject([{ method: 'session/set_config_option', params: { value: 'b' } }]);
+    expect(get({ id: 4, result: { configOptions: CONFIG } })).toMatchObject([{ type: 'sessionStarted', permissionMode: RO, mode: RO }]);
+    expect(d.drain()).toMatchObject([{ method: 'session/prompt' }]);
+  });
+  it('session/resume 뿐인 어댑터도 같다', () => {
+    const { d, get } = open({ permissionMode: RO, resume: 's1' });
+    d.initialize(); get({ id: 1, result: { ...INIT, agentCapabilities: { sessionCapabilities: { resume: {} } } } });
+    expect(d.drain()).toMatchObject([{ method: 'session/resume' }]);
+    get({ id: 2, result: {} });
+    expect(d.drain()).toMatchObject([{ method: 'session/set_mode' }]);
+  });
+  it('거절되면 시작하지 않고 글은 못 보낸 글로 남는다', () => {
+    const { d, get } = start();
+    get({ id: 2, result: opened }); d.drain();
+    expect(get({ id: 3, error: { code: -32602, message: 'Invalid params' } })).toMatchObject([{ type: 'turnEnd', startFailed: 'error', text: 'codex 가 승인 방식(read-only)을 정하지 못하게 했다. 묻지 않고 고칠 수 있어서 시작하지 않는다' }]);
+    expect(d.drain()).toEqual([]);
+    expect(d.unsent()).toEqual(['가']);
+  });
+  it('어댑터가 agent 라고 답해도 정한 값이 진실이고, 뒤에 바뀌면 경고 한 번과 새 값을 낸다', () => {
+    const { d, get, update } = start();
+    const config = (v: string) => ({ sessionUpdate: 'config_option_update', configOptions: [...CONFIG, { id: 'mode', category: 'mode', type: 'select', currentValue: v, options: [] }] });
+    get({ id: 2, result: { ...opened, modes: { currentModeId: 'agent' } } }); d.drain();
+    expect(update(config(RO))).toEqual([]);                       // 답보다 먼저 오는 알림
+    expect(get({ id: 3, result: {} })).toMatchObject([{ type: 'sessionStarted', permissionMode: RO }]);
+    const evs = update(config('agent'));
+    expect(notices(evs)).toEqual(['codex 의 승인 방식이 read-only 에서 agent 로 바뀌었다. 묻지 않고 고칠 수 있다']);
+    expect(evs[1]).toMatchObject({ type: 'sessionStarted', permissionMode: 'agent' });
+    expect(update(config('agent'))).toEqual([]);
+    expect(update({ sessionUpdate: 'current_mode_update', currentModeId: 'agent' })).toEqual([]);
+    expect(update({ sessionUpdate: 'current_mode_update', currentModeId: RO })).toMatchObject([{ type: 'sessionStarted', permissionMode: RO }]);
+    expect(notices(update({ sessionUpdate: 'current_mode_update', currentModeId: 'agent-full-access' }))).toHaveLength(1);
+  });
+  it('정하지 않았으면 보내지 않고 어댑터의 값을 알린다', () => {
+    const { d, get } = start({ permissionMode: null });
+    expect(get({ id: 2, result: { ...opened, modes: { currentModeId: 'agent' } } })).toMatchObject([{ type: 'sessionStarted', permissionMode: 'agent' }]);
+    expect(d.drain()).toMatchObject([{ method: 'session/prompt' }]);
+  });
+});
+
+describe('못 보낸 글', () => {
+  it('시작 전·시작 실패 뒤에 받은 글이 남는다', () => {
+    const { d, get } = open();
+    expect(d.unsent()).toEqual([]);
+    d.initialize(); d.prompt('가'); d.prompt('나');
+    expect(d.unsent()).toEqual(['가', '나']);
+    get({ id: 1, error: { code: -1, message: '고장' } });
+    d.prompt('다');
+    expect(d.unsent()).toEqual(['가', '나', '다']);
+    expect(d.drain()).toEqual([]);
+  });
+  it('이미 턴에 보낸 글과, 시작 전에 중단해서 버린 글은 빠진다. 중단 뒤의 글은 남는다', () => {
+    const x = ready();
+    x.d.prompt('밀림');
+    expect(x.d.unsent()).toEqual(['밀림']);
+    x.get({ id: 3, result: { stopReason: 'end_turn' } });
+    expect(x.d.unsent()).toEqual(['밀림']);                        // 보낼 줄을 만들었지만 아직 아무도 안 가져갔다
+    x.d.drain();
+    expect(x.d.unsent()).toEqual([]);
+    const y = open();
+    y.d.initialize(); y.d.prompt('버림'); y.d.interrupt(); y.d.prompt('남김');
+    expect(y.d.unsent()).toEqual(['남김']);
+  });
+});
+
 describe('재생', () => {
   it('session/load 중의 update 는 지난 기록, 답이 온 뒤는 새 이벤트', () => {
     const { d, get, update } = open({ resume: 's1' });
@@ -264,6 +342,20 @@ describe('세션 허용 기억', () => {
     expect(perm(x.ask(6, { kind: 'execute', rawInput: { command: 'touch a.txt', cwd: '/p' }, content: [{ type: 'content', content: { type: 'text', text: 'https access to example.com' } }] }))).toBeDefined();
     expect(perm(x.ask(7, { kind: 'fetch', rawInput: { command: 'touch a.txt', cwd: '/p' } }))).toBeDefined();
   });
+  it('제목이나 보낼 선택지가 다르면 다시 묻는다. 배열과 객체를 헷갈리지 않는다', () => {
+    const go = (first: object, second: object, options = [ONCE, CANCEL]) => {
+      const x = ready();
+      const call = { kind: 'execute', title: 'x' };
+      x.d.answerPermission(perm(x.ask(0, { ...call, ...first }, [ONCE, CANCEL])).requestId, { outcome: 'selected', optionId: 'allow_session' });
+      return perm(x.ask(1, { ...call, ...second }, options));
+    };
+    const rawInput = { command: 'ls', cwd: '/p' };
+    expect(go({ rawInput }, { rawInput })).toBeUndefined();
+    expect(go({ rawInput }, { rawInput, title: 'network access to h' })).toBeDefined();
+    expect(go({ rawInput }, { rawInput }, [{ optionId: 'allow_permissions_turn', name: 'x', kind: 'allow_once' }, CANCEL])).toBeDefined();
+    expect(go({ rawInput: { ...rawInput, x: { a: 1 } } }, { rawInput: { ...rawInput, x: [['a', 1]] } })).toBeDefined();
+    expect(go({ rawInput: { ...rawInput, x: { a: 1, b: 2 } } }, { rawInput: { ...rawInput, x: { b: 2, a: 1 } } })).toBeUndefined();
+  });
   it('폴더를 모르거나 두 값이 다르면 기억을 권하지 않는다', () => {
     const x = ready();
     const a = x.ask(0, { kind: 'execute', rawInput: { command: 'ls' } });
@@ -289,14 +381,18 @@ describe('카드에 보이는 것', () => {
     expect(perm(x.command(1, ['rm', 'a b', "it's", ''])).toolCall.rawInput).toEqual({ command: "rm 'a b' 'it'\\''s' ''", commandArgs: ['rm', 'a b', "it's", ''], cwd: '/p' });
     expect(commandText(['a;b', 'c\nd'])).toBe("'a;b' 'c\nd'");
   });
-  it('입력에 없는 말·앞서 온 diff·못 받은 파일을 빠뜨리지 않는다', () => {
+  it('입력에 없는 말·앞서 온 diff·경로를 빠뜨리지 않는다. diff 의 종류는 _meta.kind, 없으면 oldText null 만 새 파일', () => {
     const x = ready();
     expect(perm(x.ask(0, { kind: 'execute', title: 'socks5 network access to h', rawInput: { cwd: '/p' }, content: [{ type: 'content', content: { type: 'text', text: 'socks5 access to h' } }] })).reason).toBe('socks5 network access to h\nsocks5 access to h');
     x.update({ sessionUpdate: 'tool_call', toolCallId: 'e', kind: 'edit', status: 'in_progress', content: [{ type: 'diff', path: '/p/a', oldText: null, newText: '1' }], locations: [{ path: '/p/a' }, { path: '/p/b' }] });
     const card = perm(x.ask(1, { toolCallId: 'e', title: 'Edit files' }));
-    expect(card.diff).toEqual([{ path: '/p/a', old: '', new: '1' }]);
-    expect(card.toolCall).toMatchObject({ toolName: 'edit', kind: 'edit', rawInput: { paths: ['/p/a', '/p/b'] } });
-    expect(card.reason).toContain('바뀌는 내용을 받지 못했다: /p/b');
+    expect(card.diff).toEqual([{ path: '/p/a', old: '', new: '1', kind: 'add' }]);
+    expect(card.toolCall).toMatchObject({ toolName: 'edit', kind: 'edit', locations: [{ path: '/p/a' }, { path: '/p/b' }] });
+    expect(card.toolCall.rawInput).toEqual({ paths: ['/p/a', '/p/b'] });
+    expect(card.reason).toBeUndefined();
+    let id = 1;
+    const d = (oldText: unknown, kind?: unknown) => perm(x.ask(++id, { kind: 'edit', content: [{ type: 'diff', path: 'a', oldText, newText: '', _meta: kind ? { kind } : null }] }, [ONCE, CANCEL])).diff[0].kind;
+    expect([d('x', 'delete'), d('', 'update'), d('', 'delete'), d(''), d('x', '새 종류'), d(null)]).toEqual(['delete', 'update', 'delete', undefined, undefined, 'add']);
   });
 });
 
@@ -453,6 +549,23 @@ describe('질문', () => {
     expect(e.questions).toEqual([{ question: '어느 것?', header: '머리말', multiSelect: false, options: [{ label: '가', recommended: false }], allowFreeText: true }]);
     expect(x.d.answerQuestion(e.requestId, { action: 'accept', answers: { '어느 것?': '딴것' } })).toMatchObject({ result: { content: { q: 'None of the above', q_note: '딴것' } } });
   });
+  it('형이 안 맞으면 이유를 알려 주고 요청은 그대로 둔다. 필수가 아닌 칸은 비워도 된다', () => {
+    const x = ready();
+    const [e] = ask(x, { yes: { type: 'boolean', title: '할까' }, n: { type: 'integer', title: '몇 개' }, f: { type: 'number', title: '얼마' }, s: { type: 'string', title: '이름' } }, { required: ['yes'] });
+    expect(e.questions.map((q: any) => [q.allowFreeText, q.required])).toEqual([[false, undefined], [true, false], [true, false], [true, false]]);
+    const [yes, n, f, s] = e.questions.map((q: any) => q.question);
+    const why = (answers: Record<string, string>) => x.d.invalidAnswer(e.requestId, answers);
+    expect(why({ [yes]: '응' })).toBe(`${yes}: 예 또는 아니오로 답한다`);
+    expect(why({ [yes]: '예', [n]: '1.5' })).toBe(`${n}: 정수로 쓴다`);
+    expect(why({ [yes]: '예', [n]: '1e999' })).toBe(`${n}: 정수로 쓴다`);
+    expect(why({ [yes]: '예', [f]: '셋' })).toBe(`${f}: 숫자로 쓴다`);
+    expect(why({})).toBe(`${yes}: 답이 필요하다`);
+    expect(why({ [yes]: '아니오', [n]: ' ', [f]: '', [s]: '' })).toBeNull();
+    expect(x.d.invalidAnswer('없음', {})).toBeNull();
+    expect(x.d.answerQuestion(e.requestId, { action: 'accept', answers: { [yes]: '아니오', [n]: ' ', [f]: '-0.5' } })).toMatchObject({ result: { action: 'accept', content: { yes: false, f: -0.5 } } });
+    const [one] = ask(x, { n: { type: 'integer' } });
+    expect(x.d.invalidAnswer(one.requestId, { [one.questions[0].question]: 'x' })).toBe('정수로 쓴다');
+  });
   it('못 그리는 모양은 거절하고 unknown', () => {
     const x = ready();
     for (const p of [{}, { a: { type: 'object' } }, { a: { type: 'array', items: {} } }, { a: { type: 'string', enum: [] } }, { a: { type: 'string', _meta: { codex: { isSecret: true } } } }]) {
@@ -494,7 +607,7 @@ describe('가짜 에이전트와 대화', () => {
   // 카드마다 picks 를 차례로 고르며 글을 차례로 보낸다
   function talk(fake: ReturnType<typeof makeFakeAcp>, cwd: string, prompts: string[], picks: string[], o: Partial<AcpDriverOptions> = {}, env: Record<string, string> = {}) {
     return new Promise<{ events: any[]; d: ReturnType<typeof createAcpDriver>; sid: string | null; code: number | null }>((resolve) => {
-      const d = createAcpDriver({ provider: 'fake', cwd, options: TABLE, appVersion: '0', ...o });
+      const d = createAcpDriver({ provider: 'fake', cwd, options: TABLE, appVersion: '0', permissionMode: 'read-only', ...o });
       const child = spawn(process.execPath, [fake.script], { env: fake.env(env), stdio: ['pipe', 'pipe', 'inherit'] });
       const events: any[] = [];
       let sid: string | null = null, left = prompts.length, buf = Buffer.alloc(0);

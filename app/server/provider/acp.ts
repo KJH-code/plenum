@@ -25,12 +25,15 @@ export interface AcpDriverOptions {
   resume?: string | null;
   model?: string | null;
   effort?: string | null;
+  permissionMode?: string | null;             // 세션을 연 직후 정할 승인 방식(session/set_mode). 거절되면 시작하지 않는다. 없으면 어댑터 기본
   options?: OptionTable | null;
   appVersion: string;
   startTimeoutMs?: number;                    // 시간은 매니저가 잰다(waiting() 으로 문구를 만든다). 드라이버는 쓰지 않는다
 }
 export type AcpDriver = Driver & {
   drain(): unknown[];
+  unsent(): string[];
+  invalidAnswer(requestId: string, answers: Record<string, string>): string | null;
   /** 시작 단계에서 답을 기다리는 요청 이름. 시작이 끝났거나 실패했으면 null */
   waiting(): string | null;
   /** 턴이 도는 중(session/prompt 의 답을 기다린다). 밀린 글을 이어 보냈는지 매니저가 본다 */
@@ -56,7 +59,7 @@ const REQUEST_CANCELLED = -32800;
 const OUTPUT_MAX = 2000;
 const KINDS = new Set<string>(['read', 'edit', 'delete', 'move', 'search', 'execute', 'think', 'fetch', 'other']);
 // 알지만 화면에 쓰지 않는 update
-const QUIET = new Set(['available_commands_update', 'agent_thought_chunk', 'plan', 'usage_update', 'current_mode_update']);
+const QUIET = new Set(['available_commands_update', 'agent_thought_chunk', 'plan', 'usage_update']);
 
 // 배열로 온 명령을 사람이 읽을 글자로: 안전한 글자만 있으면 그대로, 아니면(빈 인자 포함) 작은따옴표로 감싼다. 인자 경계가 보인다
 export function commandText(args: string[]): string {
@@ -66,7 +69,7 @@ const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.length > 
 
 function canonical(v: unknown): unknown {
   if (Array.isArray(v)) return v.map(canonical);
-  if (isObj(v)) return Object.keys(v).sort().map((k) => [k, canonical(v[k])]);
+  if (isObj(v)) return { entries: Object.keys(v).sort().map((k) => [k, canonical(v[k])]) }; // 배열과 겹치지 않게 감싼다
   return v;
 }
 
@@ -101,7 +104,7 @@ function windowLabel(w: unknown): string | null {
 }
 
 // ── 도구 ──────────────────────────────────────────────
-interface Diff { path: string; old: string; new: string }
+type Diff = NonNullable<PermissionRequestEvent['diff']>[number];
 interface Tool {
   id: string; kind: ToolKind; name: string | null; title: string | null; rawInput: unknown;
   diffs: Diff[]; texts: string[]; paths: string[]; cwd: string | null; cwdConflict: boolean;
@@ -110,6 +113,13 @@ interface Tool {
 const newTool = (id: string): Tool => ({
   id, kind: 'other', name: null, title: null, rawInput: undefined, diffs: [], texts: [], paths: [], cwd: null, cwdConflict: false, stream: '', rawOutput: undefined, started: false,
 });
+
+// codex 는 _meta.kind 로 알려 준다. 없으면 oldText 가 비었을 때(null)만 안다 — ACP 의 새 파일 표시
+function diffKind(x: Obj): Diff['kind'] {
+  const kind = isObj(x._meta) ? x._meta.kind : undefined;
+  if (kind === 'add' || kind === 'update' || kind === 'delete') return kind;
+  return x.oldText === null || x.oldText === undefined ? 'add' : undefined;
+}
 
 // tool_call·tool_call_update·승인 요청의 toolCall 을 합친다. 온 칸만 바꾼다(content·locations 는 ACP 규칙대로 통째로 바뀐다)
 // addInput: 승인 요청은 입력의 일부만 다시 보낼 수 있다 → 앞서 받은 칸도 남겨 카드에 보인다
@@ -123,7 +133,10 @@ function mergeTool(t: Tool, u: Obj, addInput = false): void {
   if (Array.isArray(u.content)) {
     const c = u.content.filter(isObj);
     t.texts = c.filter((x) => x.type === 'content' && isObj(x.content) && typeof x.content.text === 'string').map((x) => x.content.text);
-    const diffs = c.filter((x) => x.type === 'diff' && typeof x.path === 'string').map((x) => ({ path: x.path, old: str(x.oldText) ?? '', new: str(x.newText) ?? '' }));
+    const diffs = c.filter((x) => x.type === 'diff' && typeof x.path === 'string').map((x): Diff => {
+      const kind = diffKind(x);
+      return { path: x.path, old: str(x.oldText) ?? '', new: str(x.newText) ?? '', ...(kind ? { kind } : {}) };
+    });
     if (diffs.length) t.diffs = diffs;        // 끝 갱신에 결과 글만 와도 바뀐 내용은 남긴다
   }
   const m = isObj(u._meta) ? u._meta : {};
@@ -171,6 +184,7 @@ const findOption = (opts: unknown[], category: string, ids: string[]): Obj | nul
 };
 const modelOption = (opts: unknown[]) => findOption(opts, 'model', ['model']);
 const effortOption = (opts: unknown[]) => findOption(opts, 'thought_level', ['reasoning_effort']);
+const modeOption = (opts: unknown[]) => findOption(opts, 'mode', ['mode']);
 
 // ── 질문(elicitation form) ────────────────────────────────
 interface Field {
@@ -227,7 +241,7 @@ function fieldsFrom(p: Obj): { fields: Field[]; questions: QuestionEvent['questi
     questions.push({
       question, ...(codex && desc ? { header: desc } : {}), multiSelect: type === 'many',
       options: opts.filter((o) => note === undefined || o.value !== OTHER).map(({ label, description }) => ({ label, ...(description ? { description } : {}), recommended: /\((추천|Recommended)\)/i.test(label) })),
-      allowFreeText: type !== 'boolean',
+      allowFreeText: type !== 'boolean', ...(required.has(name) ? {} : { required: false as const }),
     });
   }
   return fields.length ? { fields, questions } : null;
@@ -247,19 +261,27 @@ function splitLabels(answer: string, labels: string[]): string[] {
   return out;
 }
 
-// 답 → 폼 내용. 칸의 형에 맞출 수 없으면 null
+// 답을 칸의 형에 맞출 수 없는 이유. 맞으면 null
+function invalidField(f: Field, answer: string): string | null {
+  if (!answer.trim()) return f.required ? '답이 필요하다' : null;
+  if (f.type === 'number' && !Number.isFinite(Number(answer))) return '숫자로 쓴다';
+  if (f.type === 'integer' && !Number.isInteger(Number(answer))) return '정수로 쓴다';
+  if (f.type === 'boolean' && answer !== YES && answer !== NO) return '예 또는 아니오로 답한다';
+  return null;
+}
+const answerOf = (f: Field, answers: Record<string, string>) => (own(answers, f.question) ? answers[f.question] : '');
+
+// 답 → 폼 내용. 빈 칸은 뺀다. 칸의 형에 맞출 수 없으면 null
 function contentFrom(fields: Field[], answers: Record<string, string>): Obj | null {
   const out: Obj = {};
   for (const f of fields) {
-    const a = own(answers, f.question) ? answers[f.question] : '';
-    if (!a.trim()) { if (f.required) return null; continue; }
+    const a = answerOf(f, answers);
+    if (invalidField(f, a) !== null) return null;
+    if (!a.trim()) continue;
     const valueOf = (label: string) => f.choices.find((c) => c.label === label)?.value;
     if (f.type === 'text') out[f.name] = a;
-    else if (f.type === 'number' || f.type === 'integer') {
-      const n = Number(a);
-      if (!Number.isFinite(n) || (f.type === 'integer' && !Number.isInteger(n))) return null;
-      out[f.name] = n;
-    } else if (f.type === 'boolean') { if (a !== YES && a !== NO) return null; out[f.name] = a === YES; }
+    else if (f.type === 'number' || f.type === 'integer') out[f.name] = Number(a);
+    else if (f.type === 'boolean') out[f.name] = a === YES;
     else if (f.type === 'many') out[f.name] = splitLabels(a, f.choices.map((c) => c.label)).map((l) => valueOf(l) ?? l);
     else {
       const v = valueOf(a);
@@ -324,7 +346,8 @@ export function createAcpDriver(o: AcpDriverOptions): AcpDriver {
   let sessionId: string | null = null;
   let replaying = false;
   let version: string | null = null;
-  let mode: string | null = null;
+  let mode: string | null = null;              // 지금 승인 방식
+  let modeSet = false;                         // 승인 방식을 정했다. 그 뒤에 바뀌면 알린다
   let config: unknown[] = [];
   let firstModel: string | null = null;        // 우리가 바꾸기 전의 모델 = 기본 모델
   let effortsByModel = new Map<string, string[]>();
@@ -332,7 +355,8 @@ export function createAcpDriver(o: AcpDriverOptions): AcpDriver {
   let rpcN = 0, requestN = 0, messageN = 0;
   const calls = new Map<RpcId, { method: string; done: (raw: Raw, r: { result?: unknown; error?: Obj }) => ProviderEvent[] }>();
   let out: unknown[] = [];
-  const queue: string[] = [];                  // 아직 못 보낸 사용자 글
+  const queue: string[] = [];                  // 아직 못 보낸 사용자 글. 시작에 실패해도 남는다(unsent)
+  let posted: string[] = [];                   // out 에 넣었지만 매니저가 아직 안 가져간 글
   let turn = false;                            // session/prompt 의 답을 기다린다
   let interrupted = false;
   let stopped = 0;                             // 시작이 끝나기 전에 중단을 눌렀을 때 밀려 있던 글 수. 그 글은 보내지 않는다
@@ -383,7 +407,6 @@ export function createAcpDriver(o: AcpDriverOptions): AcpDriver {
     phase = 'failed';
     waitingFor = null;
     replaying = false;
-    queue.length = 0;
     return [{ ...base(), type: 'turnEnd', stopReason: 'error', text: message, deniedCount: 0, rawSubtype, isError: true, startFailed: why }];
   }
   const failWith = (e: Obj) => fail(e.code === AUTH_REQUIRED ? 'login' : 'error', errorText(e), `error/${String(e.code)}`);
@@ -421,8 +444,30 @@ export function createAcpDriver(o: AcpDriverOptions): AcpDriver {
       const x = isObj(m) && typeof m.modelId === 'string' ? /^(.+)\[([^[\]]+)\]$/.exec(m.modelId) : null;
       if (x) effortsByModel.set(x[1], [...(effortsByModel.get(x[1]) ?? []), x[2]]);
     }
-    return setChoice(raw, '모델', modelOption, o.model, () => setChoice(raw, '노력도', effortOption, o.effort, ready));
+    const choose = (raw: Raw) => setChoice(raw, '모델', modelOption, o.model, () => setChoice(raw, '노력도', effortOption, o.effort, ready));
+    const want = o.permissionMode;
+    if (!want) { modeSet = true; return choose(raw); }
+    // 지금 값이 같아 보여도 보낸다: codex 는 config.toml 이 approval_policy = "never" 여도 read-only 라고 답한다
+    step('session/set_mode', { sessionId, modeId: want }, (raw2, r) => {
+      if (r.error?.code === AUTH_REQUIRED) return failWith(r.error);
+      if (r.error) return fail('error', `${o.provider} 가 승인 방식(${want})을 정하지 못하게 했다. 묻지 않고 고칠 수 있어서 시작하지 않는다`, 'error/permission-mode');
+      mode = want;
+      modeSet = true;
+      return choose(raw2);
+    });
+    return [];
   }
+
+  // 정한 뒤에 승인 방식이 바뀌었다: 화면이 지금 값을 알게 시작 이벤트를 다시 내고, 우리가 정한 것이 아니면 경고한다
+  function onMode(raw: Raw, now: string | null): ProviderEvent[] {
+    if (!modeSet || now === null || now === mode) return [];
+    mode = now;
+    return [
+      ...(o.permissionMode && now !== o.permissionMode ? [unknown(raw, 'field', 'session/mode', { notice: `${o.provider} 의 승인 방식이 ${o.permissionMode} 에서 ${now} 로 바뀌었다. 묻지 않고 고칠 수 있다` })] : []),
+      ...(phase === 'ready' ? [started()] : []),
+    ];
+  }
+  const onConfig = (raw: Raw, options: unknown[]): ProviderEvent[] => { config = options; return onMode(raw, str(modeOption(config)?.currentValue)); };
 
   // 거절돼도 채팅은 이어진다(경고만)
   function setChoice(raw: Raw, what: string, find: (opts: unknown[]) => Obj | null, want: string | null | undefined, next: () => ProviderEvent[]): ProviderEvent[] {
@@ -433,18 +478,18 @@ export function createAcpDriver(o: AcpDriverOptions): AcpDriver {
     if (opt.currentValue === want) return next();
     step('session/set_config_option', { sessionId, configId: opt.id, value: want }, (raw2, r) => {
       if (r.error) return [unknown(raw2, 'field', 'session/set_config_option', { notice: `${o.provider} 가 ${what} ${want} 을(를) 거절했다.${now()}` }), ...next()];
-      if (isObj(r.result) && Array.isArray(r.result.configOptions)) config = r.result.configOptions;
-      return next();
+      return [...(isObj(r.result) && Array.isArray(r.result.configOptions) ? onConfig(raw2, r.result.configOptions) : []), ...next()];
     });
     return [];
   }
 
+  const started = (): ProviderEvent => ({
+    ...base(), type: 'sessionStarted', sessionId: sessionId ?? '', model: str(modelOption(config)?.currentValue), mode, resumed: !!o.resume, version, permissionMode: mode,
+  });
   function ready(): ProviderEvent[] {
     phase = 'ready';
     waitingFor = null;
-    const evs: ProviderEvent[] = [{
-      ...base(), type: 'sessionStarted', sessionId: sessionId ?? '', model: str(modelOption(config)?.currentValue), mode, resumed: !!o.resume, version, permissionMode: mode,
-    }];
+    const evs: ProviderEvent[] = [started()];
     if (stopped) {
       queue.splice(0, stopped);
       stopped = 0;
@@ -456,7 +501,10 @@ export function createAcpDriver(o: AcpDriverOptions): AcpDriver {
 
   // ── 턴 ──
   function next() {
-    if (phase === 'ready' && !turn && queue.length) out.push(promptCall(queue.shift()!));
+    if (phase !== 'ready' || turn || !queue.length) return;
+    const t = queue.shift()!;
+    posted.push(t);
+    out.push(promptCall(t));
   }
   function promptCall(t: string) {
     turn = true;
@@ -574,8 +622,9 @@ export function createAcpDriver(o: AcpDriverOptions): AcpDriver {
       }
       case 'config_option_update':
         if (!Array.isArray(u.configOptions)) return [unknown(raw, 'field', 'session/update/config_option_update')];
-        config = u.configOptions;
-        return [];
+        return onConfig(raw, u.configOptions);
+      case 'current_mode_update':
+        return onMode(raw, str(u.currentModeId));
       case 'session_info_update': {
         const e = isObj(u._meta) && isObj(u._meta.codex) ? u._meta.codex.error : null;
         if (isObj(e) && text(e.message)) lastError = [e.message, text(e.additionalDetails)].filter(Boolean).join(' — ');
@@ -630,29 +679,26 @@ export function createAcpDriver(o: AcpDriverOptions): AcpDriver {
       evs.push(...startTool(s));
     }
 
-    let input = inputOf(t);
+    const input = inputOf(t);
     const rawCommand = isObj(t.rawInput) ? t.rawInput.command : undefined;
     const command = isObj(input) ? text(input.command) : null;
     const inputCwd = isObj(t.rawInput) ? text(t.rawInput.cwd) : null;
     const cwd = t.cwdConflict || (inputCwd !== null && t.cwd !== null && inputCwd !== t.cwd) ? null : inputCwd ?? t.cwd;
 
-    // 카드는 입력과 첫 diff 만 그린다 → 나머지 diff 는 입력에 넣고, 입력에 없는 말(네트워크 주소 등)은 설명에 넣는다
-    if (t.diffs.length > 1) input = { ...(isObj(input) ? input : { input }), otherChanges: t.diffs.slice(1) };
-    const blind = [...new Set(t.paths)].filter((x) => !t.diffs.some((d) => d.path === x));
+    // 입력에 없는 말(네트워크 주소 등)은 설명에 넣는다
     const say = (s: string) => { const w = o.options?.words; return w && own(w, s) && typeof w[s] === 'string' ? w[s] : s; };
     const notes: (string | null)[] = [
       command === null && isObj(input) && input.title !== t.title && t.title !== null ? say(t.title) : null,
       command !== null && t.title !== null && !command.includes(t.title) ? t.title : null,
       ...t.texts,
-      t.kind === 'edit' && !hasInput(t.rawInput) && (blind.length || !t.diffs.length) ? `바뀌는 내용을 받지 못했다${blind.length ? `: ${blind.join(', ')}` : ''}` : null,
       allowNote,
       session !== null && sessionName ? `이 세션 동안 허용의 뜻: ${say(sessionName)}` : null,
       allow === null ? '한 번만 허용하는 선택지가 없어 Plenum 에서는 허용할 수 없다' : null,
     ];
 
-    // Plenum 이 기억하는 세션 허용: 어댑터에 세션 선택지가 없고, 명령과 폴더를 알 때만. 종류·명령 원문·폴더와 함께 온 나머지 입력·설명까지 모두 같아야 한다
+    // Plenum 이 기억하는 세션 허용: 어댑터에 세션 선택지가 없고, 명령과 폴더를 알 때만. 종류·명령 원문·폴더와 함께 온 나머지 입력·제목·설명, 대신 보낼 선택지까지 모두 같아야 한다
     const key = session === null && allow !== null && t.kind === 'execute' && cwd !== null && (text(rawCommand) !== null || isStrings(rawCommand))
-      ? JSON.stringify([t.kind, rawCommand, cwd, canonical(t.rawInput), t.texts, t.paths, t.diffs]) : null;
+      ? JSON.stringify([t.kind, rawCommand, cwd, canonical(t.rawInput), t.title, t.texts, t.paths, t.diffs, allow]) : null;
     const requestId = `acp-${++requestN}`;
     const toolCall: PermissionRequestEvent['toolCall'] = {
       toolCallId: toolId, title: t.title ?? toolLabel(nameOf(t), input), kind: t.kind, toolName: nameOf(t), rawInput: input,
@@ -762,7 +808,9 @@ export function createAcpDriver(o: AcpDriverOptions): AcpDriver {
         return [unknown(raw, 'field', null, { thrown: true })];
       }
     },
-    drain() { const x = out; out = []; return x; },
+    drain() { const x = out; out = []; posted = []; return x; },
+    // 시작하기 전에 중단한 글(stopped)은 사용자가 버린 것이다
+    unsent: () => [...posted, ...queue.slice(stopped)],
     waiting: () => waitingFor,
     busy: () => turn,
     history: () => past.items,
@@ -775,9 +823,8 @@ export function createAcpDriver(o: AcpDriverOptions): AcpDriver {
         efforts: effortsByModel.get(c.value) ?? (c.value === opt.currentValue && current ? choicesOf(current).map((x) => x.value) : []),
       }));
     },
-    // 한 번에 한 턴만 보낸다. 시작 전이거나 턴이 도는 중이면 밀어 두고 null
+    // 한 번에 한 턴만 보낸다. 시작 전이거나(실패했어도) 턴이 도는 중이면 밀어 두고 null
     prompt(t: string) {
-      if (phase === 'failed') return null;
       if (phase === 'ready' && !turn && !queue.length) return promptCall(t);
       queue.push(t);
       return null;
@@ -807,6 +854,15 @@ export function createAcpDriver(o: AcpDriverOptions): AcpDriver {
       // ACP 의 거부에는 이유 칸이 없다
       if (a.message?.trim()) reasons.push(`- ${p.label}: ${a.message.trim()}`);
       return select(p.reject);
+    },
+    invalidAnswer(requestId: string, answers: Record<string, string>) {
+      const p = pending.get(requestId);
+      if (!p || p.kind !== 'question' || p.ambiguous) return null;
+      for (const f of p.fields) {
+        const why = invalidField(f, answerOf(f, answers));
+        if (why !== null) return p.fields.length > 1 ? `${f.question}: ${why}` : why;
+      }
+      return null;
     },
     answerQuestion(requestId: string, a: QuestionOutcome) {
       const p = pending.get(requestId);
