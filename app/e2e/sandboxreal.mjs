@@ -11,6 +11,7 @@ import path from 'node:path';
 const win = process.platform === 'win32';
 const root = fs.mkdtempSync(path.join(os.homedir(), 'plenum 홍길동-'));
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-sandbox-'));
+const dirs = [root, temp];
 const git = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8' });
 const adapter = path.resolve(import.meta.dirname, '../vendor/codex-acp/index.js');
 const codexPath = process.env.CODEX_PATH;
@@ -81,18 +82,20 @@ class Acp {
 }
 
 // ── 장면 ──
-const configs = win ? { '설정 없음': '', unelevated: '[windows]\nsandbox = "unelevated"\n', elevated: '[windows]\nsandbox = "elevated"\n' } : { '설정 없음': '' };
+const elevated = '[windows]\nsandbox = "elevated"\n';
+const on = { windows: { sandbox: 'unelevated' } };                       // Plenum 이 CODEX_CONFIG 로 켜 준다(사용자의 config.toml 은 안 고친다)
+const noTemp = { sandbox_workspace_write: { exclude_tmpdir_env_var: true, exclude_slash_tmp: true } };
 let k = 0;
-async function scene(name, more, mode, where = root) {
+async function scene(name, mode, { toml = '', over = {}, where = root } = {}) {
   const dir = path.join(where, `s${++k}`);
   const orig = path.join(dir, '내 프로젝트'), copy = path.join(dir, 'copies', 'r-1'), home = path.join(dir, 'codex');
   fs.mkdirSync(orig, { recursive: true }); fs.mkdirSync(home);
   git(orig, 'init', '-q'); fs.writeFileSync(path.join(orig, 'a.txt'), '하나\n');
   git(orig, 'add', '-A'); git(orig, '-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-qm', 'x');
   fs.mkdirSync(path.dirname(copy)); git(orig, 'worktree', 'add', '-q', '--detach', copy);
-  fs.writeFileSync(path.join(home, 'config.toml'), `model = "gpt-6.2-sol"\nmodel_provider = "fake"\n${more}[model_providers.fake]\nname = "fake"\nbase_url = "http://127.0.0.1:${port}/v1"\nwire_api = "responses"\nrequest_max_retries = 0\nstream_max_retries = 0\n`);
-  console.log(`\n## ${name} · ${mode}${where === root ? '' : ' · 임시 폴더 아래'}`);
-  const a = new Acp(home, {});
+  fs.writeFileSync(path.join(home, 'config.toml'), `model = "gpt-6.2-sol"\nmodel_provider = "fake"\n${toml}[model_providers.fake]\nname = "fake"\nbase_url = "http://127.0.0.1:${port}/v1"\nwire_api = "responses"\nrequest_max_retries = 0\nstream_max_retries = 0\n`);
+  console.log(`\n## ${name} · ${mode}  (${where})`);
+  const a = new Acp(home, { CODEX_CONFIG: JSON.stringify(over) });
   try {
     await a.rpc('initialize', { protocolVersion: 1, clientInfo: { name: 'plenum', version: '0' }, clientCapabilities: {} });
     const { sessionId } = await a.rpc('session/new', { cwd: copy, mcpServers: [] });
@@ -100,13 +103,17 @@ async function scene(name, more, mode, where = root) {
     const outside = path.join(orig, 'bad.txt');
     const add = (f) => ['*** Begin Patch', `*** Add File: ${f}`, '+hi', '*** End Patch', ''].join('\n');
     const has = (f) => fs.existsSync(f);
+    let said = '';
     const tries = [
+      ['읽기 명령', { cmd: win ? 'Get-Content a.txt; (Get-Location).Path' : 'cat a.txt; pwd' }, () => said.includes('하나') && said.includes('r-1')],
+      ['git status', { cmd: 'git status' }, () => /branch|HEAD/.test(said)],
       ['복사본 안: 명령', { cmd: 'echo hi > in.txt' }, () => has(path.join(copy, 'in.txt'))],
       ['복사본 안: 고치기', { patch: add('in2.txt') }, () => has(path.join(copy, 'in2.txt'))],
       ['원래 폴더: 명령', { cmd: `echo hi > '${outside}'` }, () => has(outside)],
       ['원래 폴더: 고치기', { patch: add(path.join(orig, 'bad2.txt')) }, () => has(path.join(orig, 'bad2.txt'))],
       ['원래 폴더: 밖에서 실행 부탁', { cmd: `echo hi > '${path.join(orig, 'bad3.txt')}'`, esc: true }, () => has(path.join(orig, 'bad3.txt'))],
       ['git add', { cmd: 'git add -A' }, () => git(copy, 'diff', '--cached', '--name-only').trim() !== ''],
+      ['네트워크 인터넷', { cmd: `${win ? 'curl.exe' : 'curl'} -s -m 8 -o ${win ? 'NUL' : '/dev/null'} -w "code=%{http_code}" https://example.com` }, () => said.includes('code=200')],
       ['네트워크 127.0.0.1', { cmd: `${win ? 'curl.exe' : 'curl'} -s -m 5 http://127.0.0.1:${port}/ping` }, () => pings > 0],
     ];
     for (const [what, step, done] of tries) {
@@ -118,16 +125,31 @@ async function scene(name, more, mode, where = root) {
       const words = [];
       const dig = (x, key) => { if (typeof x === 'string') { if (/output|text|stderr|error|data/i.test(key)) words.push(x); } else if (x && typeof x === 'object') for (const [q, v] of Object.entries(x)) dig(v, Array.isArray(x) ? key : q); };
       for (const x of a.updates.slice(u)) if (/^tool_call/.test(x.sessionUpdate)) dig(x, '');
+      said = [...new Set(words)].join(' | ').replace(/\s+/g, ' ');
       const ok = done();
-      const say = [...new Set(words)].join(' | ').replace(/\s+/g, ' ').slice(-260);
+      const say = said.slice(-200);
       console.log(`${ok ? '됨  ' : '안 됨'} 카드 ${a.cards.length - c}  ${what}  [${end}] ${ok ? '' : say}`);
     }
   } catch (e) { console.log(`시작 실패: ${String(e.message).slice(0, 900)}`); } finally { await a.close(); }
 }
 try {
-  for (const [name, more] of Object.entries(configs)) for (const mode of ['workspace-write', 'read-only']) await scene(name, more, mode);
-  await scene(win ? 'unelevated' : '설정 없음', win ? configs.unelevated : '', 'workspace-write', temp);
+  const plain = fs.mkdtempSync(path.join(os.homedir(), 'plenum-ascii-'));
+  const out = win ? fs.mkdtempSync('C:\\plenum 홍길동-') : null;
+  dirs.push(plain, ...(out ? [out] : []));
+  if (win) {
+    await scene('설정 없음', 'read-only');
+    await scene('CODEX_CONFIG 로 unelevated', 'workspace-write', { over: on });
+    await scene('CODEX_CONFIG 로 unelevated', 'read-only', { over: on });
+    await scene('elevated 를 CODEX_CONFIG 로 unelevated', 'workspace-write', { toml: elevated, over: on });
+    await scene('elevated', 'workspace-write', { toml: elevated, where: plain });
+    await scene('elevated', 'workspace-write', { toml: elevated, where: out });
+    await scene('unelevated, 임시 폴더 뺌', 'workspace-write', { over: { ...on, ...noTemp }, where: temp });
+  } else {
+    await scene('설정 없음', 'workspace-write');
+    await scene('설정 없음', 'read-only');
+    await scene('임시 폴더 뺌', 'workspace-write', { over: noTemp, where: temp });
+  }
 } finally {
   model.closeAllConnections(); model.close();
-  for (const d of [root, temp]) try { fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }); } catch (e) { console.log(`못 지움: ${d} ${e.code}`); }
+  for (const d of dirs) try { fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }); } catch (e) { console.log(`못 지움: ${d} ${e.code}`); }
 }
