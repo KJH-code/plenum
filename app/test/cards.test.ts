@@ -276,7 +276,7 @@ it('Codex 파일 카드: 지움·새로·옮김·고침·모름마다 제목·�
   expect(files([ch('delete', '/p/a.txt')])).toMatch(/a.txt를 지울까\?.*빈 파일이다/);
   expect(files([ch('add', '/p/a.txt', { new: '글' })])).toMatch(/a.txt를 새로 만들까\?.*새로 만듦  \/p\/a.txt.*글/);
   expect(files([ch('add', '/p/a.txt')])).toContain('내용이 비어 있다');
-  expect(files([ch('add', '/p/a.txt', { new: '글', replaces: 'yes' })])).toContain('a.txt에 지금 있는 내용이 없어진다');
+  expect(files([ch('add', '/p/a.txt', { new: '글', replaces: 'yes' })])).toMatch(/a.txt를 덮어쓸까\?.*덮어씀  \/p\/a.txt.*a.txt에 지금 있는 내용이 없어진다/);
   const mv = files([ch('move', '/p/b.txt', { from: '/p/a.txt' })], { paths: ['/p/a.txt', '/p/b.txt'] });
   for (const x of ['a.txt를 b.txt로 옮길까?', '옮김  /p/a.txt → /p/b.txt', '내용은 그대로다']) expect(mv).toContain(x);
   expect(mv).not.toMatch(/비어 있다|그 밖의 입력/);
@@ -314,12 +314,16 @@ it('답한 파일 카드의 한 줄도 하는 일을 말한다. 세션 허용의
 });
 it('허용할 수 없는 요청: 허용 단추가 없고 이유를 한 번만 말한다', () => {
   const why = '한 번만 허용하는 선택지가 없어 Plenum 에서는 허용할 수 없다';
-  const html = render('execute', { command: 'ls' }, { canAllow: false, sessionAllow: true, description: `다른 설명\n${why}` });
+  const html = render('execute', { command: 'ls' }, { canAllow: false, sessionAllow: false, description: `다른 설명\n${why}` });
   const t = textOf(html);
   expect(t.split(why)).toHaveLength(2);
   for (const x of ['다른 설명', '거부만 할 수 있다', '거부…']) expect(t).toContain(x);
   expect(t).not.toMatch(/\|허용\||이 세션 동안/);
   expect(textOf(render('execute', { command: 'ls' }))).toContain('|허용|');
+  // 세션 허용은 된다: 그 단추는 남고 거부만 된다고 하지 않는다
+  const s = textOf(render('execute', { command: 'ls' }, { canAllow: false, sessionAllow: true, description: '한 번만 허용하는 선택지는 없다. 허용하면 이 세션 동안 이어진다' }));
+  expect(s).toMatch(/허용하면 이 세션 동안 이어진다.*\|이 세션 동안 같은 명령 허용\|/);
+  expect(s).not.toMatch(/\|허용\||거부만/);
 });
 it('질문: 예·아니오면 직접 쓰는 칸이 없고, 필수가 아니면 비워도 보낼 수 있다', () => {
   const opts = [{ label: '예', recommended: false }, { label: '아니오', recommended: false }];

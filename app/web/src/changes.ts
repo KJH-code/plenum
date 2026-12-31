@@ -25,21 +25,24 @@ export function shortPair(a: string, b: string): [string, string] {
   return [rest(a, x), rest(b, y)];
 }
 
-const ASK: Record<Change['op'], string> = { delete: '지울까?', add: '새로 만들까?', move: '옮길까?', update: '고칠까?', unknown: '바꿀까?' };
-const DOES: Record<Change['op'], string> = { delete: '지움', add: '새로 만듦', move: '옮김', update: '고침', unknown: '모름' };
+// 화면에서 나누는 일. 있는 파일을 새 내용으로 바꾸는 add 는 덮어쓰기다(없어질 수 있다(maybe)는 새로 만들기)
+type Doing = Change['op'] | 'over';
+const doing = (c: Change): Doing => (c.op === 'add' && c.replaces === 'yes' ? 'over' : c.op);
+const ASK: Record<Doing, string> = { over: '덮어쓸까?', delete: '지울까?', add: '새로 만들까?', move: '옮길까?', update: '고칠까?', unknown: '바꿀까?' };
+const DOES: Record<Doing, string> = { over: '덮어씀', delete: '지움', add: '새로 만듦', move: '옮김', update: '고침', unknown: '모름' };
 
 export function changesTitle(changes: Change[]): string {
-  const files = new Set(changes.map((c) => c.path)).size, [c] = changes;
-  const same = changes.every((x) => x.op === c.op);
-  if (files > 1) return `파일 ${files}개를 ${ASK[same ? c.op : 'unknown']}`;
-  if (same && c.op === 'move') {
+  const files = new Set(changes.map((c) => c.path)).size, [c] = changes, first = doing(c);
+  const ask: Doing = changes.every((x) => doing(x) === first) ? first : 'unknown';
+  if (files > 1) return `파일 ${files}개를 ${ASK[ask]}`;
+  if (ask === 'move') {
     const [from, to] = c.from ? shortPair(c.from, c.path) : ['파일', baseName(c.path)];
     return `${eul(from)} ${ro(to)} ${ASK.move}`;
   }
-  return `${eul(baseName(c.path))} ${ASK[same ? c.op : 'unknown']}`;
+  return `${eul(baseName(c.path))} ${ASK[ask]}`;
 }
 // 파일 하나의 머리 줄
-export const changeLine = (c: Change): string => `${DOES[c.op]}  ${c.op === 'move' ? `${c.from ?? '모르는 곳'} → ` : ''}${c.path}`;
+export const changeLine = (c: Change): string => `${DOES[doing(c)]}  ${c.op === 'move' ? `${c.from ?? '모르는 곳'} → ` : ''}${c.path}`;
 
 // 이름만으로 어느 파일인지 모르면(다른 폴더의 같은 이름) 전체 경로로 부른다
 export function nameIn(changes: Change[], path: string): string {
@@ -67,7 +70,7 @@ export function quietChange(c: Change): string | null {
 }
 // 답한 카드의 한 줄: "지움 a.txt, b.txt · 옮김 c.txt → d.txt"
 export function changesDone(changes: Change[]): string {
-  const by = new Map<Change['op'], string[]>();
-  for (const c of changes) by.set(c.op, [...(by.get(c.op) ?? []), c.op === 'move' && c.from ? shortPair(c.from, c.path).join(' → ') : nameIn(changes, c.path)]);
+  const by = new Map<Doing, string[]>();
+  for (const c of changes) by.set(doing(c), [...(by.get(doing(c)) ?? []), c.op === 'move' && c.from ? shortPair(c.from, c.path).join(' → ') : nameIn(changes, c.path)]);
   return [...by].map(([op, names]) => `${op === 'unknown' ? '바꿈' : DOES[op]} ${names.join(', ')}`).join(' · ');
 }

@@ -41,12 +41,15 @@ export function diffRows(before: string, after: string): DiffRow[] {
   return out;
 }
 
-const LF = /(?:^|[^\r])\n/;   // \r 없는 \n
-// 줄바꿈 문자(CRLF·LF)가 바뀌는지. rows 는 diffRows(before, after). 화면에는 안 보여서 말로 알린다
-export function eolChanged(before: string, after: string, rows: DiffRow[]): boolean {
-  if (!before.includes('\n') || !after.includes('\n')) return false;
-  if (before.includes('\r\n') !== after.includes('\r\n') || LF.test(before) !== LF.test(after)) return true;
-  if (!before.includes('\r\n') || !LF.test(before)) return false;
+const CUT = '⋯';   // 서버가 떨어진 조각 사이에 넣는 줄(server/provider/changes.ts). 파일의 줄이 아니라서 견주지 않는다
+// 줄바꿈 문자(CRLF·LF)가 바뀌는지. rows 는 diffRows(앞, 뒤). 화면에는 안 보여서 말로 알린다
+export function eolChanged(all: DiffRow[]): boolean {
+  const rows = all.filter((r) => !(r.sign === ' ' && r.text === CUT));
+  const kinds = (not: DiffRow['sign']) => [...new Set(rows.flatMap((r) => (r.sign !== not && r.eol !== '' ? [r.eol] : [])))].sort().join();
+  const before = kinds('+'), after = kinds('-');
+  if (!before || !after) return false;
+  if (before !== after) return true;
+  if (!before.includes(',')) return false;
   // 둘이 섞인 파일: 이어진 지움·더함마다 같은 글의 줄, 줄 수가 같으면 같은 차례의 줄끼리 견준다
   for (let i = 0; i < rows.length;) {
     if (rows[i].sign === ' ') { i++; continue; }

@@ -78,6 +78,8 @@ const card = await chat(video, '3화 자막이 말보다 늦게 나와. 맞춰�
   use('t5', 'Bash', cmd), folder, ...ask('t5', 'Bash', cmd, cmd.command), turnEnd()], 'waiting');
 
 const pdir = path.join(fs.realpathSync(root), '물리 시뮬레이션');
+// 서버는 디스크를 보고 고침·새로 만듦을 가른다
+fs.writeFileSync(path.join(pdir, 'pendulum.py'), 'def step(theta, omega, dt):\n    a = -G / L * math.sin(theta)\n    return theta + omega * dt, omega + a * dt\n');
 const codexCard = await codexChat(physics, '감쇠를 넣어줘', [
   { say: '감쇠 계수 `c`를 받아 각속도에 곱한다. 기본값이 0이라 지금 결과는 그대로다.' },
   { edit: [

@@ -54,11 +54,11 @@ export function AiProblem({ ai, ais }: { ai: Ai; ais: Ais }) {
 export function SessionProblem({ lost, ais, looking, onRetry }: { lost: Lost; ais: Ais; looking: boolean; onRetry(): void }) {
   if (lost.kind === 'none') return null;   // 대화 자리가 말한다
   const again: Ais = { ...ais, checking: ais.checking || looking, recheck: onRetry };
-  const one = lost.ais.length === 1 ? ais.of(lost.ais[0]) : null;
+  const one = lost.why.length === 1 && lost.why[0].ai !== null ? ais.of(lost.why[0].ai) : null;
   if (one?.info?.problem) return <AiProblem ai={one} ais={again} />;
   return (
     <div id={PROBLEM_ID} className="notice ai-problem" role="alert" data-testid="session-problem">
-      <div><b>어느 AI의 세션인지 확인하지 못했다</b><div>{lost.message}</div></div>
+      <div><b>어느 AI의 세션인지 확인하지 못했다</b>{[...new Set(lost.why.map((w) => w.message))].map((m) => <div key={m}>{m}</div>)}</div>
       <button type="button" className="btn small" disabled={again.checking} onClick={onRetry}>{again.checking ? '확인하는 중…' : '다시 확인'}</button>
     </div>
   );

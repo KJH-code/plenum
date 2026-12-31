@@ -11,7 +11,7 @@ import { AiMark } from './common';
 import { chatDraft, drafts, NEW_DRAFT, sessionDraft, useDraft } from './drafts';
 import { afterScroll, atBottom, cardScroll, type Follow } from './follow';
 import { clock, LIMIT_WARN, meterName, windowName } from './Limits';
-import { findSession, type Lost } from './lookup';
+import { findSession, settleLost, type Lost } from './lookup';
 import { Markdown } from './Markdown';
 import { bareCommand, EXEC, execKind, kindOf, pastRuns, targetOf, toolParts, type RunInfo } from './toolsum';
 import { leaveChat, takeUnsent } from './unsent';
@@ -465,8 +465,8 @@ export function Chat(props: ChatProps) {
       if (l.again) setTries((t) => t + 1);
     });
   }, [projectId, resumeSid, unknownAi, ais.list, props.listing, tries]);
-  // 모두 없다고 했어도 AI 목록이 확실하지 않으면(확인하는 중·못 받음) 없다고 하지 않는다
-  const lostNow: Lost | null = !unknownAi || !lost ? null : lost.kind === 'unsure' ? lost : ais.error ? { kind: 'unsure', ais: [], message: ais.error } : ais.checking || looking ? null : lost;
+  const settled = unknownAi && lost ? settleLost(lost, ais) : null;
+  const lostNow = settled?.kind === 'none' && looking ? null : settled;   // 다시 찾는 중에는 없다고 하지 않는다
 
   // 이어하기로 시작한 채팅에 다시 붙었으면(목록에서 돌아옴·새로고침) 그 앞 기록도 보인다. title 이 null 이면 이어하기로 시작한 채팅이다
   const attached = target.kind === 'chat' ? props.chats.find((c) => c.chatId === target.chatId && c.title === null && c.sessionId) : undefined;

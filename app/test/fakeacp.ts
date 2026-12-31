@@ -6,6 +6,7 @@
 //   {say:"글"}                 글(한 글자씩 조각)
 //   {cmd:"명령", cwd?}         명령 승인 요청(allow_once·accept_execpolicy_amendment·cancel) → 허용이면 실행한 척하고, 거부면 턴이 cancelled 로 끝난다
 //   {edit:[{path,old,new,kind?,from?,big?}]}  파일 변경 승인 요청(allow_once·allow_for_session·cancel). 승인 방식이 agent·workspace-write·agent-full-access 면 안 묻는다(진짜와 같다)
+//      apply:true 를 함께 주면 허용된 변경을 디스크에 진짜로 한다(없으면 말뿐이다)
 //      kind 가 없으면 old 가 있을 때 update, 없으면 add. from = 옮기기 전 경로. big = 1MB 가 넘어 내용 없이 경로만 온다
 //   {mode:"이름"}              승인 방식을 스스로 바꾼다(config_option_update)
 //   {options:[...], cmd}       승인 선택지를 바꾼다
@@ -118,6 +119,12 @@ async function runTurn(s, text) {
       }
       record(start);
       const ok = (st.edit && s.mode !== 'read-only') || await allowed(call, st.options || (st.cmd ? COMMAND_OPTIONS : FILE_OPTIONS), st.withdraw);
+      if (ok && st.edit && st.apply) for (const e of st.edit) {
+        if (e.kind === 'delete') { fs.unlinkSync(e.path); continue; }
+        if (e.from) fs.renameSync(e.from, e.path);
+        if (e.old) fs.writeFileSync(e.path, fs.readFileSync(e.path, 'utf8').split(e.old).join(e.new || ''));
+        else if (!e.from) fs.writeFileSync(e.path, e.new || '');
+      }
       record({ sessionUpdate: 'tool_call_update', toolCallId, status: ok ? 'completed' : 'failed', ...(ok && st.cmd ? { _meta: { terminal_output_delta: { data: '실행: ' + st.cmd + '\n', terminal_id: toolCallId } } } : {}) });
       if (!ok) return { stopReason: 'cancelled' };
     }

@@ -191,7 +191,7 @@ const isEdit = (e: unknown): e is Record<string, any> => isObj(e) && typeof e.ol
 
 // 줄바꿈 문자는 화면에 안 보인다. 바뀌면 말한다(셸 스크립트는 \r\n 이면 안 돈다)
 function eolNotes(hunks: Hunk[], changes: Change[] | null): string[] {
-  const kinds = hunks.some((h) => eolChanged(h.old, h.new, h.rows)), end = hunks.some((h) => h.old !== '' && h.new !== '' && h.old.endsWith('\n') !== h.new.endsWith('\n'));
+  const kinds = hunks.some((h) => eolChanged(h.rows)), end = hunks.some((h) => h.old !== '' && h.new !== '' && h.old.endsWith('\n') !== h.new.endsWith('\n'));
   const out = [...(kinds ? ['줄바꿈 문자(CRLF·LF)도 바뀐다. 아래 글에서는 안 보인다'] : []), ...(end ? ['마지막 줄 끝의 줄바꿈도 바뀐다. 아래 글에서는 안 보인다'] : [])];
   // 여러 파일이면 어느 파일인지
   return out.length && changes && changes.length > 1 ? [...new Set(changes.flatMap((c) => eolNotes([hunk(null, c.old, c.new)], null).map((t) => `${nameIn(changes, c.path)}: ${t}`)))] : out;
@@ -449,7 +449,7 @@ function PermissionCardView({ card, resolved, cwd, onReply, ai, denyNote }: Perm
   const [reason, setReason] = useState('');
   const v = useMemo(() => viewOf(card), [card]);   // 글을 칠 때마다 다시 그려지는 카드라 긴 변경을 매번 견주지 않는다
   const canAllow = card.canAllow !== false;
-  const canSession = canAllow && (card.sessionAllow ?? (card.remembers === true || card.sessionRules.length > 0));
+  const canSession = card.sessionAllow ?? (card.remembers === true || card.sessionRules.length > 0);
   const scope = sessionScope(card, ai);
   const meta = v.local ? whereText(card, cwd) : null;
   const hidden = useMemo(() => [v.title, v.body, ...v.files, v.cell, v.source, v.desc, meta, ...v.notes, ...[...v.others, ...v.folded].flatMap((o) => [o.name, o.value]), ...v.hunks.flatMap((h) => [h.head, h.old, h.new]), ...card.sessionRules.map(ruleText)]
@@ -484,7 +484,7 @@ function PermissionCardView({ card, resolved, cwd, onReply, ai, denyNote }: Perm
       <span className="c-title"><Safe text={v.title} /></span>
       {warn}
       <What v={v} />
-      {!canAllow && <p className="c-line warn" data-testid="no-allow"><Mark kind="warn" /><span>{NO_ALLOW}. 거부만 할 수 있다</span></p>}
+      {!canAllow && !canSession && <p className="c-line warn" data-testid="no-allow"><Mark kind="warn" /><span>{NO_ALLOW}. 거부만 할 수 있다</span></p>}
       {canSession && scope.list.length > 0 && <Scope list={scope.list} star={scope.star} />}
       {meta && <span className="c-meta"><Safe text={meta} /></span>}
       <div className="c-acts">

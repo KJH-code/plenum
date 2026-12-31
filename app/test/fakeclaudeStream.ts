@@ -7,6 +7,7 @@
 // 기다리지 않던 interrupt 를 받으면 control_response {still_queued:[]} + result/error_during_execution 을 내고 종료 1.
 // FAKE_STREAM_LOG: 받은 stdin 줄 기록. FAKE_STREAM_ARGS: {args, cwd, sessionEnv, notify(받은 PLENUM_NOTIFY, 없으면 null)} 한 줄. FAKE_STREAM_DELAY_MS: out 줄 간격. 합성 대본 out 줄의 delayMs: 그 줄만 늦게 낸다.
 // --version → FAKE_CLAUDE_VERSION(기본 2.1.323), --help → FAKE_CLAUDE_HELP_EFFORT=0 이면 --effort 줄 없는 도움말, FAKE_CLAUDE_HELP_HOOKS=1 이면 --include-hook-events 줄.
+// FAKE_CLAUDE_AUTH=needed: auth status 에 로그인 안 됨이라고 답한다. 없으면 모르는 명령이다(종료 64).
 // out 줄의 __PLENUM_NONCE__ 는 받은 --settings 훅 명령의 nonce 로 바꿔 낸다(합성 대본이 우리 훅 hook_response 를 흉내 낼 때).
 // FAKE_STREAM_WAITS(선택): in 자리에서 기다리기 시작할 때 "<대본 인덱스> <msg.type>", exit 자리에서 stdin 닫힘을 기다리기 시작할 때
 //   "<대본 인덱스> exit" 를 한 줄씩 덧붙인다. 대본 인덱스 = in·out·exit 만 남긴 줄 순서(0부터). 계약 테스트(test/contract/replay.ts)가 쓴다.
@@ -32,6 +33,7 @@ if (args[0] === '--help') {
   console.log(lines.join('\n'));
   process.exit(0);
 }
+if (env.FAKE_CLAUDE_AUTH === 'needed' && args.join(' ') === 'auth status') { console.log(JSON.stringify({ loggedIn: false })); process.exit(1); }
 if (!args.includes('-p')) { console.error('fake claude stream: -p 가 없다'); process.exit(64); }
 if (env.FAKE_STREAM_ARGS) fs.appendFileSync(env.FAKE_STREAM_ARGS, JSON.stringify({ args, cwd: process.cwd(), sessionEnv: [env.CLAUDE_CODE_SESSION_ID || null, env.CLAUDE_CODE_REMOTE_SESSION_ID || null], notify: env.PLENUM_NOTIFY === undefined ? null : env.PLENUM_NOTIFY }) + '\n');
 const hang = env.FAKE_STREAM_HANG === '1';
