@@ -11,6 +11,7 @@ import { UserError } from './errors.ts';
 import type { Launcher } from './open.ts';
 import type { ProjectEntry } from './config.ts';
 import { findProject } from './projects.ts';
+import { claudeCommand } from './provider/config.ts';
 import { terminalCommand } from './terminal.ts';
 
 export interface ActivityDeps {
@@ -61,7 +62,7 @@ export async function handleActivity(ctx: RouteCtx, deps: ActivityDeps): Promise
       if (provider !== 'claude') throw new UserError(400, TERMINAL_CLAUDE_ONLY);
       // 명령부터 만든다 — 못 만들면(400) 채팅은 그대로 둔다
       let t;
-      try { t = terminalCommand({ cwd: p.path, sessionId: d, platform: deps.platform, env: ctx.env, isFile: deps.isFile }); }
+      try { t = terminalCommand({ cwd: p.path, sessionId: d, platform: deps.platform, env: ctx.env, isFile: deps.isFile, claude: claudeCommand(ctx.cfgDir) }); }
       catch (err: any) { throw new UserError(400, err.message); }
       // 같은 세션을 두 프로세스가 이어 쓰지 않게: 채팅을 끝까지 닫은 뒤 띄운다
       let closedChat = false;

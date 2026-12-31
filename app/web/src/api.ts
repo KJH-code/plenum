@@ -1,5 +1,6 @@
-import type { CardReply, Change, ChatInfo, HiredWorker, Limits, ProjectActivity, ProjectSessions, ProviderInfo, ProviderLimits, RunInfo, TranscriptItem } from '../../server/chatTypes';
+import type { CardReply, Change, ChatInfo, HiredWorker, Limits, ProjectActivity, ProjectSessions, ProviderInfo, ProviderLimits, RunInfo, SetupInfo, SetupTool, TranscriptItem } from '../../server/chatTypes';
 export type * from '../../server/chatTypes';
+import { desktop } from './desktop';
 
 // 서버 API. 모든 요청에 X-Plenum 헤더를 붙인다 (바꾸는 요청과 부작용 있는 GET /api/kit/remote 는 서버가 없으면 거부).
 export interface Detection {
@@ -69,7 +70,7 @@ export interface InstallState {
 }
 
 // 서버가 꺼져 있을 때(fetch 자체가 던짐: "Failed to fetch"·"NetworkError…"·"Load failed") 화면 곳곳이 같은 문구를 보이게
-export const SERVER_DOWN = 'Plenum 서버가 꺼져 있음 — 터미널에서 다시 켜기';
+export const SERVER_DOWN = desktop ? 'Plenum이 멈췄다. 껐다 켠다' : 'Plenum 서버가 꺼져 있음 — 터미널에서 다시 켜기';
 export class ServerDownError extends Error {
   constructor() { super(SERVER_DOWN); this.name = 'ServerDownError'; }
 }
@@ -148,6 +149,11 @@ export const api = {
   caps: () => call<ClaudeCaps>('GET', '/api/claude/capabilities'),
   // 쓸 수 있는 AI. 서버가 30초 기억한다. fresh 면 새로 본다
   providers: (fresh = false) => call<{ providers: ProviderInfo[]; warnings?: string[] }>('GET', `/api/providers${fresh ? '?fresh=1' : ''}`),
+  // 설치·로그인 단추(Windows)
+  setup: () => call<SetupInfo>('GET', '/api/setup'),
+  setupInstall: (tool: SetupTool) => call<SetupInfo>('POST', '/api/setup/install', { tool }),
+  setupCancel: () => call<{ ok: true }>('POST', '/api/setup/cancel'),
+  setupLogin: (ai: 'claude' | 'codex') => call<{ ok: true }>('POST', '/api/setup/login', { ai }),
   limits: () => call<{ limits: Limits | null; providers: Record<string, ProviderLimits> }>('GET', '/api/limits'),
   allSessions: () => call<{ projects: ProjectSessions[]; loading?: string[] }>('GET', '/api/sessions'),
   transcript: (id: string, sid: string, provider?: string) => call<TranscriptItem[]>('GET', `${P(id)}/sessions/${encodeURIComponent(sid)}/transcript${provider ? `?provider=${encodeURIComponent(provider)}` : ''}`),

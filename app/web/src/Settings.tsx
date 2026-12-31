@@ -5,11 +5,12 @@ import { GitBadges, subtitle, VersionBar } from './common';
 import { Helpers } from './Helpers';
 import { href } from './route';
 import { InstallPanel } from './InstallPanel';
+import { AiSettings } from './Setup';
 import { ProjectMenu, type ProjectHost } from './ProjectMenu';
 import { Workers, type Drafts } from './WorkerEdit';
 
 const CATS: [id: string, label: string][] = [
-  ['general', '일반'], ['projects', '프로젝트'], ['helpers', '맡길 AI'], ['kit', 'kit'], ['workers', 'kit 워커'],
+  ['general', '일반'], ['projects', '프로젝트'], ['ai', 'AI 연결'], ['helpers', '맡길 AI'], ['kit', 'kit'], ['workers', 'kit 워커'],
 ];
 
 export function SettingsPage({ cat: wanted, onChanged, versions, refreshVersions, drafts, setDrafts, projects, host, onAdd, menu, ais, limits, aiLimits }: {
@@ -40,6 +41,7 @@ export function SettingsPage({ cat: wanted, onChanged, versions, refreshVersions
         {error && <p className="error">{error}</p>}
         {cat === 'general' && settings && <General s={settings} save={save} />}
         {cat === 'projects' && <Projects projects={projects} host={host} onAdd={onAdd} />}
+        {cat === 'ai' && <AiSettings ais={ais} />}
         {cat === 'helpers' && <Helpers ais={ais} limits={limits} aiLimits={aiLimits} />}
         {cat === 'kit' && settings && <KitSettings s={settings} save={save} v={versions} refreshVersions={refreshVersions} />}
         {cat === 'workers' && settings && <Workers kitPath={settings.kitRepoPath} versions={versions} refreshVersions={refreshVersions} drafts={drafts} setDrafts={setDrafts} />}

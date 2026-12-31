@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, type Detection } from './api';
 import { NotGitNotice, ParentRepoNotice } from './common';
+import { desktop } from './desktop';
 import { Close } from './icons';
 
 const gitText = (d: Detection) => (!d.exists ? '폴더 없음' : d.git === 'none' ? '아님' : d.git === 'empty' ? '커밋 없음' : `있음 · ${d.branch || '브랜치 없음'}`);
@@ -24,9 +25,12 @@ export function AddProject({ onClose, onAdded }: { onClose: () => void; onAdded:
     return () => window.removeEventListener('keydown', onKey);
   }, [busy, onClose]);
 
-  const inspect = async () => {
+  const inspect = async (dir = path) => {
     setError(null); setFound(null);
-    try { const r = await api.inspect(path); setFound(r); setName(r.name); } catch (e: any) { setError(e.message); }
+    try { const r = await api.inspect(dir); setFound(r); setName(r.name); } catch (e: any) { setError(e.message); }
+  };
+  const pick = async () => {
+    try { const dir = await desktop!.pickFolder(); if (dir) { setPath(dir); await inspect(dir); } } catch (e: any) { setError(e.message); }
   };
   const checkUrl = async (u: string) => {
     setUrl(u); setTarget(null); setError(null);
@@ -44,6 +48,15 @@ export function AddProject({ onClose, onAdded }: { onClose: () => void; onAdded:
 
   const canSubmit = !busy && (tab === 'local' ? !!found && found.detection.exists : !!target && !target.exists);
 
+  const byHand = (
+    <div className="form-row">
+      <label className="field">폴더 경로
+        <input className="input mono" value={path} onChange={(e) => { setPath(e.target.value); setFound(null); }}
+          onKeyDown={(e) => { if (e.key === 'Enter') void inspect(); }} placeholder="C:\Users\…\프로젝트 폴더" />
+      </label>
+      <button type="button" className="btn" onClick={() => void inspect()} disabled={!path.trim()}>확인</button>
+    </div>
+  );
   return (
     <div className="dialog-backdrop" role="presentation">
       <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="add-title">
@@ -58,14 +71,12 @@ export function AddProject({ onClose, onAdded }: { onClose: () => void; onAdded:
         <div className="dbody">
           {tab === 'local' ? (
             <>
-              <div className="form-row">
-                <label className="field">폴더 경로
-                  <input className="input mono" value={path} onChange={(e) => { setPath(e.target.value); setFound(null); }}
-                    onKeyDown={(e) => { if (e.key === 'Enter') inspect(); }} placeholder="C:\Users\…\프로젝트 폴더" />
-                </label>
-                <button type="button" className="btn" onClick={inspect} disabled={!path.trim()}>확인</button>
-              </div>
-              <span className="hint">폴더 선택 창(찾아보기)은 데스크톱 앱으로 포장할 때 생긴다. 지금은 경로를 붙여 넣는다.</span>
+              {desktop ? (
+                <>
+                  <div className="row-wrap"><button type="button" className="btn" onClick={() => void pick()} disabled={busy}>폴더 고르기</button>{found && <span className="mono hint">{found.path}</span>}</div>
+                  <details><summary className="hint">경로를 직접 적기</summary>{byHand}</details>
+                </>
+              ) : byHand}
               {found && (
                 <>
                   <section aria-label="감지 결과" className="detect">

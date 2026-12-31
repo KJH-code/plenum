@@ -17,7 +17,7 @@ const CACHE_MS = 30000;
 const KILL_GRACE_MS = 2000;  // runProbe 가 시간 초과 뒤 파이프를 기다리는 시간
 const MAX_LINE = 1024 * 1024;
 
-export interface DetectOptions { cfgDir?: string; env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform; timeoutMs?: number }
+export interface DetectOptions { cfgDir?: string; env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform; timeoutMs?: number; beforeFresh?: () => Promise<void> } // beforeFresh: 새로 확인하기 전에 할 일(방금 깔린 프로그램의 PATH 읽기)
 type Found = Omit<ProviderInfo, 'models' | 'effortSelect'> & { effort: boolean | null }; // effort null = 모델 목록을 보고 정한다
 
 // ── 받아 둔 모델 목록 (<설정 폴더>/provider-models.json, { [id]: { receivedAt, models } }) ──
@@ -180,7 +180,8 @@ export function createProviders(o: DetectOptions = {}) {
   let next: Promise<Result> | null = null;  // 도는 확인이 끝나면 이어서 할 fresh 확인
   const probes = createProbes();
 
-  async function run(): Promise<Result> {
+  async function run(fresh: boolean): Promise<Result> {
+    if (fresh) await o.beforeFresh?.();
     const { providers, warnings } = loadProviders(cfgDir);
     const list = await Promise.all(providers.map(async (cfg) => ({ cfg, found: await detectOne(cfg, env, platform, timeoutMs, probes) })));
     const result = { list, warnings };
@@ -188,7 +189,7 @@ export function createProviders(o: DetectOptions = {}) {
     return result;
   }
   function start(fresh: boolean): Promise<Result> {
-    if (!running) { runningFresh = fresh; running = run().finally(() => { running = null; }); }
+    if (!running) { runningFresh = fresh; running = run(fresh).finally(() => { running = null; }); }
     return running;
   }
   // 도는 확인은 로그인하기 전 상태를 봤을 수 있다 → 끝난 뒤 한 번 더. 겹친 fresh 끼리는 하나를 같이 쓴다

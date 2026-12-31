@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent as ReactMouse } from 'react';
 import { api, noKey, type Project, type Versions } from './api';
 import { AddProject } from './AddProject';
+import { desktop } from './desktop';
 import { Close } from './icons';
 import { sidOf, useLive } from './live';
 import { ProjectPage } from './Project';
@@ -9,6 +10,8 @@ import { href, parse, replaceRoute, useRoute } from './route';
 import type { Picked } from './sessionList';
 import { SessionSide } from './SessionSide';
 import { SettingsPage } from './Settings';
+import { StartPage } from './Setup';
+import { SetupContext, useSetup } from './setupState';
 import type { Drafts } from './WorkerEdit';
 
 const LAST = 'plenum.project.last';
@@ -25,8 +28,12 @@ function NoKey() {
     <main className="shell" data-testid="no-key">
       <div className="blank">
         <h1>이 브라우저는 아직 연결되지 않았다</h1>
-        <p className="muted">Plenum을 켠 창에 나온 주소(<code>?k=</code>가 붙은 것)를 한 번 열면 다음부터는 그냥 열린다.</p>
-        <p className="muted">그 주소는 처음 연 뒤 10분만 통한다. 지났으면 Plenum을 껐다 켠다. 새 주소가 나온다.</p>
+        {desktop ? <p className="muted">Plenum을 껐다 켠다.</p> : (
+          <>
+            <p className="muted">Plenum을 켠 창에 나온 주소(<code>?k=</code>가 붙은 것)를 한 번 열면 다음부터는 그냥 열린다.</p>
+            <p className="muted">그 주소는 처음 연 뒤 10분만 통한다. 지났으면 Plenum을 껐다 켠다. 새 주소가 나온다.</p>
+          </>
+        )}
         <button type="button" className="btn primary big" onClick={() => window.location.reload()}>다시 확인</button>
       </div>
     </main>
@@ -37,6 +44,7 @@ function Main() {
   const route = useRoute();
   const live = useLive();
   const { projects, refreshProjects, dropProject } = live;
+  const setup = useSetup(live.ais);
   const [versions, setVersions] = useState<Versions | null>(null);
   const [adding, setAdding] = useState(false);
   const [doc, setDoc] = useState<{ name: string; text: string } | null>(null);
@@ -139,16 +147,7 @@ function Main() {
         projects={projects} host={host} onAdd={() => setAdding(true)} menu={menu} ais={live.ais} limits={live.limits} aiLimits={live.aiLimits} />
     );
   } else if (projects?.length === 0) {
-    main = (
-      <main className="pmain">
-        <div className="bar-top only-menu">{menu}</div>
-        <div className="blank">
-          <h1>어떤 폴더에서 일할까?</h1>
-          <p className="muted">내 컴퓨터의 폴더나 GitHub 레포를 추가하면 바로 시작할 수 있다.</p>
-          <button type="button" className="btn primary big" onClick={() => setAdding(true)}>프로젝트 추가</button>
-        </div>
-      </main>
-    );
+    main = <StartPage ais={live.ais} menu={menu} onAdd={() => setAdding(true)} onAdded={(p) => { window.location.hash = href.newSession(p.id); refreshProjects(); }} />;
   } else if (projects && route.page === 'project') {
     main = <ProjectPage route={route} projects={projects} live={live} hasKit={!!versions?.source} menu={menu} />;
   } else {
@@ -161,6 +160,7 @@ function Main() {
   }
 
   return (
+    <SetupContext.Provider value={setup}>
     <div className="shell" onPointerDownCapture={() => { keepBtn.current = false; }} onFocusCapture={(e) => { if ((e.target as Element) !== listBtn.current) keepBtn.current = false; }}>
       <nav id="side" ref={side} className={`side${listOpen ? ' open' : ''}`} aria-label="세션" onClick={onSideClick}>
         <SessionSide live={live} picked={picked} pickedProject={pid} newHref={current ? href.newSession(current.id) : href.home}
@@ -168,6 +168,7 @@ function Main() {
       </nav>
       {listOpen && <div className="scrim" role="presentation" onClick={() => closeList()} />}
       <div ref={body} className="body">{main}</div>
+      <div className="sr-only" aria-live="polite" data-testid="setup-live">{setup.said}</div>
       {adding && <AddProject onClose={closeAdd} onAdded={() => { setAdding(false); refreshProjects(); }} />}
       {doc && <DocDialog name={doc.name} text={doc.text} onClose={closeDoc} />}
       {toast && (
@@ -177,5 +178,6 @@ function Main() {
         </div>
       )}
     </div>
+    </SetupContext.Provider>
   );
 }

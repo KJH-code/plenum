@@ -48,6 +48,18 @@ export interface ProviderInfo {
   effortSelect: boolean;     // 노력도 칸을 보일지
   warnings: string[];        // 설정 파일의 버린 키 등
 }
+// ── 설치·로그인 단추 (server/setup.ts) ─────────────────────
+export type SetupTool = 'claude' | 'codex' | 'git';
+export interface SetupJob {
+  tool: SetupTool;
+  state: 'running' | 'ok' | 'failed' | 'cancelled';
+  startedAt: number;         // 유닉스 ms
+  message: string | null;    // 실패·취소의 이유 한 줄
+  output: string;            // 출력의 끝부분(4000자까지)
+  manual: string;            // 직접 해 볼 명령
+}
+export interface SetupInfo { canRun: boolean; git: boolean; job: SetupJob | null } // canRun: 단추로 할 수 있다(Windows)
+
 // GET /api/limits → { limits: Limits | null(Claude), providers: { [id]: ProviderLimits } }
 export interface ProviderMeter { id: string; label: string; usedPct: number | null; resetsAt: number | null; status: 'ok' | 'warning' | 'rejected' | null } // resetsAt = 유닉스 초
 export interface ProviderLimits { meters: ProviderMeter[]; receivedAt: number }
