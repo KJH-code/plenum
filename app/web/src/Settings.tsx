@@ -1,19 +1,22 @@
 import { useEffect, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
-import { api, type Project, type Settings, type Versions } from './api';
+import type { Ais, AiLimits } from './ais';
+import { api, type Limits, type Project, type Settings, type Versions } from './api';
 import { GitBadges, subtitle, VersionBar } from './common';
+import { Helpers } from './Helpers';
 import { href } from './route';
 import { InstallPanel } from './InstallPanel';
 import { ProjectMenu, type ProjectHost } from './ProjectMenu';
 import { Workers, type Drafts } from './WorkerEdit';
 
 const CATS: [id: string, label: string][] = [
-  ['general', '일반'], ['projects', '프로젝트'], ['kit', 'kit'], ['workers', '워커'],
+  ['general', '일반'], ['projects', '프로젝트'], ['helpers', '맡길 AI'], ['kit', 'kit'], ['workers', 'kit 워커'],
 ];
 
-export function SettingsPage({ cat: wanted, onChanged, versions, refreshVersions, drafts, setDrafts, projects, host, onAdd, menu }: {
+export function SettingsPage({ cat: wanted, onChanged, versions, refreshVersions, drafts, setDrafts, projects, host, onAdd, menu, ais, limits, aiLimits }: {
   cat: string; onChanged: () => void; versions: Versions | null; refreshVersions: () => void;
   drafts: Drafts; setDrafts: Dispatch<SetStateAction<Drafts>>;
   projects: Project[] | null; host: ProjectHost; onAdd: () => void; menu: ReactNode;
+  ais: Ais; limits: Limits | null; aiLimits: AiLimits;
 }) {
   const cat = CATS.some(([id]) => id === wanted) ? wanted : 'general'; // 모르는 분류 주소면 일반
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -37,6 +40,7 @@ export function SettingsPage({ cat: wanted, onChanged, versions, refreshVersions
         {error && <p className="error">{error}</p>}
         {cat === 'general' && settings && <General s={settings} save={save} />}
         {cat === 'projects' && <Projects projects={projects} host={host} onAdd={onAdd} />}
+        {cat === 'helpers' && <Helpers ais={ais} limits={limits} aiLimits={aiLimits} />}
         {cat === 'kit' && settings && <KitSettings s={settings} save={save} v={versions} refreshVersions={refreshVersions} />}
         {cat === 'workers' && settings && <Workers kitPath={settings.kitRepoPath} versions={versions} refreshVersions={refreshVersions} drafts={drafts} setDrafts={setDrafts} />}
       </main>

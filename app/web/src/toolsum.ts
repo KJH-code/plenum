@@ -5,7 +5,8 @@ import type { PastToolState } from '../../server/chatTypes';
 // stopped: 결과를 받기 전에 턴이 끝남, waiting·denied: 승인 카드 답을 기다림·거부함(바로 아래 카드가 말하므로 글에는 넣지 않는다)
 export type RunState = 'done' | 'failed' | 'denied' | 'running' | 'waiting' | 'stopped';
 // kind: 이름만으로 모를 때 부른 쪽이 정한다. files: 한 번에 여러 파일을 만졌을 때
-export interface RunInfo { name: string; target: string; state: RunState; from?: number; to?: number; kind?: Kind; files?: string[] }
+// job: 맡긴 일 도구. 묶어 세지 않고 하나씩 말한다
+export interface RunInfo { name: string; target: string; state: RunState; from?: number; to?: number; kind?: Kind; files?: string[]; job?: Job }
 export interface Part { text: string; tone: '' | 'now' | 'bad' }
 
 export type Kind = 'read' | 'find' | 'run' | 'edit' | 'other';
@@ -30,6 +31,35 @@ export function bareCommand(c: string): string {
   const m = /^(?:\/\S*\/)?(?:ba|z|da)?sh -l?c (?:'([^']+)'|"([^"\\$`]+)"|([\w./-]+))$/.exec(c);
   return m ? m[1] ?? m[2] ?? m[3] : c;
 }
+
+// ── 맡긴 일 도구 ──
+// Claude 는 "mcp__plenum__<도구>" 이름으로, Codex 는 execute 의 입력 {server, tool, arguments} 로 온다
+type Job = 'list_workers' | 'start_worker' | 'wait_workers' | 'review_run' | 'merge_run' | 'stop_worker';
+const JOB: Record<Job, { did: string; now: string; fail: string }> = {
+  list_workers: { did: '맡길 AI를 확인함', now: '맡길 AI를 확인하는 중', fail: '맡길 AI 확인' },
+  start_worker: { did: '일 맡김', now: '일 맡기는 중', fail: '일 맡기기' },
+  wait_workers: { did: '맡긴 일을 기다림', now: '맡긴 일을 기다리는 중', fail: '맡긴 일 기다리기' },
+  review_run: { did: '바뀐 내용을 봄', now: '바뀐 내용을 보는 중', fail: '바뀐 내용 보기' },
+  merge_run: { did: '합치기', now: '합치기', fail: '합치기' },
+  stop_worker: { did: '맡긴 일을 멈춤', now: '맡긴 일을 멈추는 중', fail: '맡긴 일 멈추기' },
+};
+const isJob = (t: string): t is Job => Object.hasOwn(JOB, t);
+const jobName = (name: string): Job | null => (name.startsWith('mcp__plenum__') && isJob(name.slice(13)) ? name.slice(13) as Job : null);
+export function jobOf(name: string, input: unknown): { job: Job; args: Record<string, unknown> } | null {
+  const obj = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {});
+  const job = jobName(name), i = obj(input);
+  if (job) return { job, args: obj(input) };
+  return i.server === 'plenum' && typeof i.tool === 'string' && isJob(i.tool) ? { job: i.tool, args: obj(i.arguments) } : null;
+}
+// 대상: 맡긴 일의 제목. 다른 도구는 그 일의 번호뿐이다 → 화면이 제목을 알면 바꾼다(withTitle)
+export const jobTarget = (args: Record<string, unknown>): string => (typeof args.title === 'string' ? args.title : typeof args.run === 'string' ? args.run : '');
+export type TitleOf = (run: string) => string | undefined;
+export const withTitle = <R extends RunInfo>(r: R, titleOf: TitleOf): R => (r.job ? { ...r, target: titleOf(r.target) ?? r.target } : r);
+export function jobText(r: RunInfo): string {
+  const j = JOB[r.job!], to = r.target ? `: ${r.target}` : '';
+  return r.state === 'failed' ? `${j.fail} 실패${to}` : `${r.state === 'running' ? j.now : j.did}${to}`;
+}
+
 const NOW: Record<Kind, string> = { read: '읽는 중', find: '찾는 중', run: '실행 중', edit: '고치는 중', other: '쓰는 중' };
 const FAIL: Record<Kind, string> = { read: '읽기 ', find: '찾기 ', run: '', edit: '고치기 ', other: '' };
 const nameOf = (r: RunInfo) => r.name || '이름 모를 도구';
@@ -53,7 +83,8 @@ const files = (rs: RunInfo[]) => new Set(rs.flatMap((r, i) => r.files ?? [r.targ
 // ACP 의 지난 고치기는 파일이 몇 개였는지 모를 수 있다("edit"). 그때는 파일 수를 말하지 않는다
 const vague = (rs: RunInfo[]) => rs.some((r) => r.name === 'edit' && !r.target && !r.files);
 
-export function toolParts(runs: RunInfo[]): Part[] {
+export function toolParts(all: RunInfo[]): Part[] {
+  const runs = all.filter((r) => !r.job), jobs = all.filter((r) => r.job);
   const out: Part[] = [];
   const add = (text: string, tone: Part['tone'] = '') => { if (text) out.push({ text, tone }); };
   // 실패한 읽기·고치기는 "읽음"·"고침"이라고 하지 않는다. 실패한 명령은 실행은 한 것이다
@@ -68,16 +99,21 @@ export function toolParts(runs: RunInfo[]): Part[] {
   for (const r of of('other')) others.set(nameOf(r), (others.get(nameOf(r)) ?? 0) + 1);
   for (const [n, c] of others) add(`${n} ${c}번`);
 
+  // 맡긴 일은 하나씩. 같은 말이 이어지면(여러 번 기다림) 횟수로
+  const said = new Map<string, { n: number; tone: Part['tone'] }>();
+  for (const r of jobs) if (r.state === 'done' || r.state === 'failed') { const t = jobText(r); said.set(t, { n: (said.get(t)?.n ?? 0) + 1, tone: r.state === 'failed' ? 'bad' : '' }); }
   const failed = runs.filter((r) => r.state === 'failed');
   if (failed.length) add(`${out.length ? '' : FAIL[kindIn(failed[0])]}실패 ${failed.length}`, 'bad');
-  const stopped = runs.filter((r) => r.state === 'stopped').length;
+  for (const [t, { n, tone }] of said) add(n > 1 ? `${t} ${n}번` : t, tone);
+  const stopped = all.filter((r) => r.state === 'stopped').length;
   if (stopped) add(`끝나지 않음 ${stopped}`);
 
-  const now = runs.filter((r) => r.state === 'running');
+  const now = all.filter((r) => r.state === 'running');
   if (now.length) {
     const r = now[now.length - 1], k = kindIn(r);
-    add(`${k === 'other' ? `${nameOf(r)} ` : ''}${NOW[k]}${r.target ? `: ${r.target}` : ''}${now.length > 1 ? ` 외 ${now.length - 1}개` : ''}`, 'now');
-  } else add(duration(busyMs(runs)));
+    if (r.job) add(`${jobText(r)}${now.length > 1 ? ` 외 ${now.length - 1}개` : ''}`, 'now');
+    else add(`${k === 'other' ? `${nameOf(r)} ` : ''}${NOW[k]}${r.target ? `: ${r.target}` : ''}${now.length > 1 ? ` 외 ${now.length - 1}개` : ''}`, 'now');
+  } else add(duration(busyMs(all)));
   return out;
 }
 export const toolText = (runs: RunInfo[]): string => toolParts(runs).map((p) => p.text).join(' · ');
@@ -89,7 +125,8 @@ export const targetOf = (label: string, name: string): string => (label.startsWi
 export function pastRuns(labels: string[], states: PastToolState[] = []): RunInfo[] {
   return labels.map((l, i) => {
     const name = l.split(' ')[0];
-    const target = targetOf(l, name);
+    const target = targetOf(l, name), job = jobName(name);
+    if (job) return { name, target, state: states[i] ?? 'done', job };
     return { name, target, state: states[i] ?? 'done', ...(name === EXEC ? { kind: execPast(target) } : {}) };
   });
 }

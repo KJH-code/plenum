@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import './talk.css';
 import {
   api, ApiError, ServerDownError, SERVER_DOWN,
@@ -11,9 +11,12 @@ import { AiMark } from './common';
 import { chatDraft, drafts, NEW_DRAFT, sessionDraft, useDraft } from './drafts';
 import { afterScroll, atBottom, cardScroll, type Follow } from './follow';
 import { clock, LIMIT_WARN, meterName, windowName } from './Limits';
+import { sidOf } from './live';
 import { findSession, settleLost, type Lost } from './lookup';
 import { Markdown } from './Markdown';
-import { bareCommand, EXEC, execKind, kindOf, pastRuns, targetOf, toolParts, type RunInfo } from './toolsum';
+import { answerRun, askId, closeRuns, dropRun, eventRun, isActive, isAsking, listRuns, rememberClosed, shownRuns, wasClosed, type Runs } from './runlist';
+import { RunsLine, RunsPanel, useOverlay, useRunActs, useWide } from './Runs';
+import { bareCommand, EXEC, execKind, jobOf, jobTarget, jobText, kindOf, pastRuns, targetOf, toolParts, withTitle, type RunInfo, type TitleOf } from './toolsum';
 import { leaveChat, takeUnsent } from './unsent';
 import { toolLabel } from '../../server/chatTypes';
 
@@ -44,8 +47,9 @@ export interface ChatView {
   turnWorkers: Item | null;   // 이번 턴(사용자 메시지 하나)의 워커 표
   gen: number;                // 끝난 채팅을 같은 세션으로 다시 시작하면 seq 가 1부터 → 줄 key 가 겹치지 않게
   asked: Record<string, string>; // 도구 호출 ID → 그 호출을 물은 카드(또는 자동 허용) 줄의 key
+  runs: Runs;                 // 다른 AI 에게 맡긴 일(오른쪽 칸)
 }
-export const emptyView = (): ChatView => ({ lastSeq: 0, items: [], workers: {}, state: null, mode: null, sessionId: null, model: null, permission: null, turnWorkers: null, gen: 0, asked: {} });
+export const emptyView = (): ChatView => ({ lastSeq: 0, items: [], workers: {}, state: null, mode: null, sessionId: null, model: null, permission: null, turnWorkers: null, gen: 0, asked: {}, runs: {} });
 
 const runsOf = (v: ChatView): ToolRun[] => v.items.flatMap((it) => (it.k === 'tools' ? it.tools : []));
 // 턴이 끝났는데 결과가 없는 도구는 더 돌지 않는다
@@ -139,6 +143,7 @@ export function applyEvent(v: ChatView, ev: ChatEvent): boolean {
       (v.turnWorkers as Extract<Item, { k: 'workers' }>).ids.push(ev.worker.id);
       break;
     }
+    case 'run': v.runs = eventRun(v.runs, ev.run); break;
     case 'autoAllowed': pushAsked(v, { k: 'auto', key, summary: ev.summary }, ev.toolUseId); break;
     case 'mode': v.mode = ev.mode; break;
     case 'state': v.state = ev.state; if (ev.state === 'idle') stopRuns(v); if (ev.state === 'ended') endChat(v); break;
@@ -182,6 +187,8 @@ const live = (s: ChatState | null) => s === 'starting' || s === 'running' || s =
 const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
 export function runInfo(t: ToolRun): RunInfo {
   const state = t.hold === 'denied' ? 'denied' : t.result ? (t.result.isError ? 'failed' : 'done') : t.hold ?? 'running';
+  const j = jobOf(t.name, t.input);
+  if (j) return { name: t.name, target: jobTarget(j.args), state, from: t.at, ...(t.endAt !== null ? { to: t.endAt } : {}), job: j.job };
   // ACP(이름이 소문자 종류거나 exec_command): 셸 포장을 벗기고, 여러 파일이면 모두 센다
   const i = t.input && typeof t.input === 'object' ? t.input as Record<string, unknown> : {};
   const kind = t.name === EXEC ? execKind(t.input) : kindOf(t.name);
@@ -218,19 +225,25 @@ function rawInputText(input: unknown): string {
   return JSON.stringify(input ?? null) ?? '';
 }
 // 보일 말이 없으면(승인 카드나 워커 표가 이미 말한다) 줄을 만들지 않는다
-function Tools({ tools, workers }: { tools: ToolRun[]; workers: Record<string, WorkerRun> }) {
-  const runs = tools.map((t) => ({ id: t.id, ...runInfo(t) })).filter((r) => !(r.state === 'running' && workers[r.id]));
+function Tools({ tools, workers, titleOf }: { tools: ToolRun[]; workers: Record<string, WorkerRun>; titleOf: TitleOf }) {
+  const runs = tools.map((t) => ({ id: t.id, ...withTitle(runInfo(t), titleOf) })).filter((r) => !(r.state === 'running' && workers[r.id]));
   if (!toolParts(runs).length) return null;
   return (
     <details className="c-tools" data-testid="tools">
       <ToolLine runs={runs} />
       <div className="c-tools-body">
-        {tools.map((t) => (
+        {tools.map((t) => (jobOf(t.name, t.input) ? (
+          // 맡긴 일 도구는 하는 일로 말한다. 결과는 오른쪽 칸에 있어서 오류만 보인다
+          <div key={t.id}>
+            <div><b>{jobText(withTitle(runInfo(t), titleOf))}</b></div>
+            {t.result?.isError && <div className="bad-text">{cut(t.result.text, 300)}</div>}
+          </div>
+        ) : (
           <div key={t.id}>
             <div><b>{t.name}</b> {inputText(t.input)}</div>
             {t.result && <div className={t.result.isError ? 'bad-text' : 'c-out'}>{cut(t.result.text, 300) || '(결과 없음)'}</div>}
           </div>
-        ))}
+        )))}
       </div>
     </details>
   );
@@ -288,7 +301,7 @@ export function answeredLabel(it: { summary: string; outcome?: 'answered' | 'den
 }
 
 // 지난 기록(읽기 전용)
-function PastItems({ items, name }: { items: TranscriptItem[]; name: string }) {
+function PastItems({ items, name, titleOf }: { items: TranscriptItem[]; name: string; titleOf: TitleOf }) {
   const out: ReactNode[] = [];
   let prevUser = true;
   items.forEach((it, i) => {
@@ -299,8 +312,8 @@ function PastItems({ items, name }: { items: TranscriptItem[]; name: string }) {
     else if (it.type === 'tools') {
       // labels(호출마다 "Bash ls")가 있으면 그것을, 없으면(옛 서버) 이름만
       const labels = it.labels ?? it.names;
-      const runs = pastRuns(labels, it.states);
-      if (toolParts(runs).length) out.push(<details key={i} className="c-tools" data-testid="past-tools"><ToolLine runs={runs} /><div className="c-tools-body">{labels.map((l, k) => <div key={k}>{l}</div>)}</div></details>);
+      const runs = pastRuns(labels, it.states).map((r) => withTitle(r, titleOf));
+      if (toolParts(runs).length) out.push(<details key={i} className="c-tools" data-testid="past-tools"><ToolLine runs={runs} /><div className="c-tools-body">{labels.map((l, k) => <div key={k}>{runs[k].job ? jobText(runs[k]) : l}</div>)}</div></details>);
     }
     else out.push(<div key={i} className="c-done c-done-line"><Mark kind={it.outcome === 'denied' ? 'off' : 'ok'} /><span data-testid="past-answered">{answeredLabel(it)}</span></div>);
   });
@@ -370,6 +383,7 @@ export interface ChatProps {
   limits: Limits | null;
   aiLimits: AiLimits;
   ais: Ais;
+  serverDown: boolean;                                // 왼쪽 목록이 본 것. 지난 세션은 이벤트를 안 받아서 이것으로 안다
   picked: string;                                     // 새 세션 화면에서 고른 AI. 이미 있는 대화는 그 대화의 AI 를 쓴다
   newOptions: (ai: string) => { model?: string; effort?: string };
   onLimits(l: Limits): void;
@@ -487,6 +501,24 @@ export function Chat(props: ChatProps) {
   takeBackNow.current = takeBack;
   const lostNowRef = useRef(lostChat);
   lostNowRef.current = lostChat;
+
+  // 맡긴 일: 지난 대화를 열거나 도는 대화에 다시 붙었을 때 서버에 남은 것을 읽는다. 그 뒤로는 이벤트가 알린다
+  const [runsErr, setRunsErr] = useState<string | null>(null);
+  const loadRuns = () => {
+    const sid = sidNow();
+    if (!sid) return;
+    api.runs(projectId, sid).then(({ runs }) => {
+      if (!mounted.current) return;
+      setRunsErr(null);
+      viewRef.current.runs = listRuns(viewRef.current.runs, runs ?? []);
+      rerender();
+    }).catch((e) => { if (mounted.current && !(e instanceof ServerDownError) && !(e instanceof ApiError && e.status === 404)) setRunsErr(`맡긴 일을 못 읽었다: ${e.message}`); });
+  };
+  const loadRunsNow = useRef(loadRuns);
+  loadRunsNow.current = loadRuns;
+  const runsSid = resumeSid ?? (target.kind === 'chat' ? liveInfo?.sessionId ?? null : null);
+  useEffect(() => { if (runsSid) loadRunsNow.current(); }, [projectId, runsSid]);
+  const runShape = useRef('');
   const newModels = useRef(false);   // 방금 시작했다: 첫 준비가 끝나면 모델 목록을 새로 읽는다
 
   // 이벤트 스트림: 끊기면 1초 뒤 마지막 seq 로 다시 붙는다. 다시 붙기도 실패하면 서버가 꺼졌는지 본다
@@ -508,6 +540,8 @@ export function Chat(props: ChatProps) {
           const v = viewRef.current;
           v.state = 'ended';
           endChat(v);
+          v.runs = closeRuns(v.runs);
+          loadRunsNow.current();
           if (lostNowRef.current()) void leaveChat(chatId);
           v.items.push({ k: 'notice', key: `gone${Date.now()}`, level: 'warn', message: '서버에 이 채팅이 없다 (서버를 다시 켜면 채팅은 끝난다) — 글을 보내면 이어진다' });
           rerender();
@@ -531,6 +565,10 @@ export function Chat(props: ChatProps) {
         else if (ev.type === 'state' && lostNowRef.current()) void leaveChat(chatId);
         if (ev.type === 'provider-limits') cbRef.current.onAiLimits(ev.provider, ev.limits);
         if (ev.type === 'limits') cbRef.current.onLimits(ev.limits);
+        if (ev.type === 'run') {   // 왼쪽 목록의 "확인 필요"·"작업 중"이 바뀔 때만
+          const shape = shownRuns(viewRef.current.runs).map((r) => `${isActive(r)}${isAsking(r)}`).join();
+          if (shape !== runShape.current) { runShape.current = shape; cbRef.current.onChanged(); }
+        }
         if (ev.type === 'init' || ev.type === 'result' || ev.type === 'exit') cbRef.current.onChanged();
         rerender();
       };
@@ -547,6 +585,34 @@ export function Chat(props: ChatProps) {
   }, [chatId, projectId]);
 
   const v = viewRef.current;
+  // ── 맡긴 일 칸: 넓으면 대화 옆, 좁으면 입력창 위 한 줄 → 누르면 겹쳐 열린다 ──
+  const runs = useMemo(() => shownRuns(v.runs), [v.runs]);
+  const titleOf = useCallback((id: string) => viewRef.current.runs[id]?.run?.title, []);
+  const acts = useRunActs(
+    (before, got) => { const cur = viewRef.current; cur.runs = answerRun(cur.runs, before, got); if (mounted.current) rerender(); cbRef.current.onChanged(); },
+    (id) => { const cur = viewRef.current; cur.runs = dropRun(cur.runs, id); if (mounted.current) rerender(); cbRef.current.onChanged(); },
+  );
+  const wide = useWide();
+  const runsKeys = [chatId, v.sessionId ?? resumeSid ?? liveInfo?.sessionId ?? (chatId ? sidOf(chatId) : null)];
+  const [closed, setClosed] = useState<boolean | null>(null);   // 이번에 누른 것. 없으면 전에 이 대화에서 닫았는지
+  const [forced, setForced] = useState(false);                  // 닫아 두었지만 답할 것이 생겨서 열었다
+  const [over, setOver] = useState(false);
+  const savedClosed = useMemo(() => wasClosed(runsKeys), runsKeys);
+  useEffect(() => { if (closed !== null) rememberClosed(runsKeys, closed); }, [closed, ...runsKeys]);
+  const asks = runs.map(askId).filter((x) => x !== null).join('\n');
+  const seenAsks = useRef(new Set<string>());
+  useLayoutEffect(() => {
+    const fresh = asks.split('\n').filter((x) => x && !seenAsks.current.has(x));
+    for (const x of fresh) seenAsks.current.add(x);
+    if (fresh.length) setForced(true);
+  }, [asks]);
+  const hasRuns = runs.length > 0, beside = hasRuns && wide && (forced || !(closed ?? savedClosed)), overlay = hasRuns && !wide && over;
+  useEffect(() => { if (wide || !hasRuns) setOver(false); }, [wide, hasRuns]);
+  const mainRef = useRef<HTMLElement>(null), lineRef = useRef<HTMLButtonElement>(null), runsBtn = useRef<HTMLButtonElement>(null);
+  const closeOver = useCallback(() => setOver(false), []);
+  useOverlay(overlay, mainRef, lineRef, closeOver);
+  const closeBeside = useCallback(() => { setForced(false); setClosed(true); runsBtn.current?.focus(); }, []);
+  const runsOff = down || props.serverDown;
   const running = live(v.state);
   const hasWorkersRunning = Object.values(v.workers).some((w) => w.state === 'running');
   // 한도 규칙(서버와 같은 limitGate·providerGate): blocked → 보내기 막음, warn → 경고 줄만. AI 마다 자기 한도만 본다
@@ -656,7 +722,7 @@ export function Chat(props: ChatProps) {
     // 같은 세션을 다시 시작해도 앞 줄은 그대로 둔다
     const old = viewRef.current;
     endChat(old);
-    viewRef.current = { ...emptyView(), items: old.items, workers: old.workers, mode: old.mode, sessionId: old.sessionId, gen: old.gen + 1 };
+    viewRef.current = { ...emptyView(), items: old.items, workers: old.workers, mode: old.mode, sessionId: old.sessionId, gen: old.gen + 1, runs: old.runs };
     startedSid.current = r.chat.sessionId;
     newModels.current = provider !== CLAUDE;
     setStartedAi(r.chat.provider ?? CLAUDE);
@@ -706,7 +772,7 @@ export function Chat(props: ChatProps) {
   const openTerm = sessionId && isClaude ? () => props.onTerminal(sessionId) : null;
 
   // 위 줄 상태: 왼쪽 목록과 같은 말. 끝났거나 서버가 꺼져 지금 상태를 모르면 비운다(한도는 막힘 안내와 목록 아래 막대가 말한다)
-  const status = down ? { text: '', cls: '' } : v.state === 'waiting' ? { text: '확인 필요', cls: 's-ask' } : running ? { text: '작업 중', cls: 's-run' } : { text: '', cls: '' };
+  const status = down ? { text: '', cls: '' } : v.state === 'waiting' || runs.some(isAsking) ? { text: '확인 필요', cls: 's-ask' } : running || runs.some(isActive) ? { text: '작업 중', cls: 's-run' } : { text: '', cls: '' };
   const said = new Set(v.items.flatMap((x) => (x.k === 'notice' ? [x.message] : []))); // 대화에 이미 나온 경고는 입력창 위에 또 쓰지 않는다
 
   // 메시지 줄
@@ -724,7 +790,7 @@ export function Chat(props: ChatProps) {
     if (prevUser) rows.push(<AiLabel key={`l${it.key}`} name={name} />);
     prevUser = false;
     if (it.k === 'text') rows.push(<div key={it.key} data-testid="assistant-text" data-final={it.final}><Markdown text={it.text} /></div>);
-    else if (it.k === 'tools') rows.push(<Tools key={it.key} tools={it.tools} workers={v.workers} />);
+    else if (it.k === 'tools') rows.push(<Tools key={it.key} tools={it.tools} workers={v.workers} titleOf={titleOf} />);
     else if (it.k === 'workers') rows.push(<Workers key={it.key} ids={it.ids} workers={v.workers} now={now} />);
     else if (it.card.kind === 'question') rows.push(<QuestionCard key={it.key} card={it.card} resolved={it.resolved} onReply={reply} canDecline={!!other} />);
     else if (it.card.kind === 'permission') rows.push(<PermissionCard key={it.key} card={it.card} resolved={it.resolved} cwd={props.projectPath} onReply={reply} ai={other} denyNote={ai === 'codex' ? '거부하면 이번 작업도 멈춘다' : undefined} />);
@@ -739,8 +805,10 @@ export function Chat(props: ChatProps) {
   );
   const hasText = !!text.trim();
   const why = unknownAi ? '어느 AI의 세션인지 알아야 보낼 수 있다' : problem ? '위 안내대로 하면 보낼 수 있다' : '보내기';
+  const runAsk = runs.filter((r) => askId(r) !== null).map((r) => r.title).join(', ');
   return (
-    <main className={`pmain${empty ? ' is-new' : ''}`}>
+    <div className="r-split">
+    <main ref={mainRef} className={`pmain${empty ? ' is-new' : ''}`}>
       <div className={`bar-top${empty ? ' only-menu' : ''}`}>
         {props.menu}
         {!empty && (
@@ -752,6 +820,7 @@ export function Chat(props: ChatProps) {
         {!empty && isClaude && mode && <span className="badge" data-testid="mode-badge">{mode === '모드 없음' ? mode : `모드: ${mode}`}</span>}
         {!empty && !!other && v.permission && <PermissionBadge mode={v.permission} />}
         {!empty && <span className={`c-status ${status.cls}`} data-testid="chat-status" data-state={v.state ?? ''}>{status.text}</span>}
+        {hasRuns && wide && <button ref={runsBtn} type="button" className="btn ghost" data-testid="runs-button" aria-expanded={beside} aria-controls="runs" onClick={() => { if (beside) closeBeside(); else setClosed(false); }}>맡긴 일 {runs.length}</button>}
         {openTerm && <button type="button" className="btn ghost" onClick={openTerm}>터미널로 열기</button>}
       </div>
       {empty ? props.newHead : <div ref={chatRef} className="chat" aria-live="polite">
@@ -760,7 +829,7 @@ export function Chat(props: ChatProps) {
           {(resumeSid || (attachedSid && !isClaude)) && !past && !pastErr && !lostNow && <p className="hint" role="status">{other ? '지난 기록을 불러오는 중…' : '지난 기록을 읽는 중…'}</p>}
           {lostNow?.kind === 'none' && <Line level="error" testid="no-session">이 프로젝트에 없는 세션이다</Line>}
           {pastErr && <Line level="error">{pastErr}</Line>}
-          {!!past?.length && <PastItems items={past} name={name} />}
+          {!!past?.length && <PastItems items={past} name={name} titleOf={titleOf} />}
           {rows}
           {limitCard}
         </div>
@@ -769,6 +838,7 @@ export function Chat(props: ChatProps) {
         {!empty && away && <button type="button" className="btn small c-down" onClick={goDown}><Arrow down />아래로</button>}
         <span className="sr-only" aria-live="assertive" data-testid="card-live">
           {pend && `확인 필요: ${pend.kind === 'permission' ? permTitle(pend.toolName, pend.input, pend.changes) : pend.kind === 'question' ? pend.questions.map((q) => q.question).join(' / ') : ''}`}
+          {runAsk && ` 맡긴 일 확인 필요: ${runAsk}`}
         </span>
         {empty && limitCard}
         {gate.kind === 'warn' && <Line level="warn" testid="limit-warn">{LIMIT_WARN}</Line>}
@@ -788,8 +858,10 @@ export function Chat(props: ChatProps) {
           </div>
         )}
         {err && <Line level="error">{err}</Line>}
+        {runsErr && <Line level="error" testid="runs-error">{runsErr}</Line>}
         {lostNow && <SessionProblem lost={lostNow} ais={ais} looking={looking} onRetry={() => { setTries((t) => t + 1); recheck(); }} />}
         {askAgain && aiInfo && <AiProblem ai={aiInfo} ais={ais} />}
+        {hasRuns && !wide && <RunsLine runs={runs} off={runsOff} open={overlay} onOpen={() => setOver(true)} btn={lineRef} />}
         <div className="composer">
           <label htmlFor="composer" className="sr-only">메시지</label>
           <textarea ref={areaRef} id="composer" rows={2} placeholder={empty ? '할 일을 적으면 바로 시작한다' : '이어서 말하기'} value={text} onChange={(e) => setText(e.target.value)}
@@ -806,5 +878,8 @@ export function Chat(props: ChatProps) {
         {empty && props.newFoot}
       </div>
     </main>
+    {overlay && <div className="r-scrim" role="presentation" onClick={closeOver} />}
+    {(beside || overlay) && <RunsPanel runs={runs} ais={ais} projectPath={props.projectPath} acts={acts} off={runsOff} wide={wide} asks={asks} onClose={wide ? closeBeside : closeOver} />}
+    </div>
   );
 }

@@ -1,4 +1,4 @@
-import type { CardReply, ChatInfo, Limits, ProjectActivity, ProjectSessions, ProviderInfo, ProviderLimits, TranscriptItem } from '../../server/chatTypes';
+import type { CardReply, Change, ChatInfo, HiredWorker, Limits, ProjectActivity, ProjectSessions, ProviderInfo, ProviderLimits, RunInfo, TranscriptItem } from '../../server/chatTypes';
 export type * from '../../server/chatTypes';
 
 // 서버 API. 모든 요청에 X-Plenum 헤더를 붙인다 (바꾸는 요청과 부작용 있는 GET /api/kit/remote 는 서버가 없으면 거부).
@@ -142,9 +142,23 @@ export const api = {
   interrupt: (chatId: string) => call<ChatInfo>('POST', `${C(chatId)}/interrupt`),
   terminal: (id: string, sid: string) => call<TerminalResult>('POST', `${P(id)}/sessions/${encodeURIComponent(sid)}/terminal`),
   forgetTerminal: (id: string, sid: string) => call<{ ok: true; forgotten: boolean }>('POST', `${P(id)}/sessions/${encodeURIComponent(sid)}/forget-terminal`),
+  // 맡길 AI(등록)와 맡긴 일
+  helpers: () => call<{ workers: HiredWorker[] }>('GET', '/api/workers'),
+  addHelper: (w: Omit<HiredWorker, 'id'>) => call<{ workers: HiredWorker[] }>('POST', '/api/workers', w),
+  saveHelper: (id: string, w: Omit<HiredWorker, 'id'>) => call<{ workers: HiredWorker[] }>('PUT', `/api/workers/${encodeURIComponent(id)}`, w),
+  removeHelper: (id: string) => call<{ workers: HiredWorker[] }>('DELETE', `/api/workers/${encodeURIComponent(id)}`),
+  testHelper: (w: Pick<HiredWorker, 'provider' | 'model' | 'effort'>) => call<{ ok: boolean; message: string; seconds: number }>('POST', '/api/workers/test', w),
+  runs: (id: string, sid: string) => call<{ runs: RunInfo[] }>('GET', `${P(id)}/runs?session=${encodeURIComponent(sid)}`),
+  runStop: (run: string) => call<{ run: RunInfo }>('POST', `${R(run)}/stop`),
+  runMerge: (run: string) => call<{ run: RunInfo }>('POST', `${R(run)}/merge`),   // 합치기 카드를 띄운다
+  runUndo: (run: string) => call<{ run: RunInfo }>('POST', `${R(run)}/undo`),
+  runReply: (run: string, requestId: string, action: 'allow' | 'deny') => call<{ run: RunInfo }>('POST', `${R(run)}/reply`, { requestId, action }),
+  runDiscard: (run: string, force: boolean) => call<{ ok: true }>('POST', `${R(run)}/discard`, force ? { force } : {}),
+  runChanges: (run: string) => call<{ changes: Change[]; more: number }>('GET', `${R(run)}/changes`),
 };
 const P = (id: string) => `/api/projects/${encodeURIComponent(id)}`;
 const C = (chatId: string) => `/api/chats/${encodeURIComponent(chatId)}`;
+const R = (run: string) => `/api/runs/${encodeURIComponent(run)}`;
 // server/claudecaps.ts ClaudeCaps, server/activityRoutes.ts 터미널로 열기 응답
 export interface ClaudeCaps { found: boolean; version: string | null; effort: boolean }
 export interface TerminalResult { closedChat: boolean; launched: boolean; via: 'wt' | 'cmd' | 'manual'; display: string[]; message?: string }

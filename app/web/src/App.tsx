@@ -118,7 +118,7 @@ export function App() {
   if (route.page === 'settings') {
     main = (
       <SettingsPage cat={route.cat} onChanged={refreshVersions} versions={versions} refreshVersions={refreshVersions} drafts={drafts} setDrafts={setDrafts}
-        projects={projects} host={host} onAdd={() => setAdding(true)} menu={menu} />
+        projects={projects} host={host} onAdd={() => setAdding(true)} menu={menu} ais={live.ais} limits={live.limits} aiLimits={live.aiLimits} />
     );
   } else if (projects?.length === 0) {
     main = (
