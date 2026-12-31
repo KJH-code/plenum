@@ -187,9 +187,17 @@ export function pluginCacheRule(platform: NodeJS.Platform, homedir: string, conf
 export const newHookNonce = () => randomBytes(16).toString('hex');
 const HOOK_CODE = `let d='';process.stdin.setEncoding('utf8');process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>{try{const j=JSON.parse(d);`
   + `process.stdout.write('${HOOK_MARK} '+process.argv[1]+' '+JSON.stringify({c:j.cwd,i:j.tool_use_id,t:j.tool_name})+'\\n')}catch(e){}process.exit(0)})`;
-export function hookCommand(nonce: string): string {
+// bundled: Windows 설치 프로그램. 컴퓨터에 node 가 없을 수 있어서 Plenum.exe 가 훅을 돌린다. 경로를 셸에 넘기지 않으려고 이름만 쓰고 PATH 로 찾게 한다(withHookExe)
+export const bundledHook = (platform: NodeJS.Platform = process.platform, electron = !!process.versions.electron) => electron && platform === 'win32';
+export function hookCommand(nonce: string, bundled = bundledHook()): string {
   if (!/^[0-9a-f]+$/.test(nonce)) throw new Error('nonce 는 16진수 글자만');
-  return `node -e "${HOOK_CODE}" ${nonce}`;
+  return bundled ? `plenum-hook.cmd ${nonce}` : `node -e "${HOOK_CODE}" ${nonce}`;
+}
+export const HOOK_BIN = path.join(APP_DIR, 'server', 'hook');
+// 새 객체를 돌려준다. 폴더는 PATH 뒤에: 사용자의 프로그램을 가리지 않는다. 환경 변수 이름은 있던 것(Path·PATH)을 쓴다
+export function withHookExe(env: NodeJS.ProcessEnv, exe = process.execPath, sep = path.delimiter): NodeJS.ProcessEnv {
+  const key = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
+  return { ...env, [key]: [env[key], HOOK_BIN].filter(Boolean).join(sep), PLENUM_HOOK_EXE: exe };
 }
 export function hookSettings(nonce: string): string {
   return JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Bash|PowerShell', hooks: [{ type: 'command', command: hookCommand(nonce), timeout: 5 }] }] } });
@@ -645,9 +653,11 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
     let cmd;
     try { cmd = programFor(resolved, [...command.args, ...chatArgs({ model, effort, resume, hookSettingsPath: hook?.path ?? null, mcpConfigPath: mcpFile, worker: worker?.permission }, claudeEnv, platform)], platform); } catch (e: any) { dropFiles(); throw new UserError(400, e.message); }
     let child: ChildProcess;
+    let childEnv = mcpFile ? withLocalDirect(chatEnv(claudeEnv), platform) : chatEnv(claudeEnv);
+    if (hook && bundledHook(platform)) childEnv = withHookExe(childEnv);
     try {
       child = spawn(cmd.cmd, cmd.args, {
-        cwd: worker?.cwd ?? project.path, env: mcpFile ? withLocalDirect(chatEnv(claudeEnv), platform) : chatEnv(claudeEnv), stdio: ['pipe', 'pipe', 'pipe'],
+        cwd: worker?.cwd ?? project.path, env: childEnv, stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true, windowsVerbatimArguments: !!cmd.verbatim, detached: platform !== 'win32',
       });
     } catch (e) { dropFiles(); throw e; }
