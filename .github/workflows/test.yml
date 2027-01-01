@@ -7,6 +7,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      draft:
+        description: 모두 통과하면 Windows 설치 파일을 비공개 초안 Release 에 올린다
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -121,17 +126,19 @@ jobs:
   desktop:
     runs-on: windows-latest
     timeout-minutes: 45
-    defaults:
+    defaults: &bash
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
+      - &node
+        uses: actions/setup-node@v4
         with:
           node-version: 22
 
-      - name: 의존성 (app 의 postinstall 이 루트도 깐다)
+      - &deps
+        name: 의존성 (app 의 postinstall 이 루트도 깐다)
         run: |
           (cd app && npm ci --no-audit --no-fund)
           (cd desktop && npm ci --no-audit --no-fund)
@@ -140,12 +147,14 @@ jobs:
         working-directory: desktop
         run: npm run typecheck
 
-      - name: 설치 파일 만들기 (압축에 몇 분 걸린다)
+      - &dist
+        name: 설치 파일 만들기 (압축에 몇 분 걸린다)
         working-directory: desktop
         run: npm run dist
 
       # Codex·Claude Code 는 첫 화면의 "설치" 단추가 공식 스크립트로 깐다. 모델은 가짜 서버, 로그인·과금 없음
-      - name: 깔고, 켜고, AI 를 설치하고, 고치고, 끄고, 지우기 (한글 폴더, node 없는 PATH)
+      - &try
+        name: 깔고, 켜고, AI 를 설치하고, 고치고, 끄고, 지우기 (한글 폴더, node 없는 PATH)
         working-directory: desktop
         env:
           PLENUM_E2E_INSTALL: '1'
@@ -162,3 +171,40 @@ jobs:
           path: ${{ runner.temp }}/shots
           if-no-files-found: ignore
           retention-days: 14
+
+  # 손으로 켜면서 draft 를 골랐을 때만. 다른 작업이 모두 통과한 뒤 설치 파일을 만들고, 깔아 본 그 파일을 비공개 초안 Release 에 올린다. 공개는 사람이 GitHub 에서 한다.
+  # artifact 로 올리지 않는 까닭: 공개 레포의 artifact 는 GitHub 에 로그인한 누구나 받는다. 초안은 이 레포에 쓸 수 있는 사람만 본다
+  draft:
+    if: inputs.draft
+    needs: [emails, test, desktop]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    defaults: *bash
+    steps:
+      # 쓰기 토큰은 마지막 단계에만 준다
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - *node
+      - *deps
+      - *dist
+      - *try
+      - name: 비공개 초안에 올리기
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          version="$(node -p "require('./app/package.json').version")"
+          tag="v$version" file="desktop/out/Plenum-Setup-$version.exe"
+          case "$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null || echo none)" in
+            false) echo "::error::$tag 은 이미 공개했다. 공개한 파일은 바꾸지 않는다"; exit 1 ;;
+            true)
+              gh release edit "$tag" --draft --target "$GITHUB_SHA"
+              gh release upload "$tag" "$file" --clobber ;;
+            *)
+              gh release create "$tag" "$file" --draft --target "$GITHUB_SHA" --title "Plenum $version" \
+                --notes "설치하는 법과 바뀐 것: https://github.com/$GH_REPO#readme" ;;
+          esac
+          gh release view "$tag" --json isDraft,tagName,assets --jq '[.tagName, .isDraft, (.assets[] | .name, .size)] | @tsv'

@@ -214,7 +214,7 @@ npm run pack       # 설치 파일 없이 폴더만 (다른 OS에서도 된다)
 CODEX_PATH=<codex 실행 파일> npm run e2e   # 만든 것을 켜서 끝까지 본다. 화면 없는 Linux는 xvfb-run -a 를 앞에
 ```
 
-CI의 `desktop` 작업이 Windows에서 설치 파일을 만들고, 한글 폴더에 깔고, `설치` 단추로 진짜 Codex와 Claude Code를 깔고, 가짜 모델로 파일을 고치고, 닫고, 지운다. 만든 설치 파일은 올리지 않는다.
+CI의 `desktop` 작업이 Windows에서 설치 파일을 만들고, 한글 폴더에 깔고, `설치` 단추로 진짜 Codex와 Claude Code를 깔고, 가짜 모델로 파일을 고치고, 닫고, 지운다. Actions의 `test`를 손으로 켜면서 `draft`를 고르면, 모두 통과한 뒤 그렇게 깔아 본 설치 파일을 `v<버전>` 비공개 초안 Release에 올린다. 공개하는 것은 사람이 GitHub에서 한다.
 
 화면만 고칠 때는 `npm run serve`와 `npm run dev`를 켜고, `npm run serve`가 찍은 주소에서 포트만 바꾼 `http://127.0.0.1:5173/?k=…`를 한 번 연다. `localhost:5173`은 다른 주소로 쳐서 안 된다. 서버를 다시 켠 뒤 새 주소로 4317과 5173 중 하나만 들어가면 다른 하나는 끊긴다(쿠키는 같이 쓰고 화면 값은 따로다). 둘 다 쓰려면 둘 다 새 주소로 연다.
 
