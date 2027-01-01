@@ -742,6 +742,9 @@ try {
   await page.locator(`[data-testid=session-row][href="#/project/${proj3.id}/chat/${old1Chat.chatId}"]`).click(T);
   await answer('살아난 답');
   await draftIs('지난 세션에 쓰던 글', '같은 세션의 채팅 화면');
+  await page.reload();
+  await ta.waitFor();
+  await draftIs('지난 세션에 쓰던 글', '새로고침');
   pass('(r) 쓰던 글: 지난 세션·설정·뒤로 가기로 다녀와도 남음, 새 세션·지난 세션·채팅이 각자, 같은 세션이면 지난 화면과 채팅 화면이 같은 글');
 
   // ── (s) 보내는 사이: 더 쓴 글은 남고, 다른 화면에 가 있어도 성공하면 지우고 실패하면 남긴다 ──
@@ -1041,6 +1044,23 @@ try {
   ({ server } = await listen(handler, port));
   await page.waitForFunction(() => !document.querySelector('[data-testid=server-down]'), null, T);
   pass('채팅 화면에서 서버 끔 → "Plenum 서버가 꺼져 있음 — 터미널에서 다시 켜기", 다시 켜면 사라짐');
+
+  // ── 레포를 받다가 새로고침했다: 같은 주소를 넣으면 받는 중이라고 하고(로컬로 넣으라고 하지 않는다), 다 받으면 창이 닫힌다 ──
+  {
+    let left = 2;
+    await page.route('**/api/clone-target', (r) => r.fulfill({ json: { repo: 'big', owner: 'test-owner', dest: '/받는 곳/big', exists: true, receiving: left-- > 0 } }));
+    await page.goto(`${base}/#/settings/projects`);
+    await page.getByRole('button', { name: '프로젝트 추가' }).first().click();
+    const box = page.getByRole('dialog', { name: '프로젝트 추가' });
+    await box.getByRole('tab', { name: 'GitHub에서' }).click();
+    await box.getByLabel('GitHub 레포 주소').fill('https://github.com/test-owner/big');
+    await box.getByText('지금 받는 중이다. 다 받으면 목록에 들어간다.').waitFor(T);
+    assert.equal(await box.getByText('이 폴더가 이미 있다').count(), 0);
+    assert.equal(await box.getByRole('button', { name: 'clone 후 추가' }).isDisabled(), true);
+    await box.waitFor({ state: 'detached', timeout: 15000 });
+    await page.unroute('**/api/clone-target');
+    pass('레포를 받는 중에 같은 주소 → 받는 중이라고 하고, 끝나면 창이 닫힌다');
+  }
 
   // ── 서버 꺼짐: 설정 › 프로젝트에서 프로젝트 추가 ──
   await page.goto(`${base}/#/settings/projects`);

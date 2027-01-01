@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { UserError } from './errors.ts';
 import { commandFor, runCommand } from './open.ts';
+import { insidePath } from './pathkey.ts';
 import { run } from './run.ts';
 
 export type GitState = 'none' | 'empty' | 'ok';
@@ -54,8 +55,10 @@ export async function detect(dir: string): Promise<Detection> {
 // 레포 받기. 여러 개를 같이 받을 수 있다. 실패·시간 초과·끄기에는 git 을 트리째 끝내고 이번에 만든 폴더를 지운다
 export const CLONE_MS = 10 * 60 * 1000;
 export function createClones(env: NodeJS.ProcessEnv, timeoutMs = CLONE_MS) {
-  const now = new Map<AbortController, Promise<unknown>>();
+  const now = new Map<AbortController, { dest: string; done: Promise<unknown> }>();
   let stopped = false;
+  // 받는 중인 폴더이거나 그 안인가. 그런 폴더는 받기가 실패하면 지워진다 → 프로젝트로 넣지 못하게 막는다
+  const receiving = (dir: string): boolean => [...now.values()].some((c) => insidePath(c.dest, dir));
   const killNow = () => { stopped = true; for (const c of now.keys()) c.abort(); };
 
   async function clone(git: string, url: string, dest: string, signal: AbortSignal): Promise<void> {
@@ -81,15 +84,17 @@ export function createClones(env: NodeJS.ProcessEnv, timeoutMs = CLONE_MS) {
   return {
     clone(git: string, url: string, dest: string): Promise<void> {
       if (stopped) throw new UserError(409, 'Plenum 을 끄는 중이다');
+      if (receiving(dest)) throw new UserError(409, `지금 받는 중이다: ${dest} — 다 받으면 목록에 들어간다`);
       const stop = new AbortController();
       const done = clone(git, url, dest, stop.signal).finally(() => { now.delete(stop); });
-      now.set(stop, done);
+      now.set(stop, { dest, done });
       return done;
     },
     busy: (): boolean => now.size > 0,
+    receiving,
     // 폴더까지 지운 뒤에 끝난다. ms 가 지나면 기다리지 않는다
     async shutdown(ms = 5000): Promise<void> {
-      const all = Promise.allSettled([...now.values()]);
+      const all = Promise.allSettled([...now.values()].map((c) => c.done));
       killNow();
       let timer: NodeJS.Timeout | undefined;
       await Promise.race([all, new Promise<void>((ok) => { timer = setTimeout(ok, ms); })]);

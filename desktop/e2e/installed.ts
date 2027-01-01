@@ -481,6 +481,7 @@ async function serverDies(a: App, projectId: string) {
   await say(task('기다려 줘', [{ wait: 300000, say: '안 나온다' }]));
   await until(async () => (await api(page, 'GET', `/api/projects/${projectId}/chats`)).body.some((c: any) => c.state === 'running'), '두 번째 답을 하는 중', 60000);
   check(adapters().length > 0 && codexes().length > 0, '채팅이 도는 중이다');
+  await page.getByLabel('메시지', { exact: true }).fill('아직 안 보낸 글');
   await page.evaluate(() => { (window as any).oldPage = true; });
   process.kill(was, 'SIGKILL');
   try { await until(() => !adapters().length && !codexes().length, '', 10000); } catch { throw new Error(`실패: 서버가 죽었는데 남았다\n${[...adapters(), ...codexes()].map((p) => p.cmd.slice(0, 200)).join('\n')}`); }
@@ -499,6 +500,7 @@ async function serverDies(a: App, projectId: string) {
   check(serverPid() !== was && base(page) === `http://127.0.0.1:${PORT}`, '같은 포트로 새 서버가 뜨고 화면을 새로 읽는다');
   await answer('죽기 전의 답');
   pass(`보던 대화가 다시 나온다 (${new URL(page.url()).hash.replace(/[^/]+$/, '…')})`);
+  check(await page.getByLabel('메시지', { exact: true }).inputValue() === '아직 안 보낸 글', '쓰던 글이 입력칸에 남아 있다');
   await say(task('이어서 해 줘', [{ say: '다시 켠 뒤의 답' }]));
   await answer('다시 켠 뒤의 답');
   await answer('죽기 전의 답');

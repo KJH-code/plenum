@@ -46,8 +46,27 @@ async function server(b: ReturnType<typeof box>) {
   const run = await startServer({ cfgDir: b.cfgDir, env: b.env, port: 0, keepKey: false });
   const headers = { 'X-Plenum': '1', 'Content-Type': 'application/json', Cookie: `${cookieName(run.port)}=${run.pair.cookie}`, 'X-Plenum-Page': run.pair.page };
   const add = async (repo: string) => { const r = await fetch(`http://127.0.0.1:${run.port}/api/projects`, { method: 'POST', headers, body: JSON.stringify({ kind: 'github', url: URL_(repo) }) }); return { status: r.status, body: await r.json() as any }; };
-  return { run, add };
+  const post = async (to: string, body: object) => { const r = await fetch(`http://127.0.0.1:${run.port}/api/${to}`, { method: 'POST', headers, body: JSON.stringify(body) }); return { status: r.status, body: await r.json() as any }; };
+  return { run, add, post };
 }
+
+// 받기가 실패하면 그 폴더를 지운다 → 그 전에 프로젝트로 넣어 쓰기 시작하면 쓴 것까지 사라진다
+it('받는 중인 폴더는 프로젝트로 넣지 못하고, 무엇을 하는 중인지 말한다. 끝나면 넣을 수 있다', async () => {
+  const b = box(), { run, add, post } = await server(b);
+  const where = async () => (await post('clone-target', { url: URL_('one') })).body;
+  expect(await where()).toMatchObject({ exists: false, receiving: false });
+  const one = add('one');
+  await until(() => b.pids().length === 2, 'git 과 그 자식');
+  expect(await where()).toMatchObject({ exists: true, receiving: true });
+  expect(await add('one')).toMatchObject({ status: 409, body: { error: `지금 받는 중이다: ${b.at('one')} — 다 받으면 목록에 들어간다` } });
+  for (const dir of [b.at('one'), b.at('one') + path.sep, path.join(b.at('one'), '.git')]) expect(await post('projects', { kind: 'local', path: dir })).toMatchObject({ status: 409, body: { error: expect.stringContaining('받는 중인 폴더다') } });
+  // 이름이 비슷한 다른 폴더와 받는 곳 자체는 된다
+  fs.mkdirSync(b.at('one-2'));
+  for (const dir of [b.at('one-2'), b.cloneDir]) expect((await post('projects', { kind: 'local', path: dir })).status).toBe(201);
+  await run.stop(8000);
+  await Promise.allSettled([one]);
+  expect(fs.readdirSync(b.cloneDir)).toEqual(['one-2']);
+}, 30000);
 
 it('둘을 받는 중에 끄면: 하는 중이라고 세고, git 이 자식까지 끝나고, 만들다 만 폴더만 지운다', async () => {
   const b = box(), { run, add } = await server(b);
@@ -58,8 +77,9 @@ it('둘을 받는 중에 끄면: 하는 중이라고 세고, git 이 자식까�
   const two = [add('one'), add('two')];
   await until(() => b.pids().length === 4, 'git 둘과 그 자식');
   expect(run.busy()).toEqual({ chats: 0, runs: 0, other: true });
-  // 원래 있던 폴더와, 지금 받는 폴더를 한 번 더
-  for (const n of ['mine', 'empty', 'one']) expect(await add(n)).toMatchObject({ status: 409, body: { error: expect.stringContaining('이미 있다') } });
+  // 지금 받는 폴더를 한 번 더, 그리고 원래 있던 폴더
+  expect((await add('one')).status).toBe(409);
+  for (const n of ['mine', 'empty']) expect(await add(n)).toMatchObject({ status: 409, body: { error: expect.stringContaining('이미 있다') } });
   expect(fs.existsSync(b.at('one'))).toBe(true);
   await run.stop(8000);
   expect(run.busy().other).toBe(false);

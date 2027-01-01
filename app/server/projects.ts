@@ -25,8 +25,9 @@ function addEntry(cfgDir: string | undefined, entry: Omit<ProjectEntry, 'id'>): 
   return full;
 }
 
-export async function addLocal(cfgDir: string | undefined, input: string, name?: string): Promise<ProjectEntry> {
+export async function addLocal(cfgDir: string | undefined, input: string, name?: string, clones?: Clones): Promise<ProjectEntry> {
   const dir = absolutePath(input, '폴더 경로');
+  if (clones?.receiving(dir)) throw new UserError(409, `지금 GitHub 에서 받는 중인 폴더다: ${dir} — 다 받으면 목록에 들어간다`);
   if (!fs.existsSync(dir)) throw new UserError(400, `폴더가 없다: ${dir}`);
   if (!fs.statSync(dir).isDirectory()) throw new UserError(400, `폴더가 아니다: ${dir}`);
   return addEntry(cfgDir, { name: (name && name.trim()) || path.basename(dir), path: dir, source: 'local' });

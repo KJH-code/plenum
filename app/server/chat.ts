@@ -12,7 +12,7 @@ import {
   type Card, type CardReply, type ChatConflict, type ChatEvent, type ChatInfo, type ChatRegistry, type ChatState, type LimitWindow, type Limits,
   type ModeName, type ProviderLimits, type RunInfo, type TranscriptItem, type UnsentChat, type WorkerPermission, type WorkerRun, limitGate, providerGate,
 } from './chatTypes.ts';
-import { createAcpDriver, type AcpDriver, type AcpMcpServer } from './provider/acp.ts';
+import { AUTH_SUBTYPE, createAcpDriver, type AcpDriver, type AcpMcpServer } from './provider/acp.ts';
 import { changesOf } from './provider/changes.ts';
 import { createClaudeDriver, HOOK_MARK, limitsFromUsage, type ClaudeDriver } from './provider/claude.ts';
 import { APP_DIR, APP_VERSION, claudeCommand, hasSetup, loadOptionTable, loadProviders, loginThen, SETUP_PLACE, type ProviderConfig } from './provider/config.ts';
@@ -501,7 +501,7 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
       }
       case 'turnEnd':
         let { text } = ev;
-        if (ev.startFailed === 'login') {
+        if (ev.startFailed === 'login' || (c.acp && ev.rawSubtype === AUTH_SUBTYPE)) { // 시작할 때, 또는 대화 중에 풀렸을 때
           const how = c.provider.cfg && loginThen(c.provider.cfg, platform, '다시 시작한다');
           text = `${c.provider.name} 로그인이 필요하다${how ? ` — ${how}` : ''}`;
         }

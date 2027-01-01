@@ -8,7 +8,7 @@ import type { SetupInfo } from '../server/chatTypes.ts';
 import { createAppKey } from '../server/key.ts';
 import { launch, type Command } from '../server/open.ts';
 import { isAlive, killTree, waitGone } from '../server/proc.ts';
-import { appendPath, createSetup, failMessage, failReason, frontPath, installCommand, readableTail, registryPath, toolDir, type SetupOptions } from '../server/setup.ts';
+import { appendPath, createSetup, failMessage, failReason, frontPath, installCommand, readableTail, registryPath, toolDir, wholeErrors, type SetupOptions } from '../server/setup.ts';
 import { openPowerShell, powershellExe, terminalCommand, typedCommand } from '../server/terminal.ts';
 import { inProcess, tmpDir } from './helpers.ts';
 
@@ -112,8 +112,8 @@ describe('설치', () => {
   it('명령 모양: 공식 명령 그대로, 시스템의 PowerShell, PSModulePath 없음', () => {
     const env: NodeJS.ProcessEnv = { ...baseEnv(), psmodulepath: 'x' };
     const claude = installCommand('claude', env), codex = installCommand('codex', env);
-    expect([claude.cmd, claude.args]).toEqual(['C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'irm https://claude.ai/install.ps1 | iex']]);
-    expect(codex.args).toEqual(['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'ByPass', '-Command', 'irm https://chatgpt.com/codex/install.ps1 | iex']);
+    expect([claude.cmd, claude.args]).toEqual(['C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', wholeErrors('irm https://claude.ai/install.ps1 | iex')]]);
+    expect(codex.args).toEqual(['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'ByPass', '-Command', wholeErrors('irm https://chatgpt.com/codex/install.ps1 | iex')]);
     for (const c of [claude, codex]) expect(Object.keys(c.env).filter((k) => /psmodulepath/i.test(k))).toEqual([]);
     expect([claude.env.CODEX_NON_INTERACTIVE, codex.env.CODEX_NON_INTERACTIVE, env.PSModulePath !== undefined]).toEqual([undefined, '1', true]);
   });
@@ -272,10 +272,10 @@ describe('설치 실패의 이유', () => {
     expect(failMessage('codex', 1, ps('Downloaded Codex archive checksum did not match expected digest.', 'At line:233 char:9'))).toBe('설치가 끝까지 되지 않았다(종료 코드 1): Downloaded Codex archive checksum did not match expected digest. 다시 해 보고, 또 안 되면 아래 "직접 해 보기"를 쓴다');
     for (const text of ['', '디스크에 자리가 없다']) expect(failMessage('codex', null, text)).toBe('설치가 끝까지 되지 않았다(종료 코드 모름). 다시 해 보고, 또 안 되면 아래 "직접 해 보기"를 쓴다');
   });
-  it('이유 뽑기: 마지막 오류, 창 너비에서 잘린 줄은 잇는다, 너무 길면 자른다', () => {
+  it('이유 뽑기: 마지막 오류의 글만, 너무 길면 자른다', () => {
     expect(failReason('irm https://claude.ai/install.ps1 | iex : 첫째\nAt line:1 char:1\n+ x\n\nirm https://claude.ai/install.ps1 | iex : Checksum verification failed\nAt line:9 char:5\n+ y')).toBe('Checksum verification failed');
-    const long = `iex : ${'가'.repeat(37)}`;
-    expect(failReason(`앞줄\n${long}\n나다.\n위치 줄:1 문자:1`)).toBe(`${'가'.repeat(37)}나다`);
+    const warned = `WARNING: https://releases.openai.com/codex/${'x'.repeat(60)}; retrying from GitHub Releases.`;   // 바로 앞의 긴 줄은 이유가 아니다
+    expect(failReason(`${warned}\nInvoke-WebRequest : 원격 서버에서 (404) 찾을 수 없음 오류를 반환했습니다.\n위치 줄:1 문자:1`)).toBe('원격 서버에서 (404) 찾을 수 없음 오류를 반환했습니다');
     expect(failReason(`${'x'.repeat(300)}\nAt C:\\a b\\i.ps1:3 char:1`)).toBe(`${'x'.repeat(200)}…`);
     for (const none of ['', 'At line:1 char:1', '\nAt line:1 char:1', '그냥 글']) expect(failReason(none)).toBeNull();
   });
@@ -415,6 +415,26 @@ describe.runIf(WIN)('진짜 Windows', () => {
     expect(await new Promise((r) => child.once('close', r)), text).toBe(0);
     expect(text.trim()).toBe('BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD');
   });
+
+  it('안 된 이유가 창 너비에서 접히거나 앞줄과 섞이지 않는다. 종료 코드는 그대로', async () => {
+    const go = async (script: string) => {
+      const c = installCommand('codex', process.env);
+      const child = spawn(c.cmd, [...c.args.slice(0, -1), wholeErrors(script)], { env: c.env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      const out: Buffer[] = [];
+      child.stdout.on('data', (d) => out.push(d));
+      child.stderr.on('data', (d) => out.push(d));
+      const code = await new Promise<number>((r) => child.once('close', r));
+      return { code, text: readableTail(Buffer.concat(out)) };
+    };
+    const why = `Downloaded Codex archive checksum did not match expected digest. Expected: ${'a'.repeat(64)} Actual: ${'b'.repeat(20)}`;
+    const thrown = await go(`Write-Warning 'https://releases.openai.com/${'x'.repeat(70)}'; throw '${why}'`);
+    expect([thrown.code, failReason(thrown.text)], thrown.text).toEqual([1, why]);
+    const offline = await go('irm http://127.0.0.1:1/install.ps1 | iex');
+    expect(failMessage('codex', offline.code, offline.text), offline.text).toBe('설치가 끝까지 되지 않았다(종료 코드 1). 인터넷이 되는지 보고 다시 한다');
+    // 공식 스크립트가 스스로 끝낼 때의 코드와, 잘 됐을 때
+    expect((await go("'exit 7' | iex")).code).toBe(7);
+    expect(await go("'Write-Output ok' | iex")).toEqual({ code: 0, text: 'ok' });
+  }, 60000);
 
   it('Git 의 tar 가 PATH 앞에 있어도 설치 스크립트는 Windows 의 tar 를 부른다', async () => {
     const git = tmpDir('git-');

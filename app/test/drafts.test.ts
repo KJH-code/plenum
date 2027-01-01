@@ -1,6 +1,6 @@
 // 쓰던 글(web/src/drafts.ts): 어디에 기억하고, 보낸 뒤 무엇이 남는지
-import { expect, it, vi } from 'vitest';
-import { afterSent, chatDraft, createDrafts, NEW_DRAFT, sessionDraft } from '../web/src/drafts.ts';
+import { describe, expect, it, vi } from 'vitest';
+import { afterSent, chatDraft, createDrafts, keepOverReload, NEW_DRAFT, sessionDraft } from '../web/src/drafts.ts';
 
 it('보낸 뒤: 보낸 글만 지우고 더 쓴 글은 남긴다. 고쳐 썼으면 그대로', () => {
   expect(afterSent('둘째', '둘째')).toBe('');
@@ -78,4 +78,43 @@ it('되돌아온 글은 이미 쓴 글 앞에. 보내는 중이면 quiet 가 기
   d.end(NEW_DRAFT);
   await wait;
   await d.quiet(NEW_DRAFT);
+});
+
+describe('새로고침을 넘기기', () => {
+  // 한 탭: 저장소는 남고 화면(글·창)은 새로 생긴다
+  function tab(first?: string) {
+    const kept = new Map<string, string>(first === undefined ? [] : [['plenum.drafts', first]]);
+    const store = { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => { kept.set(k, v); }, removeItem: (k: string) => { kept.delete(k); } };
+    const load = () => {
+      const d = createDrafts(), leave: (() => void)[] = [];
+      keepOverReload(d, { addEventListener: (type: string, f: any) => { if (type === 'pagehide') leave.push(f); } } as any, store);
+      return { d, leave: () => leave.forEach((f) => f()) };
+    };
+    return { kept, load };
+  }
+  it('쓰던 글이 그대로 돌아오고, 저장소에는 안 남는다', () => {
+    const t = tab(), a = t.load();
+    a.d.set(NEW_DRAFT, '새 글'); a.d.link('c1', 'S1'); a.d.set(chatDraft('c1'), '길게\n쓰던 글');
+    a.leave();
+    const b = t.load();
+    expect([b.d.get(NEW_DRAFT), b.d.get(sessionDraft('s1'))]).toEqual(['새 글', '길게\n쓰던 글']);
+    expect(t.kept.size).toBe(0);
+  });
+  it('보내는 중인 글은 안 넘긴다(두 번 보내지 않게). 다 지웠으면 옛 글이 살아나지 않는다', () => {
+    const t = tab(), a = t.load();
+    a.d.set(NEW_DRAFT, '가는 중'); a.d.begin(NEW_DRAFT); a.d.set(sessionDraft('s'), '남을 글');
+    a.leave();
+    const b = t.load();
+    expect([b.d.get(NEW_DRAFT), b.d.get(sessionDraft('s'))]).toEqual(['', '남을 글']);
+    b.leave(); b.d.set(sessionDraft('s'), ''); b.leave();   // 뒤로 가기로 되살아난 화면은 두 번 떠난다
+    expect(t.kept.size).toBe(0);
+  });
+  it('저장소의 이상한 값·못 쓰는 저장소에도 켜진다', () => {
+    for (const bad of ['{', '{}', 'null', '[1, ["new"], ["new", 3], null]']) expect(tab(bad).load().d.get(NEW_DRAFT)).toBe('');
+    const no = () => { throw new Error('막힘'); }, d = createDrafts();
+    let leave = () => {};
+    keepOverReload(d, { addEventListener: (_: string, f: any) => { leave = f; } } as any, { getItem: no, setItem: no, removeItem: no });
+    d.set(NEW_DRAFT, '가');
+    expect(leave).not.toThrow();
+  });
 });

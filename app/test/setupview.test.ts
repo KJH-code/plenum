@@ -9,7 +9,7 @@ import { catsFor } from '../web/src/Settings.tsx';
 import { AiSettings, StartPage } from '../web/src/Setup.tsx';
 import { elapsed, nextStep, NO_SETUP, SetupContext, type Setup } from '../web/src/setupState.ts';
 
-const ai = (id: string, problem: ProviderInfo['problem'] | undefined, hint = 'h'): Ai => ({ id, name: aiName(id, id === 'codex' ? 'Codex' : id), models: [], effortSelect: false, info: problem === undefined ? null : ({ id, problem, hint, warnings: [], models: [] } as unknown as ProviderInfo) });
+const ai = (id: string, problem: ProviderInfo['problem'] | undefined, hint = 'h'): Ai => ({ id, name: aiName(id, id === 'codex' ? 'Codex' : id), models: [], effortSelect: false, info: problem === undefined ? null : ({ id, installed: problem !== 'not-installed', problem, hint, warnings: [], models: [] } as unknown as ProviderInfo) });
 const ais = (list: Ai[], o: Partial<Ais> = {}): Ais => ({ list, checking: false, warnings: [], error: null, of: (id) => list.find((a) => a.id === id)!, recheck() {}, reload() {}, ...o });
 const job = (o: Partial<SetupJob> = {}): SetupJob => ({ tool: 'codex', state: 'running', startedAt: Date.now() - 80_500, message: null, output: '', manual: 'irm x | iex', ...o });
 const setup = (info: Partial<SetupInfo> | null = {}, o: Partial<Setup> = {}): Setup => ({ ...NO_SETUP, info: info && { canRun: true, git: true, job: null, ...info }, ...o });
@@ -58,6 +58,10 @@ describe('안내와 단추(Windows)', () => {
     expect(failed.match(/<button/g)).toHaveLength(2);
     expect(failed).toContain('<button type="button" class="btn" aria-label="Codex 다시 설치">다시 설치</button>');
     expect(draw(NO_SETUP, createElement(AiProblem, { ai: ai('codex', 'failed'), ais: ais([]) }))).not.toContain('다시 설치');
+    // Codex 를 다시 깔아도 안 고쳐지는 실패(Plenum 의 연결 파일이 없다)에는 그 단추가 없다
+    const ours = ai('codex', 'failed', 'Codex 연결 파일(codex-acp)이 없다. Plenum 을 다시 설치한다');
+    ours.info!.installed = false;
+    for (const html of [problem(ours), start([ours])]) { expect(html).toContain('Plenum 을 다시 설치한다'); expect(html).not.toContain('>다시 설치</button>'); }
   });
   it('설정으로 더한 AI 에는 단추가 없고 서버의 안내를 그대로', () => {
     const html = problem(ai('my-ai', 'not-installed', 'my-ai 를 설치하고 다시 확인한다'));

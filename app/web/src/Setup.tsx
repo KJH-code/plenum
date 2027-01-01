@@ -32,6 +32,7 @@ export function AiButton({ ai, primary = false }: { ai: Ai; primary?: boolean })
   const id = ai.id, job = jobOf(s, id), problem = ai.info?.problem;
   if (job?.state === 'running') return <><span className="s-now" data-testid="installing">설치하는 중… <Elapsed since={job.startedAt} /></span><button type="button" className="btn" aria-label={`${ai.name} 설치 취소`} onClick={s.cancel}>취소</button></>;
   if (!problem || (s.settling && s.info!.job?.tool === id)) return null;
+  if (problem === 'failed' && !ai.info!.installed) return null; // Plenum 쪽 파일이 없는 것이다. AI 를 다시 깔아도 그대로다
   const again = problem !== 'login' && problem !== 'failed' && (job?.state === 'failed' || job?.state === 'cancelled');
   return (
     <button type="button" className={`btn${primary ? ' primary' : ''}`} aria-label={`${ai.name} ${VERB[problem]}${again ? ' 다시 하기' : ''}`} disabled={problem !== 'login' && isRunning(s)}

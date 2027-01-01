@@ -74,12 +74,15 @@ const GIT_COMMAND = 'winget install --id Git.Git -e --source winget';
 const GIT_PAGE = 'https://git-scm.com/downloads/win';
 const DOCS: Record<SetupTool, string> = { claude: 'https://code.claude.com/docs/en/setup', codex: 'https://developers.openai.com/codex/cli', git: 'https://git-scm.com/downloads' };
 
+// 안 잡힌 오류는 PowerShell 이 창 너비(80칸)에서 접어 쓴다 → 잡아서 접지 않고 쓴다. 종료 코드는 안 잡았을 때와 같은 1. 스크립트가 스스로 부른 exit 는 그대로다
+export const wholeErrors = (script: string): string => `try { ${script} } catch { [Console]::Error.WriteLine(($_ | Out-String -Width 4096)); exit 1 }`;
+
 export function installCommand(ai: Ai, env: Env): Command & { env: Env } {
   const { args, script } = OFFICIAL[ai], exe = powershellExe(env);
   const own: Env = { ...withoutPsModules(env), ...(ai === 'codex' ? { CODEX_NON_INTERACTIVE: '1' } : {}) }; // 묻지 않게
   // 스크립트는 tar 를 이름으로 부른다. Git·MSYS2 의 tar 가 먼저 잡히면 C:\… 를 다른 컴퓨터의 이름으로 읽고 실패한다 → Windows 의 것이 먼저
   frontPath(own, path.win32.resolve(exe, '..', '..', '..'));
-  return { cmd: exe, args: ['-NoProfile', '-NonInteractive', ...args, '-Command', script], env: own };
+  return { cmd: exe, args: ['-NoProfile', '-NonInteractive', ...args, '-Command', wholeErrors(script)], env: own };
 }
 
 // 줄마다 따로 읽는다: PowerShell 은 콘솔 글자표(한국어 Windows 는 CP949), 설치 프로그램은 UTF-8 로 쓴다. 줄바꿈 바이트는 두 글자표에서 같다
@@ -98,19 +101,16 @@ export function readableTail(buf: Buffer): string {
 }
 
 // ── 안 된 이유 ──────────────────────────────────────────
-// PowerShell 오류는 "글 / 위치 줄:1 문자:2 / + 원문 줄 / …" 꼴이다. 마지막 오류의 글만 뽑는다. 긴 글은 창 너비(80칸부터)에서 잘려 여러 줄로 온다
+// PowerShell 오류는 "글 / 위치 줄:1 문자:2 / + 원문 줄 / …" 꼴이다. 마지막 오류의 글만 뽑는다(한 줄에 온다: wholeErrors)
 const AT = /^(At|위치) .*:\d+ (char|문자):\d+/;
 const MAX_REASON = 200;
-const columns = (s: string) => [...s].reduce((n, ch) => n + (/[\u1100-\u11ff\u3000-\ud7ff\uff00-\uff60]/.test(ch) ? 2 : 1), 0);
 export function failReason(text: string): string | null {
   const lines = text.split('\n');
   let at = lines.length - 1;
   while (at >= 0 && !AT.test(lines[at])) at--;
   if (at < 1) return null;
-  let line = lines[at - 1];
-  for (let i = at - 2; i >= 0 && columns(lines[i]) >= 79; i--) line = lines[i] + line;
   // 앞에 붙는 명령 이름("irm : ", "irm https://… | iex : ")을 뺀다
-  const reason = line.trim().replace(/^(irm \S+ \| iex|[\w-]+) : /, '').replace(/[.\s]+$/, '');
+  const reason = lines[at - 1].trim().replace(/^(irm \S+ \| iex|[\w-]+) : /, '').replace(/[.\s]+$/, '');
   return reason.length > MAX_REASON ? `${reason.slice(0, MAX_REASON)}…` : reason || null;
 }
 // Windows 가 쓰는 말(영어·한국어)과 claude 설치 프로그램(Node 계열)의 오류 이름

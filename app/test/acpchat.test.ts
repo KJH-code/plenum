@@ -197,6 +197,22 @@ describe('시작 실패', () => {
     await ended(m, id);
   });
 
+  it('대화하는 중에 로그인이 풀려도 같은 곳을 알려 준다', async () => {
+    for (const platform of ['linux', 'win32'] as const) {
+      const s = setup(), exe = path.join(s.root, 'codex.exe');
+      fs.writeFileSync(exe, '');
+      const m = manager({ ...s, env: { ...s.env, CODEX_PATH: exe } }, { platform });
+      const { chat: { chatId: id } } = await m.start(s.project, { ...CODEX, text: '안녕' });
+      await until(() => of(m, id, 'result').length === 1, '첫 답');
+      m.send(id, steps('또', [{ error: { code: -32000, message: 'Authentication required' } }]));
+      await until(() => notices(m, id).length > 0, '알림');
+      const text = `Codex 로그인이 필요하다 — ${platform === 'win32' ? '설정 › AI 연결에서 로그인을' : '터미널에서 codex login 을'} 하고 다시 시작한다`;
+      expect(notices(m, id)).toEqual([['error', text]]);
+      expect(of(m, id, 'result').at(-1)).toMatchObject({ isError: true, text });
+      await m.shutdownAll(3000);
+    }
+  });
+
   it('시간 초과: 무엇을 기다렸는지 알리고 끝낸다. 시간 안에 시작하면 아무 일 없다', async () => {
     const s = setup({ FAKE_ACP_STUCK: 'session/new' });
     const m = manager(s, { startTimeoutMs: 700 });

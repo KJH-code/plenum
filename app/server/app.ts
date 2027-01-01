@@ -255,14 +255,14 @@ export function createHandler(opts: ServerOptions = {}) {
     if (a === 'clone-target' && method === 'POST') {
       const body = await readBody(req);
       const t = cloneTarget(cfg, String(body.url || ''));
-      return send(res, 200, { repo: t.ref.repo, owner: t.ref.owner, dest: t.dest, exists: fs.existsSync(t.dest) });
+      return send(res, 200, { repo: t.ref.repo, owner: t.ref.owner, dest: t.dest, exists: fs.existsSync(t.dest), receiving: clones.receiving(t.dest) });
     }
 
     if (a === 'projects') {
       if (!b && method === 'GET') return send(res, 200, await listProjects(cfg));
       if (!b && method === 'POST') {
         const body = await readBody(req);
-        const p = body.kind === 'github' ? await addGitHub(cfgDir, String(body.url || ''), clones, findGit) : body.kind === 'local' ? await addLocal(cfgDir, body.path, body.name) : null;
+        const p = body.kind === 'github' ? await addGitHub(cfgDir, String(body.url || ''), clones, findGit) : body.kind === 'local' ? await addLocal(cfgDir, body.path, body.name, clones) : null;
         if (!p) throw new UserError(400, 'kind는 local 또는 github');
         return send(res, 201, { ...p, detection: await detect(p.path) });
       }

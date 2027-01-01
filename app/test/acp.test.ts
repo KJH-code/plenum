@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { commandText, createAcpDriver, windowsFromQuota, type AcpDriverOptions, type OptionTable } from '../server/provider/acp.ts';
+import { AUTH_SUBTYPE, commandText, createAcpDriver, windowsFromQuota, type AcpDriverOptions, type OptionTable } from '../server/provider/acp.ts';
 import type { ProviderEvent } from '../server/provider/events.ts';
 import { makeFakeAcp, steps } from './fakeacp.ts';
 import { APP } from './helpers.ts';
@@ -80,7 +80,7 @@ describe('시작', () => {
   it('턴 중의 -32000 도 로그인 글이 되고, 다른 오류는 어댑터의 글을 담는다', () => {
     const x = ready();
     const [login] = x.get({ id: 3, error: { code: -32000, message: 'Authentication required' } });
-    expect(login).toMatchObject({ type: 'turnEnd', isError: true });
+    expect(login).toMatchObject({ type: 'turnEnd', isError: true, rawSubtype: AUTH_SUBTYPE });
     expect(login.text).toContain('로그인이 필요하다');
     expect(login.startFailed).toBeUndefined();
     x.d.prompt('다시');
