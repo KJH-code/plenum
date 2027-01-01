@@ -77,8 +77,10 @@ function run() {
       session.defaultSession.webRequest.onBeforeSendHeaders({ urls: [`${originOf(r.port)}/*`] }, (d, done) => {
         done({ requestHeaders: win && d.webContentsId === win.webContents.id ? withKey(d.requestHeaders, cookieLine, page) : d.requestHeaders });
       });
-      const hash = /#.*$/.exec(win.webContents.getURL())?.[0] ?? ''; // 다시 켰으면 보던 화면으로
-      await win.loadURL(`${originOf(r.port)}/${hash}`).catch((e) => { if (win) note(`화면을 못 열었다: ${e.message}`); });
+      const was = win.webContents.getURL();
+      // 다시 켰으면 보던 화면(#…)으로. 포트가 같을 때 loadURL 은 같은 문서 안에서 옮기기만 해서 옛 화면이 남는다 → 새로 읽는다
+      if (isOurs(was, r.port)) win.webContents.reload();
+      else await win.loadURL(`${originOf(r.port)}/${/#.*$/.exec(was)?.[0] ?? ''}`).catch((e) => { if (win) note(`화면을 못 열었다: ${e.message}`); });
     } catch (e: any) {
       if (ending) return;
       note(`켜지 못했다: ${e.message}`);

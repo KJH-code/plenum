@@ -69,9 +69,9 @@ export function editorCommand(editor: string, dir: string, platform = process.pl
   return commandFor(resolved, args, platform, ['에디터 명령', ...args.map(() => '경로')]);
 }
 
-// 명령을 끝날 때까지(최대 timeoutMs) 돌려 종료 코드와 출력(stdout+stderr, decodeOutput)을 받는다. 시간이 넘으면 죽이고 timedOut.
+// 명령을 끝날 때까지(최대 timeoutMs) 돌려 종료 코드와 출력(stdout+stderr, decodeOutput)을 받는다. 시간이 넘으면 죽이고 timedOut. signal 을 끊어도 똑같이 죽인다.
 export interface CommandResult { code: number | null; output: string; timedOut: boolean; error?: string }
-export function runCommand(c: Command, opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number } = {}): Promise<CommandResult> {
+export function runCommand(c: Command, opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; signal?: AbortSignal } = {}): Promise<CommandResult> {
   return new Promise((resolve) => {
     let child;
     try {
@@ -87,18 +87,20 @@ export function runCommand(c: Command, opts: { cwd?: string; env?: NodeJS.Proces
     let timedOut = false;
     let done = false;
     let grace: NodeJS.Timeout | undefined;
-    const finish = (r: CommandResult) => { if (!done) { done = true; clearTimeout(t); if (grace) clearTimeout(grace); resolve(r); } };
+    const finish = (r: CommandResult) => { if (!done) { done = true; clearTimeout(t); if (grace) clearTimeout(grace); opts.signal?.removeEventListener('abort', kill); resolve(r); } };
     // 시간이 넘으면 프로세스 트리째 죽인다(POSIX는 프로세스 그룹). Windows에서 .cmd 는 cmd.exe 가 감싸서 child.kill() 은 cmd.exe 만 죽이고
     // 그 아래 node 등 손자 프로세스가 남아 출력 파이프를 붙잡는다 → taskkill /T /F. 그래도 파이프가 안 닫히면 2초 뒤 끊고 끝낸다.
-    const t = setTimeout(() => {
-      timedOut = true;
+    const kill = () => {
+      if (grace) return;
       if (process.platform === 'win32' && child.pid) spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () => child.kill());
       else { try { process.kill(-child.pid!, 'SIGKILL'); } catch { child.kill('SIGKILL'); } }
       grace = setTimeout(() => {
         child.stdout!.destroy(); child.stderr!.destroy(); child.unref();
         finish({ code: null, output: decodeOutput(Buffer.concat(chunks)), timedOut });
       }, 2000);
-    }, opts.timeoutMs ?? 120000);
+    };
+    const t = setTimeout(() => { timedOut = true; kill(); }, opts.timeoutMs ?? 120000);
+    opts.signal?.addEventListener('abort', kill);
     child.once('error', (e) => finish({ code: null, output: decodeOutput(Buffer.concat(chunks)), timedOut, error: `${c.cmd} 실행 실패: ${e.message}` }));
     child.once('close', (code) => finish({ code, output: decodeOutput(Buffer.concat(chunks)), timedOut }));
   });

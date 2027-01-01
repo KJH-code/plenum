@@ -8,6 +8,7 @@ import { createCopies, type CopiesOptions } from '../server/copies.ts';
 import { withLocalDirect } from '../server/chat.ts';
 import { finishedRun } from '../server/mcp.ts';
 import { isAlive, ownerStartTime } from '../server/proc.ts';
+import { trackBusy } from '../server/start.ts';
 import { readWorkers } from '../server/workers.ts';
 import { spawn } from 'node:child_process';
 import { git, spawnServer } from './helpers.ts';
@@ -564,6 +565,21 @@ async function mergeable(onStep: NonNullable<CopiesOptions['onStep']> = () => {}
   return { b, s, l, id, get, merge, reboot };
 }
 const busy = () => Object.assign(new Error('잡고 있다'), { code: 'EBUSY' });
+
+it('합치거나 되돌리는 동안은 하는 중이라고 센다(창을 닫을 때 묻는다)', async () => {
+  let now: () => unknown = () => null;
+  const seen: unknown[] = [], x = await mergeable(() => { seen.push(now()); });
+  now = trackBusy(x.s.handler, () => false);
+  const idle = { chats: 0, runs: 0, other: false };
+  for (const go of [x.merge, () => x.s.post(`/api/runs/${x.id}/undo`)]) {
+    expect(now()).toEqual(idle);
+    seen.length = 0;
+    expect((await go()).status).toBe(200);
+    expect(seen.length).toBeGreaterThan(0);
+    for (const v of seen) expect(v).toEqual({ ...idle, other: true });
+  }
+  expect(now()).toEqual(idle);
+});
 
 describe('복사본에만 남은 파일', () => {
   const ignoring = async (list: ReturnType<typeof write>[]) => {

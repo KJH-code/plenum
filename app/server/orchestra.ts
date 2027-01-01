@@ -44,6 +44,7 @@ export interface OrchestraOptions {
 export interface OrchestraServer extends Orchestra {
   setPort(port: number): void;                  // listen() 뒤에. 그 전에는 도구를 붙이지 않는다
   own(leaderChatId: string, runId: string): RunInfo;       // 이 지휘자가 맡긴 일이 아니면 던진다
+  moving(): boolean;                            // 합치거나 되돌리는 중인가
   told(leaderChatId: string, runIds: string[]): void;      // 지휘자가 결과를 받았다. wait 로 다시 주지 않는다
   changes(runId: string): Promise<{ changes: Change[]; more: number }>;
   test(w: Pick<HiredWorker, 'provider' | 'model' | 'effort'>, signal?: AbortSignal): Promise<{ ok: boolean; message: string; seconds: number }>;
@@ -755,6 +756,7 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
     runsOf: (sessionId) => [...runs.values()].filter((r) => r.session === sessionId).map(view),
     get: (runId) => { const r = runs.get(runId); return r ? view(r) : null; },
     recover,
+    moving: () => [...runs.values()].some((r) => r.x.busy && r.op !== null),
     // 도는 일은 멈추지 않고 손만 뗀다: 프로세스는 chats.shutdownAll 이 끝내고, 거두기는 다음에 켤 때 한다.
     // 막 띄우는 중인 채팅과 폴더를 바꾸는 중인 합치기만 기다린다
     async shutdown(ms = 3000) {

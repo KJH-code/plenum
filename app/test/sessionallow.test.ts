@@ -313,6 +313,8 @@ describe('폴더 훅 명령', () => {
     expect(withHookExe(env, 'C:\\Users\\홍길동\\Plenum.exe', ';')).toEqual({ Path: `C:\\Windows;${HOOK_BIN}`, X: '1', PLENUM_HOOK_EXE: 'C:\\Users\\홍길동\\Plenum.exe' });
     expect(env).toEqual({ Path: 'C:\\Windows', X: '1' });
     expect(withHookExe({}, 'x', ';').PATH).toBe(HOOK_BIN);
+    // 둘 다 있으면 Windows 의 Node 가 자식에게 넘기는 쪽(PATH). 적힌 순서와 상관없다
+    for (const both of [{ Path: 'a', PATH: 'b' }, { PATH: 'b', Path: 'a' }]) expect(withHookExe(both, 'x', ';')).toMatchObject({ Path: 'a', PATH: `b;${HOOK_BIN}` });
   });
 
   it('hook.cjs 는 node -e 훅과 같은 줄을 쓴다', async () => {
