@@ -613,7 +613,7 @@ describe('지난 세션 API', () => {
   });
 
   it.each<[string, Record<string, string>, string]>([
-    ['로그인 안 함', { FAKE_ACP_LOGIN: 'needed' }, '터미널에서 codex login 을 하고 다시 확인한다'],
+    ['로그인 안 함', { FAKE_ACP_LOGIN: 'needed' }, `${WIN ? '설정 › AI 연결에서 로그인을' : '터미널에서 codex login 을'} 하고 다시 확인한다`],
     ['바로 죽음', { FAKE_ACP_EXIT: 'initialize' }, 'Codex 어댑터가 끝났다(1). 잠시 뒤 다시 확인한다'],
     ['목록만 답이 없음', { FAKE_ACP_STUCK: 'session/list' }, 'session/list 의 답이 없다. 잠시 뒤 다시 확인한다'],
   ])('목록을 못 받아 모르는 세션은 503 과 이유(%s). Claude 세션은 그대로 읽는다', async (_n, extra, why) => {

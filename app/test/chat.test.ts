@@ -577,7 +577,7 @@ describe('합성 대본', () => {
   it('PATH 에 claude 가 없으면 400', async () => {
     const s = setup();
     const m = manager(s, { ...s.fake.env(), PATH: path.join(s.root, '빈 PATH') });
-    await expect(m.start(s.project, { text: '안녕' })).rejects.toThrow(/PATH/);
+    await expect(m.start(s.project, { text: '안녕' })).rejects.toMatchObject({ status: 400, message: process.platform === 'win32' ? 'claude 를 찾지 못했다 — 설정 › AI 연결에서 Claude Code 를 설치하고 다시 보낸다' : 'claude 를 PATH 에서 못 찾았다 — Claude Code 를 설치하고 Plenum 을 다시 시작' });
   });
 
   it('JSON 이 아닌 줄·모르는 type 은 무시한다', async () => {
