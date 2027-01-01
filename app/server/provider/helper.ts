@@ -12,7 +12,7 @@ import { UserError } from '../errors.ts';
 import { pathKey } from '../pathkey.ts';
 import { addPid, killTree, killTreeNow, removePid } from '../proc.ts';
 import { createPast, inUse, windowsFromQuota } from './acp.ts';
-import { APP_VERSION, loadProviders, loginGuide, type ProviderConfig } from './config.ts';
+import { APP_VERSION, loadProviders, loginGuide, loginHow, type ProviderConfig } from './config.ts';
 import type { LimitWindow } from './events.ts';
 import { launchFor, pidMatch } from './launch.ts';
 
@@ -221,7 +221,7 @@ export function createHelpers(o: HelperOptions): Helpers {
         // 도는 어댑터는 터미널에서 한 로그인을 모를 수 있다 → 끄고 다음에 새로 띄운다
         h.sessions = [];
         h.failed = true;
-        h.why = loginGuide(h.cfg);
+        h.why = loginGuide(h.cfg, platform);
         await c.close();
         return;
       }
@@ -250,7 +250,7 @@ export function createHelpers(o: HelperOptions): Helpers {
     const items = (async () => {
       const cfg = list().find((x) => x.cfg.id === s.provider)?.cfg;
       if (!cfg) throw new UserError(404, `모르는 AI: ${s.provider}`);
-      const { name, auth } = cfg;
+      const { name } = cfg, how = loginHow(cfg, platform);
       try {
         conn = connect(cfg, 'read', () => {});
         const c = await conn;
@@ -263,7 +263,7 @@ export function createHelpers(o: HelperOptions): Helpers {
         if (e instanceof UserError) throw e;
         if (e instanceof RpcError && inUse(e)) throw new UserError(409, `이 세션은 다른 곳(터미널의 ${name} 등)에서 열려 있다. 그쪽을 닫고 다시 연다`);
         if (e instanceof RpcError && e.code === -32002) throw new UserError(404, '이 프로젝트에 없는 세션');
-        if (e instanceof RpcError && e.code === -32000) throw new UserError(400, `${name} 로그인이 필요하다${auth.loginHint ? ` — ${auth.loginHint}` : ''}`);
+        if (e instanceof RpcError && e.code === -32000) throw new UserError(400, `${name} 로그인이 필요하다${how ? ` — ${how}` : ''}`);
         throw new UserError(500, `${name} 의 지난 기록을 읽지 못했다: ${e?.message ?? e}`);
       }
     })();

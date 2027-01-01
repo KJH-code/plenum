@@ -1016,6 +1016,11 @@ describe('끄고 다시 켜기', () => {
 });
 
 describe('연결 시험', () => {
+  it('Windows 는 로그인 단추가 있는 곳을 알려 준다', async () => {
+    const b = makeBox(), s = await serve(b, { platform: 'win32' });
+    b.env.FAKE_ACP_LOGIN = 'needed';
+    expect((await s.post('/api/workers/test', { provider: 'codex', model: null, effort: null })).body.message).toBe('Codex 에 로그인이 안 되어 있다. 설정 › AI 연결에서 로그인을 하고 다시 시험한다');
+  });
   const T = { provider: 'codex', model: null, effort: null };
   it('답이 오면 통과. 읽기만으로 빈 폴더에서 돌고 목록에 안 남는다', async () => {
     const b = makeBox(), s = await serve(b);
@@ -1028,7 +1033,7 @@ describe('연결 시험', () => {
   it('안 되면 쉬운 말로 이유를 준다', async () => {
     const b = makeBox(), s = await serve(b, { testMs: 700 });
     const why = async (env: Record<string, string>, w: object = T) => { Object.assign(b.env, env); const r = await s.post('/api/workers/test', w); for (const k of Object.keys(env)) delete b.env[k]; return [r.status, r.body.ok, r.body.message ?? r.body.error]; };
-    expect(await why({ FAKE_ACP_LOGIN: 'needed' })).toEqual([200, false, expect.stringMatching(/Codex 에 로그인이 안 되어 있다.*codex login/)]);
+    expect(await why({ FAKE_ACP_LOGIN: 'needed' })).toEqual([200, false, expect.stringMatching(process.platform === 'win32' ? /Codex 에 로그인이 안 되어 있다\. 설정 › AI 연결에서 로그인을 하고/ : /Codex 에 로그인이 안 되어 있다.*codex login/)]);
     expect(await why({ FAKE_ACP_STUCK: 'session/new' })).toEqual([200, false, expect.stringMatching(/초 안에 답하지 않았다/)]);
     expect(await why({ FAKE_ACP_EXIT: 'session/new' })).toEqual([200, false, expect.stringMatching(/Codex/)]);
     expect(await why({}, { ...T, model: '없는 모델' })).toEqual([200, false, expect.any(String)]);

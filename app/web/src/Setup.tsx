@@ -2,10 +2,10 @@
 // 로그인 화면은 여기에 만들지 않는다: 새로 열린 창에서 그 회사의 프로그램이 직접 한다
 import { useContext, useEffect, useState, type ReactNode } from 'react';
 import { api, type Project } from './api';
-import { statusText, type Ai, type Ais } from './ais';
+import type { Ai, Ais } from './ais';
 import { AiMark } from './common';
 import { desktop } from './desktop';
-import { elapsed, hasButtons, isRunning, isSetupAi, jobOf, nextStep, NO_SETUP, SetupContext, useBackCheck, type SetupAi } from './setupState';
+import { aiState, elapsed, hasButtons, isRunning, isSetupAi, jobOf, nextStep, NO_SETUP, SetupContext, useBackCheck, type SetupAi } from './setupState';
 
 export const DOCS: Record<string, string> = { claude: 'https://code.claude.com/docs', codex: 'https://developers.openai.com/codex/cli' };
 const GIT_PAGE = 'https://git-scm.com/downloads';
@@ -24,15 +24,15 @@ function Copy({ text }: { text: string }) {
   return <button type="button" className="btn small" onClick={async () => { try { await navigator.clipboard.writeText(text); setDone(true); } catch { setDone(false); } }}>{done ? '복사함' : '복사'}</button>;
 }
 
-const VERB = { 'not-installed': '설치', 'old-version': '업데이트', login: '로그인' } as const;
+const VERB = { 'not-installed': '설치', 'old-version': '업데이트', login: '로그인', failed: '다시 설치' } as const;
 // 지금 할 일 단추 하나. 설치하는 동안은 걸린 시간과 취소
 export function AiButton({ ai, primary = false }: { ai: Ai; primary?: boolean }) {
   const s = useContext(SetupContext);
   if (!hasButtons(s, ai.id)) return null;
   const id = ai.id, job = jobOf(s, id), problem = ai.info?.problem;
   if (job?.state === 'running') return <><span className="s-now" data-testid="installing">설치하는 중… <Elapsed since={job.startedAt} /></span><button type="button" className="btn" aria-label={`${ai.name} 설치 취소`} onClick={s.cancel}>취소</button></>;
-  if (!problem || problem === 'failed' || (s.settling && s.info!.job?.tool === id)) return null;
-  const again = problem !== 'login' && (job?.state === 'failed' || job?.state === 'cancelled');
+  if (!problem || (s.settling && s.info!.job?.tool === id)) return null;
+  const again = problem !== 'login' && problem !== 'failed' && (job?.state === 'failed' || job?.state === 'cancelled');
   return (
     <button type="button" className={`btn${primary ? ' primary' : ''}`} aria-label={`${ai.name} ${VERB[problem]}${again ? ' 다시 하기' : ''}`} disabled={problem !== 'login' && isRunning(s)}
       onClick={() => (problem === 'login' ? s.login(id) : s.install(id))}>{again ? '다시 하기' : VERB[problem]}</button>
@@ -80,7 +80,7 @@ function AiRows({ ais, primary = [] }: { ais: Ais; primary?: SetupAi[] }) {
             <AiMark ai={a.id} size={16} />
             <div className="s-what">
               <b>{a.name}</b>
-              {!running && <span className="s-st" data-testid="ai-state">{s.settling && s.info?.job?.tool === a.id ? '확인하는 중…' : statusText(a, ais.checking, OPEN, null)}</span>}
+              {!running && <span className="s-st" data-testid="ai-state">{aiState(s, a, ais.checking, OPEN, null)}</span>}
               {problem && isSetupAi(a.id) && <div className="hint">{NEEDS[a.id]}</div>}
               {problem && !running && s.info && (!mine || problem === 'old-version') && <div className="hint">{a.info!.hint}{!mine && DOCS[a.id] && problem !== 'login' && <> <a href={DOCS[a.id]} target="_blank" rel="noreferrer">설치 안내</a></>}</div>}
               {problem === 'failed' && mine && <div className="hint">{failedHint(a)}</div>}
@@ -94,7 +94,7 @@ function AiRows({ ais, primary = [] }: { ais: Ais; primary?: SetupAi[] }) {
   );
 }
 // 서버의 안내는 터미널을 아는 사람에게 하는 말로 끝난다. 이유만 남긴다
-export const failedHint = (a: Ai): string => (a.info?.hint ?? '').replace(/\. 터미널에서 .*$/s, '. 잠시 뒤 다시 확인한다');
+export const failedHint = (a: Ai): string => (a.info?.hint ?? '').replace(/\. 터미널에서 .*$/s, '. 잠시 뒤 다시 확인하고, 그래도 안 되면 다시 설치한다');
 
 const Recheck = ({ ais }: { ais: Ais }) => <button type="button" className="btn ghost" disabled={ais.checking} onClick={ais.recheck}>{ais.checking ? '확인하는 중…' : '다시 확인'}</button>;
 const anyProblem = (ais: Ais) => ais.list.some((a) => a.info?.problem) || !!ais.error;

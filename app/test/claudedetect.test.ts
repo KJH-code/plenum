@@ -32,7 +32,7 @@ const hang = () => {
   fs.appendFileSync(env.FAKE_PIDS, process.pid + '\n' + kid.pid + '\n');
   setInterval(() => {}, 1000);
 };
-if (a === '--version') { if (env.FAKE_VERSION_HANG) hang(); else console.log('2.1.358 (Claude Code)'); }
+if (a === '--version') { if (env.FAKE_VERSION_HANG) hang(); else if (env.FAKE_VERSION_EXIT) process.exitCode = Number(env.FAKE_VERSION_EXIT); else console.log('2.1.358 (Claude Code)'); }
 else if (a === '--help') console.log('  --effort <level>');
 else if (a === 'auth status') {
   const r = JSON.parse(fs.readFileSync(env.FAKE_AUTH_FILE, 'utf8'));
@@ -63,7 +63,7 @@ function setup(answer: Answer) {
 }
 const claudeOf = (l: { providers: ProviderInfo[] }) => l.providers.find((p) => p.id === 'claude')!;
 const json = (v: object) => JSON.stringify({ ...v, email: SECRET }, null, 2);
-const LOGIN: Partial<ProviderInfo> = { login: 'needed', problem: 'login', hint: '터미널에서 claude auth login 을 하고 다시 확인한다' };
+const LOGIN: Partial<ProviderInfo> = { login: 'needed', problem: 'login', hint: WIN ? '설정 › AI 연결에서 로그인을 하고 다시 확인한다' : '터미널에서 claude auth login 을 하고 다시 확인한다' };
 const UNKNOWN: Partial<ProviderInfo> = { login: 'unknown', problem: null, hint: null };
 
 test.each<[string, Answer, Partial<ProviderInfo>]>([
@@ -81,6 +81,18 @@ test.each<[string, Answer, Partial<ProviderInfo>]>([
   expect(s.calls()).toContain('auth status');
   expect(JSON.stringify(list)).not.toContain(SECRET);
   expect(fs.existsSync(s.cfgDir)).toBe(false); // 아무것도 적어 두지 않는다
+});
+
+test('켜지지 않는 claude 는 준비됨이 아니다: 0이 아니게 끝남·실행 안 됨. 채팅이 보는 값(found)은 그대로다', async () => {
+  const s = setup({ out: json({ loggedIn: true }) });
+  const ask = async (env: NodeJS.ProcessEnv) => { const p = createProviders({ cfgDir: s.cfgDir, env }); return [claudeOf(await p.list()), await p.claude()] as const; };
+  const [info, caps] = await ask(s.env({ FAKE_VERSION_EXIT: '132' }));
+  expect(info).toMatchObject({ installed: true, version: null, problem: 'failed', hint: 'Claude Code 가 켜지지 않는다(종료 코드 132). 터미널에서 claude --version 이 되는지 보고 다시 확인한다' });
+  expect(caps).toMatchObject({ found: true, effort: true, broken: '종료 코드 132' });
+  if (!WIN) {
+    fs.writeFileSync(path.join(s.bin, 'claude'), '#!/없는/프로그램\n', { mode: 0o755 });
+    expect((await ask(s.env()))[0]).toMatchObject({ installed: true, problem: 'failed', hint: expect.stringMatching(/^Claude Code 가 켜지지 않는다\(.*실행 실패/) });
+  }
 });
 
 test('claude auth status 가 멈추면 시간 안에 unknown 이고 막지 않는다. 남는 프로세스 0', async () => {
@@ -127,7 +139,7 @@ require(process.argv[2] === '-p' ? ${JSON.stringify(path.join(s.dir, '가짜', '
     // 파일을 지우면 바로 기본(PATH 의 claude)으로 돌아간다
     fs.rmSync(path.join(s.cfgDir, 'providers', 'claude.json'));
     const gone = await srv.call('POST', '/api/projects/p1/chats', { text: '안녕' });
-    expect([gone.status, gone.body.error]).toEqual([400, 'claude 를 PATH 에서 못 찾았다 — Claude Code 를 설치하고 Plenum 을 다시 시작']);
+    expect([gone.status, gone.body.error]).toEqual([400, WIN ? 'claude 를 찾지 못했다 — 설정 › AI 연결에서 Claude Code 를 설치하고 다시 보낸다' : 'claude 를 PATH 에서 못 찾았다 — Claude Code 를 설치하고 Plenum 을 다시 시작']);
   } finally { await srv.handler.chats.shutdownAll(); await srv.close(); }
 });
 

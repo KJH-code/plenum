@@ -15,7 +15,7 @@ import {
 import { createAcpDriver, type AcpDriver, type AcpMcpServer } from './provider/acp.ts';
 import { changesOf } from './provider/changes.ts';
 import { createClaudeDriver, HOOK_MARK, limitsFromUsage, type ClaudeDriver } from './provider/claude.ts';
-import { APP_DIR, APP_VERSION, claudeCommand, loadOptionTable, loadProviders, type ProviderConfig } from './provider/config.ts';
+import { APP_DIR, APP_VERSION, claudeCommand, hasSetup, loadOptionTable, loadProviders, loginThen, SETUP_PLACE, type ProviderConfig } from './provider/config.ts';
 import { rememberModels } from './provider/detect.ts';
 import type { LimitWindow as MeterWindow, Memory, ProviderEvent } from './provider/events.ts';
 import { launchFor, pidMatch, programFor } from './provider/launch.ts';
@@ -499,12 +499,13 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
         return;
       }
       case 'turnEnd':
-        emit(c, { type: 'result', subtype: ev.rawSubtype, isError: ev.isError, text: ev.text, denials: ev.deniedCount ?? 0 });
-        if (c.acp && ev.isError) {
-          const hint = c.provider.cfg?.auth.loginHint;
-          const message = ev.startFailed === 'login' ? `${c.provider.name} 로그인이 필요하다${hint ? ` — ${hint} 을 하고 다시 시작한다` : ''}` : ev.text ?? `${c.provider.name} 의 턴이 오류로 끝났다`;
-          emit(c, { type: 'notice', level: 'error', code: 'other', message });
+        let { text } = ev;
+        if (ev.startFailed === 'login') {
+          const how = c.provider.cfg && loginThen(c.provider.cfg, platform, '다시 시작한다');
+          text = `${c.provider.name} 로그인이 필요하다${how ? ` — ${how}` : ''}`;
         }
+        emit(c, { type: 'result', subtype: ev.rawSubtype, isError: ev.isError, text, denials: ev.deniedCount ?? 0 });
+        if (c.acp && ev.isError) emit(c, { type: 'notice', level: 'error', code: 'other', message: text ?? `${c.provider.name} 의 턴이 오류로 끝났다` });
         if (c.midTurn) { c.midTurn = false; c.settledAt = Date.now() + SETTLE_MS; }
         // 턴이 끝났으니 AI 가 더 기다리지 않는다
         cancelPending(c);
@@ -632,7 +633,7 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
     const command = claudeCommand(cfgDir);
     const claudeEnv = { ...env, ...command.env };
     const resolved = resolveCommand(command.bin, claudeEnv, platform);
-    if (!resolved) throw new UserError(400, `${command.bin} 를 PATH 에서 못 찾았다 — Claude Code 를 설치하고 Plenum 을 다시 시작`);
+    if (!resolved) throw new UserError(400, hasSetup('claude', platform) ? `${command.bin} 를 찾지 못했다 — ${SETUP_PLACE} Claude Code 를 설치하고 다시 보낸다` : `${command.bin} 를 PATH 에서 못 찾았다 — Claude Code 를 설치하고 Plenum 을 다시 시작`);
     // 폴더 훅: 설정 파일을 <설정 폴더>/hooks/<chatId>.json 에 쓰고 경로를 넘긴다. 경로에 " % 가 있거나 못 쓰면 훅 없이(자동 허용 꺼짐) + 안내
     let hook: { nonce: string; path: string } | null = null;
     const warns: string[] = [];

@@ -9,7 +9,7 @@ import type { ProviderConfig } from './provider/config.ts';
 import { programFor } from './provider/launch.ts';
 
 // hookEvents: --include-hook-events 가 있음(세션 허용 자동 허용의 폴더 훅, chat.ts). 노트북 2.1.248 에 있음(help 확인)
-export interface ClaudeCaps { found: boolean; version: string | null; effort: boolean; hookEvents: boolean; tools?: true; timedOut?: true } // tools: --tools 가 있음(읽기만 워커). timedOut: deadline 을 준 호출이 시간을 넘김
+export interface ClaudeCaps { found: boolean; version: string | null; effort: boolean; hookEvents: boolean; tools?: true; timedOut?: true; broken?: string } // broken: --version 이 실패했다(까닭). 감지만 본다 — 채팅은 막지 않는다. tools: --tools 가 있음(읽기만 워커). timedOut: deadline 을 준 호출이 시간을 넘김
 
 const cache = new Map<string, ClaudeCaps>();
 const TIMEOUT_MS = 15000;
@@ -81,18 +81,19 @@ export async function claudeCaps(baseEnv: NodeJS.ProcessEnv = process.env, platf
   if (!resolved) return { found: false, version: null, effort: false, hookEvents: false };
   const ask = (arg: string) => runProbe(programFor(resolved, [...command.args, arg], platform, env), { env, timeoutMs: timeLeft(o.deadline), probes: o.probes });
   let v, h;
-  try { v = await ask('--version'); } catch { return { found: true, version: null, effort: false, hookEvents: false }; }
+  try { v = await ask('--version'); } catch (e: any) { return { found: true, version: null, effort: false, hookEvents: false, broken: e.message }; }
   if (o.deadline !== undefined && v.timedOut) return { found: true, version: null, effort: false, hookEvents: false, timedOut: true };
+  const broken = v.timedOut || v.code === 0 ? {} : { broken: v.error ?? `종료 코드 ${v.code ?? '모름'}` };
   const version = /(\d+\.\d+\.\d+)/.exec(v.output)?.[1] ?? null;
   const key = JSON.stringify([resolved, command.args, command.env, version]);
   const hit = cache.get(key);
-  if (hit) return { ...hit };
-  try { h = await ask('--help'); } catch { return { found: true, version, effort: false, hookEvents: false }; }
+  if (hit) return { ...hit, ...broken };
+  try { h = await ask('--help'); } catch { return { found: true, version, effort: false, hookEvents: false, ...broken }; }
   const caps: ClaudeCaps = { found: true, version, effort: /(^|\s)--effort\b/m.test(h.output), hookEvents: /(^|\s)--include-hook-events\b/m.test(h.output), ...(/^\s+--tools\b/m.test(h.output) ? { tools: true as const } : {}) };
-  if (o.deadline !== undefined && h.timedOut) return { ...caps, timedOut: true };
+  if (o.deadline !== undefined && h.timedOut) return { ...caps, ...broken, timedOut: true };
   // 실패(시간 초과·오류)는 캐시하지 않는다 — 다음에 다시 본다
   if (version && h.code === 0 && !h.timedOut) cache.set(key, caps);
-  return { ...caps };
+  return { ...caps, ...broken };
 }
 
 // claude auth status 의 loggedIn 칸만 본다. 답에는 이메일 등이 같이 온다 → 다른 칸은 읽지도 남기지도 않는다.

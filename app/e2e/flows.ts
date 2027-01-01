@@ -32,19 +32,20 @@ try {
   // ── 1) kit 경로 ──
   await page.goto(`${base}/#/settings/kit`);
   const version = page.getByTestId('version');
-  await version.waitFor();
-  assert.match(await version.innerText(), /지정 안 됨/);
+  await page.getByLabel('kit 레포 경로').waitFor();
+  assert.equal(await version.count(), 0, '경로가 없는데 버전 글이 보인다');
 
   await page.getByLabel('kit 레포 경로').fill('KJH-code/jh-kit');
   await page.getByRole('button', { name: '저장' }).click();
   const status = page.getByRole('status');
   await status.waitFor();
   assert.match(await status.innerText(), /owner\/repo 꼴이다/, '틀린 경로가 거부되지 않았다');
-  assert.match(await version.innerText(), /지정 안 됨/);
+  assert.equal(await version.count(), 0);
 
   await page.getByLabel('kit 레포 경로').fill(kitRepo);
   await page.getByRole('button', { name: '저장' }).click();
   await page.waitForFunction(() => /소스/.test(document.querySelector('[data-testid=version]')?.textContent || ''), null, { timeout: 5000 });
+  assert.equal(await page.getByRole('navigation', { name: '설정 분류' }).getByRole('link', { name: 'kit 워커' }).count(), 1);
   const text = await version.innerText();
   assert.match(text, /소스\s*\d/, `새로고침 없이 바뀌지 않았다: ${text}`);
   assert.match(text, /설치본 못 찾음/);

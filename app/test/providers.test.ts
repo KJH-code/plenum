@@ -29,7 +29,7 @@ async function expectGone(pids: number[]) {
 test.each<[string, Partial<ProviderInfo>]>([
   ['authenticated', { login: 'ok', problem: null, hint: null }],
   ['not_required', { login: 'not-required', problem: null, hint: null }],
-  ['unauthenticated', { login: 'needed', problem: 'login', hint: '터미널에서 codex login 을 하고 다시 확인한다' }],
+  ['unauthenticated', { login: 'needed', problem: 'login', hint: process.platform === 'win32' ? '설정 › AI 연결에서 로그인을 하고 다시 확인한다' : '터미널에서 codex login 을 하고 다시 확인한다' }],
   ['required', { login: 'needed', problem: 'login' }],
   ['old-method', { login: 'unknown', problem: null }],
   ['새 상태', { login: 'unknown', problem: null }],
@@ -56,10 +56,11 @@ test.each([['hang', '응답이 없다'], ['garbage', '응답이 없다'], ['die'
 test('안 깔림: codex·claude 가 PATH 에 없으면 not-installed 이고 어댑터를 띄우지 않는다', async () => {
   const { dir, cfgDir, fake } = setup();
   const env = { ...fake.env('authenticated'), PATH: path.join(dir, '빈 폴더'), Path: path.join(dir, '빈 폴더') };
+  const at = process.platform === 'win32' ? '설정 › AI 연결에서 ' : '';
   const { providers } = await createProviders({ cfgDir, env }).list();
   expect(providers.map((p) => [p.id, p.installed, p.version, p.problem, p.hint])).toEqual([
-    ['claude', false, null, 'not-installed', 'Claude Code 를 설치하고 다시 확인한다'],
-    ['codex', false, null, 'not-installed', 'Codex 를 설치하고 다시 확인한다'],
+    ['claude', false, null, 'not-installed', `${at}Claude Code 를 설치하고 다시 확인한다`],
+    ['codex', false, null, 'not-installed', `${at}Codex 를 설치하고 다시 확인한다`],
   ]);
   expect(fake.pids()).toEqual([]);
 });

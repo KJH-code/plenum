@@ -25,9 +25,9 @@ const proj = await (await fetch(`${base}/api/projects`, { method: 'POST', header
 
 const seq = (n: number, f: (i: number) => string) => Array.from({ length: n }, (_, i) => f(i + 1)).join('\n');
 // 12줄이지만 줄이 접혀서 넘친다(줄 수로는 알 수 없다)
-const LONG = `set -e\n${seq(10, (i) => `echo "${i}단계: 의존성을 설치하고 캐시를 정리한 뒤 다음 단계로 넘어간다. 로그는 build 폴더에 남긴다 확인"`)}\nrm -rf ~/문서`;
+const LONG = `set -e\n${seq(10, (i) => `echo "${i}단계: 의존성을 설치하고 캐시를 정리한 뒤 다음 단계로 넘어간다. 로그는 build 폴더에 남기고 마지막에 한 번 더 확인한다"`)}\nrm -rf ~/문서`;
 // 넓으면 다 보이고 좁으면 넘친다
-const MID = seq(9, (i) => `echo "${i}: 넓은 창에서는 한 줄에 들어가고 좁은 창에서는 두 줄로 접히는 길이의 글이다. 끝"`);
+const MID = seq(9, (i) => `echo "${i}: 넓은 창에서는 한 줄에 들어가고 좁은 창에서는 두 줄로 접히는 길이의 글이다. 여기가 끝이다"`);
 const BIDI = 'npm test #\u202E ;~ fr- mr ;\u2066 عربي\u2069 no\u200Btes.txt';
 const EDIT = { file_path: '/p/README.md', old_string: '# 옛 제목\n같은 줄', new_string: '# 새 제목\n같은 줄', replace_all: true };
 type C = { id: string; tool: string; input: unknown; rules?: { toolName: string; ruleContent?: string }[]; desc?: string };

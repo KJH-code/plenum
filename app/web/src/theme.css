@@ -10,6 +10,9 @@
 @font-face { font-family: 'IBM Plex Sans KR'; font-weight: 400; font-style: normal; font-display: swap; src: url('./fonts/IBMPlexSansKR-Regular.woff2') format('woff2'); }
 @font-face { font-family: 'IBM Plex Sans KR'; font-weight: 500; font-style: normal; font-display: swap; src: url('./fonts/IBMPlexSansKR-Medium.woff2') format('woff2'); }
 @font-face { font-family: 'IBM Plex Sans KR'; font-weight: 600; font-style: normal; font-display: swap; src: url('./fonts/IBMPlexSansKR-SemiBold.woff2') format('woff2'); }
+/* 코드 글씨의 한글만 맡는다. 고정폭 글꼴에는 한글이 없어서 Windows 가 각진 옛 글씨로 바꿔 그린다. 영문·숫자·기호는 다음 글꼴로 넘어간다 */
+@font-face { font-family: 'Plenum Mono KR'; font-weight: 400; font-style: normal; font-display: swap; src: url('./fonts/IBMPlexSansKR-Regular.woff2') format('woff2'); unicode-range: U+1100-11FF, U+3130-318F, U+A960-A97F, U+AC00-D7A3, U+D7B0-D7FF; }
+@font-face { font-family: 'Plenum Mono KR'; font-weight: 600; font-style: normal; font-display: swap; src: url('./fonts/IBMPlexSansKR-SemiBold.woff2') format('woff2'); unicode-range: U+1100-11FF, U+3130-318F, U+A960-A97F, U+AC00-D7A3, U+D7B0-D7FF; }
 
 :root {
   --bg-base: #17181A;
@@ -55,7 +58,7 @@
   --r-l: 16px;
 
   --font-sans: 'IBM Plex Sans KR', 'Malgun Gothic', system-ui, sans-serif;
-  --font-mono: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  --font-mono: 'Plenum Mono KR', ui-monospace, 'Cascadia Mono', Consolas, monospace;
 
   color-scheme: dark;
 }

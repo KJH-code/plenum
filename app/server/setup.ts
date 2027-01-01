@@ -6,10 +6,12 @@ import os from 'node:os';
 import path from 'node:path';
 import type { SetupInfo, SetupJob, SetupTool } from './chatTypes.ts';
 import { UserError } from './errors.ts';
+import { createProbes, runProbe, type Probes } from './claudecaps.ts';
 import { decodeOutput, resolveCommand, type Command, type Launcher } from './open.ts';
 import { isAlive, killTree, killTreeNow, waitGone } from './proc.ts';
 import { loadProviders } from './provider/config.ts';
-import { launchFor, notInstalled } from './provider/launch.ts';
+import { older, parseVersion } from './provider/detect.ts';
+import { launchFor, notInstalled, programFor } from './provider/launch.ts';
 import { run } from './run.ts';
 import { openPowerShell, powershellExe, typedCommand, withoutPsModules } from './terminal.ts';
 
@@ -19,6 +21,7 @@ export const TOOLS: SetupTool[] = ['claude', 'codex', 'git'];
 const AI_NAME: Record<Ai, string> = { claude: 'Claude Code', codex: 'Codex' };
 
 const TIMEOUT_MS = 20 * 60 * 1000;
+const CHECK_MS = 30 * 1000;    // 깐 프로그램을 처음 켜 보는 시간. 백신이 살펴보면 오래 걸린다
 const PIPE_GRACE_MS = 2000;    // 설치가 끝난 뒤 남은 프로세스가 출력 파이프를 붙잡고 있을 때 기다리는 시간
 const KILL_WAIT_MS = 5000;
 const KEEP_BYTES = 16 * 1024;  // 들고 있는 출력. 화면에는 끝 MAX_OUTPUT 글자만
@@ -94,6 +97,34 @@ export function readableTail(buf: Buffer): string {
     .join('\n').trim().slice(-MAX_OUTPUT).replace(/^[\udc00-\udfff]/, '');
 }
 
+// ── 안 된 이유 ──────────────────────────────────────────
+// PowerShell 오류는 "글 / 위치 줄:1 문자:2 / + 원문 줄 / …" 꼴이다. 마지막 오류의 글만 뽑는다. 긴 글은 창 너비(80칸부터)에서 잘려 여러 줄로 온다
+const AT = /^(At|위치) .*:\d+ (char|문자):\d+/;
+const MAX_REASON = 200;
+const columns = (s: string) => [...s].reduce((n, ch) => n + (/[\u1100-\u11ff\u3000-\ud7ff\uff00-\uff60]/.test(ch) ? 2 : 1), 0);
+export function failReason(text: string): string | null {
+  const lines = text.split('\n');
+  let at = lines.length - 1;
+  while (at >= 0 && !AT.test(lines[at])) at--;
+  if (at < 1) return null;
+  let line = lines[at - 1];
+  for (let i = at - 2; i >= 0 && columns(lines[i]) >= 79; i--) line = lines[i] + line;
+  // 앞에 붙는 명령 이름("irm : ", "irm https://… | iex : ")을 뺀다
+  const reason = line.trim().replace(/^(irm \S+ \| iex|[\w-]+) : /, '').replace(/[.\s]+$/, '');
+  return reason.length > MAX_REASON ? `${reason.slice(0, MAX_REASON)}…` : reason || null;
+}
+// Windows 가 쓰는 말(영어·한국어)과 claude 설치 프로그램(Node 계열)의 오류 이름
+const NETWORK = /could not be resolved|no such host|unable to connect|connection (was|is|has been) |connection (reset|refused|timed out)|transport connection|forcibly closed|timed? ?out|\b(ENOTFOUND|EAI_AGAIN|ECONN\w+|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH)\b|\b(TLS|SSL|proxy|network)\b|원격 이름을 확인할 수 없|호스트를 알 수 없|연결할 수 없|연결하지 못|연결이 [^\n]{0,20}(끊|닫|종료|거부|재설정)|연결은 [^\n]{0,30}끊|연결을 거부|전송 연결|시간[이을]? ?초과|보안 채널|프록시|네트워크/i;
+const EXIT_ONLY = /\(exit code -?\d+\)$/; // 까닭은 그 앞에 설치 프로그램이 적었다
+export function failMessage(ai: Ai, code: number | null, text: string): string {
+  const ended = `설치가 끝까지 되지 않았다(종료 코드 ${code ?? '모름'})`;
+  if (ai === 'codex' && /Cannot replace older standalone install/.test(text)) return '예전에 깐 Codex 가 있다. 새것으로 바꿔도 되는지 물어봐야 해서 멈췄다. 아래 "직접 해 보기"의 명령을 쓰고, 바꿀지(Replace it …) 물으면 y 를 적고 Enter 를 누른다';
+  const reason = failReason(text);
+  // 오류에 딸려 온 원문 줄("+ irm …")은 보지 않는다
+  if (NETWORK.test(reason && !EXIT_ONLY.test(reason) ? reason : text.replace(/^\s*\+ .*$/gm, ''))) return `${ended}. 인터넷이 되는지 보고 다시 한다`;
+  return `${ended}${reason ? `: ${reason}` : ''}. 다시 해 보고, 또 안 되면 아래 "직접 해 보기"를 쓴다`;
+}
+
 // ── 작업 ────────────────────────────────────────────────
 export interface SetupOptions {
   cfgDir: string; env: Env; launcher: Launcher; platform?: NodeJS.Platform;
@@ -102,12 +133,15 @@ export interface SetupOptions {
   timeoutMs?: number; isFile?: (f: string) => boolean;
   registry?: (env: Env) => Promise<string[]>;
   command?: (ai: Ai, env: Env) => Command & { env: Env };
+  versionOf?: (p: Program) => Command; checkMs?: number;
 }
+interface Program { file: string; args: string[]; env: Env; min: string | null }
 type Stop = 'cancel' | 'timeout' | 'quit';
-interface Running { child: ChildProcess | null; stop: Stop | null; done: Promise<void> }
+interface Running { child: ChildProcess | null; stop: Stop | null; done: Promise<void>; probes: Probes } // probes: 깐 뒤에 켜 보는 프로세스
 
 export function createSetup(o: SetupOptions) {
-  const { env, isFile, platform = process.platform, timeoutMs = TIMEOUT_MS, registry = registryPath, command = installCommand } = o;
+  const { env, isFile, platform = process.platform, timeoutMs = TIMEOUT_MS, registry = registryPath, command = installCommand, checkMs = CHECK_MS } = o;
+  const versionOf = o.versionOf ?? ((p: Program) => programFor(p.file, [...p.args, '--version'], platform, p.env));
   const win = platform === 'win32';
   const addPath = win && (o.addPath ?? env === process.env);
   let job: Omit<SetupJob, 'output'> | null = null;
@@ -125,16 +159,27 @@ export function createSetup(o: SetupOptions) {
   }
 
   // 채팅이 띄울 바로 그 프로그램(AI 설정의 명령, CODEX_PATH, npm 의 codex.cmd 안의 codex.exe 까지 같게 찾는다)
-  function programOf(ai: Ai): { file: string; args: string[]; env: Env } | { hint: string } {
+  function programOf(ai: Ai): Program | { hint: string } {
     const cfg = loadProviders(o.cfgDir).providers.find((p) => p.id === ai);
     if (!cfg) return { hint: `${AI_NAME[ai]} 의 설정을 읽지 못했다` };
-    const childEnv = { ...env, ...cfg.command.env };
+    const childEnv = { ...env, ...cfg.command.env }, min = cfg.minVersion ?? null;
     if (cfg.driver === 'claude-stream') {
       const file = resolveCommand(cfg.command.bin, childEnv, platform, isFile);
-      return file ? { file, args: cfg.command.args, env: childEnv } : notInstalled(cfg);
+      return file ? { file, args: cfg.command.args, env: childEnv, min } : notInstalled(cfg, platform);
     }
     const l = launchFor(cfg, { env, platform, isFile });
-    return 'problem' in l ? l : { file: l.cli, args: [], env: childEnv };
+    return 'problem' in l ? l : { file: l.cli, args: [], env: childEnv, min };
+  }
+
+  // 깐 것이 정말 켜지는지, 그 프로그램인지. 괜찮으면 null. 답이 늦거나 그만두면 판단하지 않는다(다음 상태 확인이 말한다)
+  async function wrongWith(ai: Ai, p: Program, probes: Probes): Promise<string | null> {
+    const dead = (why: string) => `깔렸는데 켜지지 않는다(${why}). 백신이 막았을 수 있다`;
+    let r;
+    try { r = await runProbe(versionOf(p), { cwd: os.tmpdir(), env: p.env, timeoutMs: checkMs, probes }); } catch (e: any) { return probes.stopped ? null : dead(e.message); }
+    if (probes.stopped || r.timedOut) return null;
+    if (r.error || r.code !== 0) return dead(r.error ?? `종료 코드 ${r.code ?? '모름'}`);
+    const version = parseVersion(r.output);
+    return version && p.min && older(version, p.min) ? `새로 깔았지만 Plenum 은 다른 ${AI_NAME[ai]}(${version})를 쓴다. ${p.min} 이상이 있어야 한다: ${p.file}` : null;
   }
 
   const info = (): SetupInfo => ({ canRun: win, git: !!resolveCommand('git', env, platform, isFile), job: job && { ...job, output: readableTail(out) } });
@@ -166,13 +211,14 @@ export function createSetup(o: SetupOptions) {
     if (me.stop === 'quit') return finish('cancelled', 'Plenum 을 꺼서 설치를 멈췄다');
     if (me.stop === 'timeout') return finish('failed', `${Math.max(1, Math.round(timeoutMs / 60000))}분이 지나도 안 끝나서 멈췄다`);
     if (end.error) return finish('failed', `설치 프로그램을 켜지 못했다: ${end.error}`);
-    if (end.code !== 0) return finish('failed', `설치가 끝까지 되지 않았다(종료 코드 ${end.code ?? '모름'}). 인터넷이 되는지 보고 다시 한다`);
+    if (end.code !== 0) return finish('failed', failMessage(ai, end.code, readableTail(out)));
     await refreshPath();
     const dir = toolDir(env, ai);
     if (dir) frontPath(env, dir); // 옛 npm 설치본이 먼저 잡히지 않게
     const found = programOf(ai);
     if ('hint' in found) return finish('failed', '설치는 끝났다고 나왔는데 프로그램을 찾지 못했다');
-    finish('ok', null);
+    const wrong = await wrongWith(ai, found, me.probes);
+    finish(wrong ? 'failed' : 'ok', wrong);
   }
 
   function needWindows(tool: SetupTool) {
@@ -199,12 +245,12 @@ export function createSetup(o: SetupOptions) {
       }
       out = Buffer.alloc(0);
       job = { tool, state: 'running', startedAt: Date.now(), message: null, manual: OFFICIAL[tool].manual };
-      const me: Running = { child: null, stop: null, done: Promise.resolve() };
+      const me: Running = { child: null, stop: null, done: Promise.resolve(), probes: createProbes() };
       running = me;
       me.done = work(tool, me).catch((e: any) => { job = { ...job!, state: 'failed', message: `서버 오류: ${e?.message ?? e}` }; }).finally(() => { running = null; });
       return info();
     },
-    // 트리째 끝난 것을 보고 답한다. 도는 것이 없으면(그사이 끝났다) 그대로 둔다
+    // 트리째 끝난 것을 보고 답한다. 설치가 그사이 끝났으면 깐 것은 그대로 두고 켜 보는 것만 그만둔다
     async cancel(): Promise<void> {
       const me = running;
       if (!me) return;
@@ -213,7 +259,7 @@ export function createSetup(o: SetupOptions) {
         me.stop ??= 'cancel';
         await killTree(pid);
         if (!(await waitGone(pid, KILL_WAIT_MS))) { me.stop = null; throw new UserError(500, '설치를 멈추지 못했다. 잠시 뒤 다시 취소한다'); }
-      }
+      } else await me.probes.shutdown();
       await me.done;
     },
     async login(ai: Ai): Promise<void> {
@@ -227,6 +273,7 @@ export function createSetup(o: SetupOptions) {
     busy: (): boolean => running !== null,
     async shutdown(): Promise<void> {
       stopped = true;
+      await running?.probes.shutdown();
       const pid = running?.child?.pid;
       if (!running || !pid) return;
       running.stop ??= 'quit';
@@ -235,6 +282,7 @@ export function createSetup(o: SetupOptions) {
     },
     killNow() {
       stopped = true;
+      running?.probes.killNow();
       const pid = running?.child?.pid;
       if (running && pid && isAlive(pid)) { running.stop ??= 'quit'; killTreeNow(pid); }
     },
