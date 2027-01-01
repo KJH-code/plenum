@@ -1,0 +1,23 @@
+{
+  "name": "plenum-desktop",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Plenum 데스크톱 껍데기와 설치 파일. 버전은 app/package.json 을 쓴다",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "typecheck": "node ../app/node_modules/typescript/bin/tsc -p tsconfig.json",
+    "icon": "node icon/make.mjs",
+    "stage": "node build.mjs --stage",
+    "start": "node build.mjs --stage && electron stage",
+    "pack": "node build.mjs --dir",
+    "dist": "node build.mjs",
+    "e2e": "node ../app/node_modules/tsx/dist/cli.mjs e2e/installed.ts"
+  },
+  "devDependencies": {
+    "electron": "45.8.3",
+    "electron-builder": "26.18.0"
+  }
+}

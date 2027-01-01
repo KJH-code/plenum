@@ -15,7 +15,7 @@ import {
 import { createAcpDriver, type AcpDriver, type AcpMcpServer } from './provider/acp.ts';
 import { changesOf } from './provider/changes.ts';
 import { createClaudeDriver, HOOK_MARK, limitsFromUsage, type ClaudeDriver } from './provider/claude.ts';
-import { APP_DIR, APP_VERSION, claudeCommand, loadOptionTable, loadProviders, type ProviderConfig } from './provider/config.ts';
+import { APP_DIR, APP_VERSION, claudeCommand, claudeConfig, hasSetup, loadOptionTable, loadProviders, loginThen, SETUP_PLACE, type ProviderConfig } from './provider/config.ts';
 import { rememberModels } from './provider/detect.ts';
 import type { LimitWindow as MeterWindow, Memory, ProviderEvent } from './provider/events.ts';
 import { launchFor, pidMatch, programFor } from './provider/launch.ts';
@@ -25,7 +25,7 @@ import { UserError } from './errors.ts';
 import { oneLine } from './history.ts';
 import { resolveCommand } from './open.ts';
 import type { LeaderMcp, LeaderMcpOf, StartInternal } from './orchestraTypes.ts';
-import { insidePath } from './pathkey.ts';
+import { insidePath, realOf } from './pathkey.ts';
 import { addPid, descendants, endLeftovers, isAlive, killTree, killTreeNow, listProcs, ownerStartTime, removePid, type PidKind, type Proc } from './proc.ts';
 import { readLimits, readProviderLimits, saveLimits, saveProviderLimits, updateSession } from './store.ts';
 
@@ -37,6 +37,7 @@ export interface ChatDeps {
   workerModel(subagentType: string): string | null;
   caps(): Promise<ClaudeCaps>;                             // --effort·--include-hook-events 지원 여부 (시작할 때마다 본다. 버전별 캐시)
   released(sessionId: string): Promise<void>;              // 도우미가 이 세션의 기록을 읽는 중이면 끝날 때까지(provider/helper.ts)
+  leads?(chatId: string): boolean;                         // 이 채팅이 맡긴 일이 도는 중인가
   leaderMcp?: LeaderMcpOf;                                 // 이 채팅에 붙일 도구 서버(다른 AI 에게 일 맡기기). 채팅을 띄울 때마다 부른다
 }
 export interface StartOptions { text: string; provider?: string; model?: string; effort?: string; resume?: string } // provider 가 없으면 claude
@@ -92,8 +93,12 @@ const LIST_MS = 5000;                                      // 끝내기 전에 �
 const LIST_STOPPING_MS = 1500;                             // 앱을 끄는 중이면 이만큼. 창을 닫으면 3초 안에 끝나야 한다
 const FAILED_CLOSE_MS = 3000;                              // 시작하지 못한 프로세스가 스스로 끝나기를 기다리는 시간(codex-acp 는 약 2초)
 export const LIMIT_UNKNOWN_RESET = '사용 한도에 걸렸다는 신호가 왔지만 리셋 시각을 모른다 — 보내기는 막지 않는다';
-const ASKS_AGAIN = '일을 맡길 수 있게 AI를 다시 켰다. "이 세션 동안 허용"한 것 중 일부는 한 번 더 묻는다';
-const KEEPS_RUNNING = '뒤에서 도는 명령이 있어서 AI를 다시 켜지 않았다. 이 대화에서 다른 AI에게 맡기려면 그 명령을 끝내고 글을 다시 보내거나 새 세션을 연다';
+// 글을 보내기 전에 AI 를 다시 켜는 까닭. did: 다시 켜서 허락을 다시 묻게 됐을 때, kept: 같이 꺼질 것이 있어서 그대로 뒀을 때 하는 말
+const RESTART = {
+  tools: { did: '일을 맡길 수 있게 AI를 다시 켰다', kept: '뒤에서 도는 명령이 있어서 AI를 다시 켜지 않았다. 이 대화에서 다른 AI에게 맡기려면 그 명령을 끝내고 글을 다시 보내거나 새 세션을 연다' },
+  login: { did: '새로 로그인한 것을 읽게 AI를 다시 켰다', kept: '뒤에서 도는 명령이나 맡긴 일이 있어서 AI를 다시 켜지 않았다. 로그인했는데도 또 거절당하면 그것을 끝내고 글을 다시 보내거나 새 세션을 연다' },
+};
+const ASKS_AGAIN = '"이 세션 동안 허용"한 것 중 일부는 한 번 더 묻는다';
 const CARD_PENDING = '답을 기다리는 카드가 있다 — 그 채팅에서 먼저 답하기';
 // 409 이유(화면이 이것으로 분기한다)
 const AWAITING_CARD: ChatConflict = 'awaiting-card';
@@ -143,6 +148,7 @@ interface Chat {
   asked: Pick<StartOptions, 'model' | 'effort'>;           // 띄울 때 고른 것
   midTurn: boolean;                                        // 이번 턴이 도는 중에 글을 더 보냈다
   settledAt: number;                                       // 이 시각 전에는 쉬는 것으로 보지 않는다
+  oldLogin: boolean;                                       // 지난 턴이 로그인 때문에 거절당했다
   marked: string | null;                                   // sessions.json 에 워커라고 적은 세션
   stderr: string;
 }
@@ -153,7 +159,6 @@ const FILE_KINDS = new Set(['edit', 'delete', 'move']);
 const NO_CHANGES = '무엇이 바뀌는지 받지 못했다';
 const hasDetail = (input: unknown) => (isObj(input) ? Object.keys(input).some((k) => k !== 'title') : input !== undefined && input !== null);
 // 심볼릭 링크로 연 프로젝트도 같은 폴더로 본다. 없는 폴더면 받은 그대로
-const realOf = (p: string): string => { try { return fs.realpathSync(p); } catch { return p; } };
 
 // 플러그인 스킬 파일(프로젝트 밖) 읽기는 묻지 않는다. Read 만 — 쓰기·실행은 그대로 카드로 묻는다.
 // claude 2.1.323 으로 확인: 이 규칙이 있으면 그 경로 Read 카드가 안 뜨고, 없으면 뜬다
@@ -187,9 +192,18 @@ export function pluginCacheRule(platform: NodeJS.Platform, homedir: string, conf
 export const newHookNonce = () => randomBytes(16).toString('hex');
 const HOOK_CODE = `let d='';process.stdin.setEncoding('utf8');process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>{try{const j=JSON.parse(d);`
   + `process.stdout.write('${HOOK_MARK} '+process.argv[1]+' '+JSON.stringify({c:j.cwd,i:j.tool_use_id,t:j.tool_name})+'\\n')}catch(e){}process.exit(0)})`;
-export function hookCommand(nonce: string): string {
+// bundled: Windows 설치 프로그램. 컴퓨터에 node 가 없을 수 있어서 Plenum.exe 가 훅을 돌린다. 경로를 셸에 넘기지 않으려고 이름만 쓰고 PATH 로 찾게 한다(withHookExe)
+export const bundledHook = (platform: NodeJS.Platform = process.platform, electron = !!process.versions.electron) => electron && platform === 'win32';
+export function hookCommand(nonce: string, bundled = bundledHook()): string {
   if (!/^[0-9a-f]+$/.test(nonce)) throw new Error('nonce 는 16진수 글자만');
-  return `node -e "${HOOK_CODE}" ${nonce}`;
+  return bundled ? `plenum-hook.cmd ${nonce}` : `node -e "${HOOK_CODE}" ${nonce}`;
+}
+export const HOOK_BIN = path.join(APP_DIR, 'server', 'hook');
+// 새 객체를 돌려준다. 폴더는 PATH 뒤에: 사용자의 프로그램을 가리지 않는다. 환경 변수 이름은 있던 것을 쓴다.
+// Path 와 PATH 가 둘 다 있으면 Windows 의 Node 는 이름 순서로 앞의 것(PATH)만 자식에게 넘긴다 → 같은 것을 고른다
+export function withHookExe(env: NodeJS.ProcessEnv, exe = process.execPath, sep = path.delimiter): NodeJS.ProcessEnv {
+  const key = Object.keys(env).sort().find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
+  return { ...env, [key]: [env[key], HOOK_BIN].filter(Boolean).join(sep), PLENUM_HOOK_EXE: exe };
 }
 export function hookSettings(nonce: string): string {
   return JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Bash|PowerShell', hooks: [{ type: 'command', command: hookCommand(nonce), timeout: 5 }] }] } });
@@ -491,12 +505,16 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
         return;
       }
       case 'turnEnd':
-        emit(c, { type: 'result', subtype: ev.rawSubtype, isError: ev.isError, text: ev.text, denials: ev.deniedCount ?? 0 });
-        if (c.acp && ev.isError) {
-          const hint = c.provider.cfg?.auth.loginHint;
-          const message = ev.startFailed === 'login' ? `${c.provider.name} 로그인이 필요하다${hint ? ` — ${hint} 을 하고 다시 시작한다` : ''}` : ev.text ?? `${c.provider.name} 의 턴이 오류로 끝났다`;
-          emit(c, { type: 'notice', level: 'error', code: 'other', message });
+        let { text } = ev;
+        const noLogin = ev.startFailed === 'login' || !!ev.authLost; // 시작할 때, 또는 대화 중에 풀렸을 때
+        if (noLogin) {
+          const cfg = c.provider.cfg ?? claudeConfig(cfgDir), how = loginThen(cfg, platform, ev.startFailed ? '다시 시작한다' : '다시 보낸다');
+          text = `${c.provider.cfg ? cfg.name : 'Claude'} 로그인이 필요하다${how ? ` — ${how}` : ''}`;
         }
+        c.oldLogin = noLogin;
+        emit(c, { type: 'result', subtype: ev.rawSubtype, isError: ev.isError, text, denials: ev.deniedCount ?? 0 });
+        if (noLogin) emit(c, { type: 'notice', level: 'error', code: 'login', message: text! });
+        else if (c.acp && ev.isError) emit(c, { type: 'notice', level: 'error', code: 'other', message: text ?? `${c.provider.name} 의 턴이 오류로 끝났다` });
         if (c.midTurn) { c.midTurn = false; c.settledAt = Date.now() + SETTLE_MS; }
         // 턴이 끝났으니 AI 가 더 기다리지 않는다
         cancelPending(c);
@@ -611,10 +629,10 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
     }
     if (provider.cfg && typeof opts?.resume === 'string') await deps.released(opts.resume);
     const live = typeof opts?.resume === 'string' ? liveBySession(opts.resume) : null;
-    const how = live && typeof opts.text === 'string' && opts.text.trim() ? lacksTools(live) : null;
-    if (how === 'yes') return { ...await reopen(live!, opts.text), forwarded: true };
+    const again = live && restart(live, opts.text);
+    if (again && !again.kept) return { ...await reopen(live!, opts.text, again.why), forwarded: true };
     const r = startNow(project, opts, provider, !!caps && caps.found && caps.hookEvents, internal ?? null, memory);
-    return how === 'busy' ? { ...r, warnings: [...r.warnings, KEEPS_RUNNING] } : r;
+    return again ? { ...r, warnings: [...r.warnings, RESTART[again.why].kept] } : r;
   }
 
   interface Started { child: ChildProcess; driver: ClaudeDriver | AcpDriver; hook: { nonce: string; path: string } | null; mcpFile?: string; warns: string[]; pidOpts: { kind: PidKind; match?: string } }
@@ -624,7 +642,7 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
     const command = claudeCommand(cfgDir);
     const claudeEnv = { ...env, ...command.env };
     const resolved = resolveCommand(command.bin, claudeEnv, platform);
-    if (!resolved) throw new UserError(400, `${command.bin} 를 PATH 에서 못 찾았다 — Claude Code 를 설치하고 Plenum 을 다시 시작`);
+    if (!resolved) throw new UserError(400, hasSetup('claude', platform) ? `${command.bin} 를 찾지 못했다 — ${SETUP_PLACE} Claude Code 를 설치하고 다시 보낸다` : `${command.bin} 를 PATH 에서 못 찾았다 — Claude Code 를 설치하고 Plenum 을 다시 시작`);
     // 폴더 훅: 설정 파일을 <설정 폴더>/hooks/<chatId>.json 에 쓰고 경로를 넘긴다. 경로에 " % 가 있거나 못 쓰면 훅 없이(자동 허용 꺼짐) + 안내
     let hook: { nonce: string; path: string } | null = null;
     const warns: string[] = [];
@@ -642,12 +660,14 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
       if (why) warns.push(`${why}. 이 채팅은 다른 AI 에게 일을 맡기지 못한다`);
     }
     const dropFiles = () => { for (const f of [hook?.path, mcpFile]) if (f) { try { fs.unlinkSync(f); } catch { /* 무시 */ } } };
+    let childEnv = mcpFile ? withLocalDirect(chatEnv(claudeEnv), platform) : chatEnv(claudeEnv);
+    if (hook && bundledHook(platform)) childEnv = withHookExe(childEnv);
     let cmd;
-    try { cmd = programFor(resolved, [...command.args, ...chatArgs({ model, effort, resume, hookSettingsPath: hook?.path ?? null, mcpConfigPath: mcpFile, worker: worker?.permission }, claudeEnv, platform)], platform); } catch (e: any) { dropFiles(); throw new UserError(400, e.message); }
+    try { cmd = programFor(resolved, [...command.args, ...chatArgs({ model, effort, resume, hookSettingsPath: hook?.path ?? null, mcpConfigPath: mcpFile, worker: worker?.permission }, claudeEnv, platform)], platform, childEnv); } catch (e: any) { dropFiles(); throw new UserError(400, e.message); }
     let child: ChildProcess;
     try {
       child = spawn(cmd.cmd, cmd.args, {
-        cwd: worker?.cwd ?? project.path, env: mcpFile ? withLocalDirect(chatEnv(claudeEnv), platform) : chatEnv(claudeEnv), stdio: ['pipe', 'pipe', 'pipe'],
+        cwd: worker?.cwd ?? project.path, env: cmd.env ?? childEnv, stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true, windowsVerbatimArguments: !!cmd.verbatim, detached: platform !== 'win32',
       });
     } catch (e) { dropFiles(); throw e; }
@@ -710,7 +730,7 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
         title: resume ? null : oneLine(text, 80), startedAt, lastAt: startedAt, turnAt: startedAt,
         ...(worker ? { worker: { ...worker.worker } } : {}),
       },
-      worker, tools: role.mcp !== null, asked: { model, effort }, midTurn: false, settledAt: 0, marked: null, projectId: project.id, cwd: worker?.cwd ?? project.path, child, events: [], listeners: new Set(), cards: new Map(), workers: new Map(), answered: new Set(), cut: new Set(),
+      worker, tools: role.mcp !== null, asked: { model, effort }, midTurn: false, settledAt: 0, oldLogin: false, marked: null, projectId: project.id, cwd: worker?.cwd ?? project.path, child, events: [], listeners: new Set(), cards: new Map(), workers: new Map(), answered: new Set(), cut: new Set(),
       provider, driver, acp: driver.kind === 'acp' ? driver as AcpDriver : null, ...(hook ? { hookFile: hook.path } : {}), ...(mcpFile ? { mcpFile } : {}), resume: resume ?? null, early: cfg ? null : [], unsent: [], closing: null, exited: new Promise<void>((r) => { resolveExited = r; }), stderr: '',
     };
     chats.set(chatId, c);
@@ -856,29 +876,36 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
     return { chat: info(c), warnings };
   }
 
-  // 도구 없이 뜬 쉬는 채팅이고 지금은 도구를 붙일 수 있다 → 'yes'. 닫으면 잃는 것(도는 턴·카드·안 보낸 글)이 있으면 null.
-  // 'busy': 뒤에서 도는 명령만 걸린다. 말없이 끄지 않고 그대로 두며, 왜 못 맡기는지 알린다
-  function lacksTools(c: Chat): 'yes' | 'busy' | null {
+  // 쉬는 중이라 닫았다가 같은 세션으로 다시 띄워도 잃는 것(도는 턴·카드·안 보낸 글)이 없다
+  function canReopen(c: Chat): boolean {
     const sid = c.info.sessionId;
-    if (c.tools || c.worker || !sid || c.info.state !== 'idle' || isClosing(c) || pendingCount(c) || Date.now() < c.settledAt) return null;
-    if (c.acp ? c.acp.busy() || c.acp.unsent().length > 0 || !c.acp.canReopenWithTools() : !!c.early?.length || deps.terminalAlive(sid)) return null;
-    if (!deps.leaderMcp?.(c.info.chatId)) return null;     // 이 값은 쓰지 않는다. 채팅이 끝나면 지워진다
-    return c.acp?.background() || [...c.workers.values()].some((w) => w.state === 'running' && !c.cut.has(w.id)) ? 'busy' : 'yes';
+    if (c.worker || !sid || c.info.state !== 'idle' || isClosing(c) || pendingCount(c) || Date.now() < c.settledAt) return false;
+    return c.acp ? !c.acp.busy() && !c.acp.unsent().length && c.acp.canReopenWithTools() : !c.early?.length && !deps.terminalAlive(sid);
   }
-  async function reopen(c: Chat, text: string): Promise<{ chat: ChatInfo; warnings: string[] }> {
+  // 이 글을 보내기 전에 다시 띄워야 하나. 닫으면 잃는 것(도는 턴·카드·안 보낸 글)이 있으면 null.
+  // kept: 닫으면 같이 멈출 것이 있다. 말없이 끄지 않고 그대로 보내며, 왜 안 되는지 알린다
+  function restart(c: Chat, text: unknown): { why: keyof typeof RESTART; kept: boolean } | null {
+    if (typeof text !== 'string' || !text.trim() || !canReopen(c)) return null;
+    // 떠 있는 codex 는 다른 계정·API 열쇠로 다시 로그인한 것을 모른다(같은 ChatGPT 계정이면 안다). claude 는 글마다 로그인을 새로 읽는다
+    if (c.oldLogin && c.acp) return { why: 'login', kept: c.acp.background() || !!deps.leads?.(c.info.chatId) };
+    // 도구 없이 떴는데 지금은 붙일 수 있다. leaderMcp 의 값은 쓰지 않는다(채팅이 끝나면 지워진다)
+    if (c.tools || !deps.leaderMcp?.(c.info.chatId)) return null;
+    return { why: 'tools', kept: !!c.acp?.background() || [...c.workers.values()].some((w) => w.state === 'running' && !c.cut.has(w.id)) };
+  }
+  async function reopen(c: Chat, text: string, why: keyof typeof RESTART): Promise<{ chat: ChatInfo; warnings: string[] }> {
     gate(c.provider);                                      // 보낼 수 없으면 닫지도 않는다
     const memory = c.driver.memory();
     await close(c.info.chatId);
     if (stopping) throw new UserError(409, 'Plenum 이 꺼지는 중이다');
     const r = await start({ id: c.projectId, path: c.cwd }, { text, provider: c.provider.id, ...c.asked, resume: c.info.sessionId! }, undefined, memory);
-    return memory.asksAgain ? { ...r, warnings: [...r.warnings, ASKS_AGAIN] } : r;
+    return memory.asksAgain ? { ...r, warnings: [...r.warnings, `${RESTART[why].did}. ${ASKS_AGAIN}`] } : r;
   }
   async function say(chatId: string, text: string) {
     const c = must(chatId);
-    const how = typeof text === 'string' && text.trim() ? lacksTools(c) : null;
-    if (how === 'yes') return reopen(c, text);
+    const again = restart(c, text);
+    if (again && !again.kept) return reopen(c, text, again.why);
     const r = send(chatId, text);
-    return how === 'busy' ? { ...r, warnings: [...r.warnings, KEEPS_RUNNING] } : r;
+    return again ? { ...r, warnings: [...r.warnings, RESTART[again.why].kept] } : r;
   }
 
   function interrupt(chatId: string): ChatInfo {

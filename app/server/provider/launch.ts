@@ -1,9 +1,10 @@
 // ACP 프로바이더를 띄울 명령 만들기. 실행은 하지 않는다(감지는 detect.ts, 채팅은 chat 매니저가 띄운다).
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { ProviderProblem } from '../chatTypes.ts';
 import { commandFor, resolveCommand, type Command } from '../open.ts';
-import { APP_DIR, type ProviderConfig } from './config.ts';
+import { APP_DIR, hasSetup, SETUP_PLACE, type ProviderConfig } from './config.ts';
 
 export interface Launch extends Command { env: NodeJS.ProcessEnv; cli: string } // cli = 찾은 CLI(버전을 볼 실행 파일)
 export interface LaunchProblem { problem: ProviderProblem; hint: string }
@@ -45,7 +46,7 @@ export function codexExe(resolved: string, platform: NodeJS.Platform = process.p
   return null;
 }
 
-export const notInstalled = (cfg: ProviderConfig): LaunchProblem => ({ problem: 'not-installed', hint: `${cfg.name} 를 설치하고 다시 확인한다` });
+export const notInstalled = (cfg: ProviderConfig, platform: NodeJS.Platform): LaunchProblem => ({ problem: 'not-installed', hint: `${hasSetup(cfg.id, platform) ? `${SETUP_PLACE} ` : ''}${cfg.name} 를 설치하고 다시 확인한다` });
 
 // 버전을 볼 CLI. 설정의 minVersion 은 oneshot.bin 기준이다(어댑터가 아니다)
 function findCli(cfg: ProviderConfig, env: NodeJS.ProcessEnv, platform: NodeJS.Platform, arch: string | undefined, isFile: IsFile): string | null {
@@ -56,9 +57,18 @@ function findCli(cfg: ProviderConfig, env: NodeJS.ProcessEnv, platform: NodeJS.P
   return hit ? codexExe(hit, platform, arch, isFile) : null;
 }
 
-// 스크립트면 PATH 의 node 에 기대지 않고 지금 이 Node 로 돌린다
-export function programFor(file: string, args: string[], platform: NodeJS.Platform = process.platform): Command {
-  return isNodeScript(file) ? { cmd: process.execPath, args: [file, ...args] } : commandFor(file, args, platform);
+// node 스크립트를 PATH 의 node 에 기대지 않고 지금 이 프로그램으로 돌린다.
+// 설치된 프로그램(Electron) 안에서는 이 프로그램이 Plenum.exe 다: asnode.js 를 앞에 세우고, 환경 변수 ELECTRON_RUN_AS_NODE 가 있어야 창 대신 node 로 돈다.
+// --disable-sigusr1: 포장할 때 끈 디버거가 이렇게 뜬 프로세스에는 안 먹는다. 없으면 AI 가 돌리는 명령이 디버거를 열어 들어온다(Windows 의 process._debugProcess 도 이것으로 막힌다).
+// 그 변수는 돌려주는 env 에만 넣는다(asnode.js 가 바로 지운다). Electron 밖에서는 env 를 정하지 않는다
+const inElectron = () => !!process.versions.electron;
+export const ASNODE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'asnode.js');
+export function asNode(file: string, args: string[], env: NodeJS.ProcessEnv = process.env, electron = inElectron()): Command {
+  return electron ? { cmd: process.execPath, args: ['--disable-sigusr1', ASNODE, file, ...args], env: { ...env, ELECTRON_RUN_AS_NODE: '1' } } : { cmd: process.execPath, args: [file, ...args] };
+}
+
+export function programFor(file: string, args: string[], platform: NodeJS.Platform = process.platform, env?: NodeJS.ProcessEnv, electron?: boolean): Command {
+  return isNodeScript(file) ? asNode(file, args, env, electron) : commandFor(file, args, platform);
 }
 
 export const chatMark = (chatId: string) => `--plenum-chat=${chatId}`;
@@ -66,22 +76,20 @@ export const chatMark = (chatId: string) => `--plenum-chat=${chatId}`;
 export const pidMatch = (cfg: ProviderConfig, l: Launch, chatId: string): string => (l.args.includes(chatMark(chatId)) ? chatMark(chatId) : path.basename(cfg.command.bin));
 
 export function launchFor(cfg: ProviderConfig, o: LaunchOptions = {}): Launch | LaunchProblem {
-  const { env = process.env, platform = process.platform, isFile = isFileOnDisk, electron = !!process.versions.electron } = o;
+  const { env = process.env, platform = process.platform, isFile = isFileOnDisk, electron = inElectron() } = o;
   if (cfg.driver !== 'acp') return { problem: 'failed', hint: `${cfg.name} 는 ACP 로 띄우지 않는다` };
   // 설정의 환경 변수(PATH·CODEX_HOME 등)까지 합친 환경에서 찾는다
   const childEnv: NodeJS.ProcessEnv = { ...env, ...cfg.command.env, PLENUM_APP_DIR: APP_DIR };
   const cli = findCli(cfg, childEnv, platform, o.arch, isFile);
-  if (!cli) return notInstalled(cfg);
+  if (!cli) return notInstalled(cfg, platform);
   const codex = isCodexAdapter(cfg);
   const program = codex ? findCodexAcp(childEnv, isFile) : resolveCommand(cfg.command.bin, childEnv, platform, isFile);
-  if (!program) return codex ? { problem: 'failed', hint: 'Codex 연결 파일(codex-acp)이 없다. Plenum 을 다시 설치한다' } : notInstalled(cfg);
+  if (!program) return codex ? { problem: 'failed', hint: 'Codex 연결 파일(codex-acp)이 없다. Plenum 을 다시 설치한다' } : notInstalled(cfg, platform);
   if (codex) childEnv.CODEX_PATH = cli;
-  // Electron 안에서 돌 때만. 늘 넣으면 AI 가 실행하는 사용자의 Electron 앱까지 물려받아 안 켜진다
-  if (electron && isNodeScript(program)) childEnv.ELECTRON_RUN_AS_NODE = '1';
   // 고아 프로세스를 알아볼 표시. 모르는 인자를 무시하는 codex-acp 에만 붙인다 — opencode 는 모르는 인자가 있으면 도움말만 내고 끝난다
   const args = [...cfg.command.args, ...(codex && o.chatId ? [chatMark(o.chatId)] : [])];
   try {
-    return { ...programFor(program, args, platform), env: childEnv, cli };
+    return { env: childEnv, ...programFor(program, args, platform, childEnv, electron), cli };
   } catch (e: any) {
     return { problem: 'failed', hint: e.message };
   }

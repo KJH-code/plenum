@@ -48,6 +48,19 @@ export interface ProviderInfo {
   effortSelect: boolean;     // 노력도 칸을 보일지
   warnings: string[];        // 설정 파일의 버린 키 등
 }
+// ── 설치·로그인 단추 (server/setup.ts) ─────────────────────
+export type SetupTool = 'claude' | 'codex' | 'git';
+export interface SetupJob {
+  tool: SetupTool;
+  state: 'running' | 'ok' | 'failed' | 'cancelled';
+  startedAt: number;         // 유닉스 ms
+  message: string | null;    // 실패·취소의 이유 한 줄
+  output: string;            // 출력의 끝부분(4000자까지)
+  manual: string;            // 직접 해 볼 명령
+  stuck?: 'by-hand' | 'other-copy'; // 다시 하기를 눌러도 같은 실패다: 직접 명령을 써야 한다 / 다른 곳에 있는 옛것을 쓰고 있다
+}
+export interface SetupInfo { canRun: boolean; git: boolean; job: SetupJob | null } // canRun: 단추로 할 수 있다(Windows)
+
 // GET /api/limits → { limits: Limits | null(Claude), providers: { [id]: ProviderLimits } }
 export interface ProviderMeter { id: string; label: string; usedPct: number | null; resetsAt: number | null; status: 'ok' | 'warning' | 'rejected' | null } // resetsAt = 유닉스 초
 export interface ProviderLimits { meters: ProviderMeter[]; receivedAt: number }
@@ -107,7 +120,7 @@ export type ChatEvent = { seq: number; at: number } & (
   | { type: 'provider-limits'; provider: string; limits: ProviderLimits }       // Claude 가 아닌 AI 의 한도
   | { type: 'state'; state: ChatState }
   | { type: 'result'; subtype: string; isError: boolean; text: string | null; denials: number }
-  | { type: 'notice'; level: 'info' | 'warn' | 'error'; code: 'version-old' | 'concurrent' | 'unknown-request' | 'exit' | 'limit-rejected' | 'other'; message: string }
+  | { type: 'notice'; level: 'info' | 'warn' | 'error'; code: 'version-old' | 'concurrent' | 'unknown-request' | 'exit' | 'limit-rejected' | 'login' | 'other'; message: string } // login: 로그인이 풀려서 답하지 못했다
   | { type: 'unsent'; count: number }                                           // AI 에게 못 보낸 글이 있다 → POST /api/chats/:chatId/unsent 로 가져간다
   | { type: 'run'; run: RunInfo; session?: string }                                               // 이 채팅이 다른 AI 에게 맡긴 일(session: 맡긴 세션. /clear 로 대화의 세션이 바뀌어도 그대로다). 바뀔 때마다 같은 run.id 로 통째로 다시 보낸다
   | { type: 'run-gone'; runId: string }                                         // 지운 일. 다른 창의 목록에서도 뺀다

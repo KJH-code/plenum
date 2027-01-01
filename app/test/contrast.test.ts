@@ -103,7 +103,7 @@ test('글자 굵기는 400·500·600 만', () => {
 });
 
 test('설정·워커 편집·프로젝트 추가 화면에 인라인 style 이 없다', () => {
-  for (const f of ['Settings.tsx', 'WorkerEdit.tsx', 'InstallPanel.tsx', 'AddProject.tsx']) {
+  for (const f of ['Settings.tsx', 'WorkerEdit.tsx', 'InstallPanel.tsx', 'AddProject.tsx', 'Setup.tsx']) {
     expect(fs.readFileSync(path.join(APP, 'web', 'src', f), 'utf8'), f).not.toMatch(/style=\{/);
   }
 });

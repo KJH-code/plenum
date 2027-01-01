@@ -17,7 +17,7 @@ const CACHE_MS = 30000;
 const KILL_GRACE_MS = 2000;  // runProbe 가 시간 초과 뒤 파이프를 기다리는 시간
 const MAX_LINE = 1024 * 1024;
 
-export interface DetectOptions { cfgDir?: string; env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform; timeoutMs?: number }
+export interface DetectOptions { cfgDir?: string; env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform; timeoutMs?: number; beforeFresh?: () => Promise<void> } // beforeFresh: 새로 확인하기 전에 할 일(방금 깔린 프로그램의 PATH 읽기)
 type Found = Omit<ProviderInfo, 'models' | 'effortSelect'> & { effort: boolean | null }; // effort null = 모델 목록을 보고 정한다
 
 // ── 받아 둔 모델 목록 (<설정 폴더>/provider-models.json, { [id]: { receivedAt, models } }) ──
@@ -115,8 +115,8 @@ async function askLogin(l: Launch, timeoutMs: number, probes: Probes): Promise<P
 }
 
 // ── 프로바이더 하나 ─────────────────────────────────────
-const parseVersion = (s: string): string | null => /(\d+\.\d+\.\d+)/.exec(s)?.[1] ?? null;
-function older(a: string, b: string): boolean {
+export const parseVersion = (s: string): string | null => /(\d+\.\d+\.\d+)/.exec(s)?.[1] ?? null;
+export function older(a: string, b: string): boolean {
   const x = a.split('.').map(Number), y = b.split('.').map(Number);
   const i = x.findIndex((v, k) => v !== y[k]);
   return i >= 0 && x[i] < y[i];
@@ -138,10 +138,11 @@ async function detectOne(cfg: ProviderConfig, env: NodeJS.ProcessEnv, platform: 
     // 버전이 낮은 것은 문제로 치지 않는다 — 채팅이 시작할 때 알림으로 알려 준다
     const o = { command: cfg.command, deadline: deadline - Math.min(KILL_GRACE_MS, timeoutMs / 4), probes };
     const [caps, login] = await Promise.all([claudeCaps(env, platform, o), claudeLogin(env, platform, o)]);
-    if (!caps.found) return { ...stop('not-installed', notInstalled(cfg).hint), effort: false };
+    if (!caps.found) return { ...stop('not-installed', notInstalled(cfg, platform).hint), effort: false };
     Object.assign(found, { installed: true, version: caps.version, effort: caps.effort, login });
+    if (caps.broken) return stop('failed', `${cfg.name} 가 켜지지 않는다(${caps.broken}). 터미널에서 ${typed(cfg, ['--version'])} 이 되는지 보고 다시 확인한다`);
     if (caps.timedOut) return failed('응답이 없다');
-    return login === 'needed' ? stop('login', loginGuide(cfg)) : found;
+    return login === 'needed' ? stop('login', loginGuide(cfg, platform)) : found;
   }
 
   const l = launchFor(cfg, { env, platform });
@@ -149,7 +150,7 @@ async function detectOne(cfg: ProviderConfig, env: NodeJS.ProcessEnv, platform: 
   found.installed = true;
   let v;
   try {
-    v = await runProbe(programFor(l.cli, ['--version'], platform), { cwd: os.tmpdir(), env: l.env, timeoutMs: Math.max(1, timeoutMs - Math.min(KILL_GRACE_MS, timeoutMs / 4)), probes });
+    v = await runProbe(programFor(l.cli, ['--version'], platform, l.env), { cwd: os.tmpdir(), env: l.env, timeoutMs: Math.max(1, timeoutMs - Math.min(KILL_GRACE_MS, timeoutMs / 4)), probes });
   } catch (e: any) { return failed(e.message); }
   if (v.timedOut) return failed('응답이 없다');
   if (v.error) return failed(v.error);
@@ -164,7 +165,7 @@ async function detectOne(cfg: ProviderConfig, env: NodeJS.ProcessEnv, platform: 
     const line = check ? [check.bin ?? cfg.command.bin, ...check.args].join(' ') : null;
     return stop('failed', `${cfg.name} 의 로그인을 확인하지 못했다(${e.message}). ${line ? `터미널에서 ${line} 명령으로 로그인됐는지 보고 다시 확인한다` : '잠시 뒤 다시 확인한다'}`);
   }
-  if (found.login === 'needed') return stop('login', loginGuide(cfg));
+  if (found.login === 'needed') return stop('login', loginGuide(cfg, platform));
   return found;
 }
 
@@ -180,7 +181,8 @@ export function createProviders(o: DetectOptions = {}) {
   let next: Promise<Result> | null = null;  // 도는 확인이 끝나면 이어서 할 fresh 확인
   const probes = createProbes();
 
-  async function run(): Promise<Result> {
+  async function run(fresh: boolean): Promise<Result> {
+    if (fresh) await o.beforeFresh?.();
     const { providers, warnings } = loadProviders(cfgDir);
     const list = await Promise.all(providers.map(async (cfg) => ({ cfg, found: await detectOne(cfg, env, platform, timeoutMs, probes) })));
     const result = { list, warnings };
@@ -188,7 +190,7 @@ export function createProviders(o: DetectOptions = {}) {
     return result;
   }
   function start(fresh: boolean): Promise<Result> {
-    if (!running) { runningFresh = fresh; running = run().finally(() => { running = null; }); }
+    if (!running) { runningFresh = fresh; running = run(fresh).finally(() => { running = null; }); }
     return running;
   }
   // 도는 확인은 로그인하기 전 상태를 봤을 수 있다 → 끝난 뒤 한 번 더. 겹친 fresh 끼리는 하나를 같이 쓴다

@@ -2,8 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadConfig, saveConfig, type Config, type ProjectEntry } from './config.ts';
-import { detect, parseGitHubUrl, clone, type Detection } from './git.ts';
-
+import { detect, parseGitHubUrl, type Clones, type Detection } from './git.ts';
 import { UserError } from './errors.ts';
 import { absolutePath } from './paths.ts';
 export { UserError };
@@ -19,15 +18,16 @@ const samePath = (a: string, b: string) =>
 
 function addEntry(cfgDir: string | undefined, entry: Omit<ProjectEntry, 'id'>): ProjectEntry {
   const cfg = loadConfig(cfgDir);
-  if (cfg.projects.some((p) => samePath(p.path, entry.path))) throw new UserError(409, `이미 목록에 있다: ${entry.path}`);
+  if (isListed(cfg, entry.path)) throw new UserError(409, `이미 목록에 있다: ${entry.path}`);
   const full: ProjectEntry = { id: crypto.randomUUID(), ...entry };
   cfg.projects.push(full);
   saveConfig(cfg, cfgDir);
   return full;
 }
 
-export async function addLocal(cfgDir: string | undefined, input: string, name?: string): Promise<ProjectEntry> {
+export async function addLocal(cfgDir: string | undefined, input: string, name?: string, clones?: Clones): Promise<ProjectEntry> {
   const dir = absolutePath(input, '폴더 경로');
+  if (clones?.receiving(dir)) throw new UserError(409, `지금 GitHub 에서 받는 중인 폴더다: ${dir} — 다 받으면 목록에 들어간다`);
   if (!fs.existsSync(dir)) throw new UserError(400, `폴더가 없다: ${dir}`);
   if (!fs.statSync(dir).isDirectory()) throw new UserError(400, `폴더가 아니다: ${dir}`);
   return addEntry(cfgDir, { name: (name && name.trim()) || path.basename(dir), path: dir, source: 'local' });
@@ -39,14 +39,17 @@ export function cloneTarget(cfg: Config, url: string): { ref: NonNullable<Return
   return { ref, dest: path.join(cfg.cloneDir, ref.repo) };
 }
 
-export async function addGitHub(cfgDir: string | undefined, url: string): Promise<ProjectEntry> {
+export const isListed = (cfg: Config, dir: string): boolean => cfg.projects.some((p) => samePath(p.path, dir));
+
+// findGit: git 의 경로. 없으면 null
+export async function addGitHub(cfgDir: string | undefined, url: string, clones: Clones, findGit: () => Promise<string | null>): Promise<ProjectEntry> {
   const cfg = loadConfig(cfgDir);
   const { ref, dest } = cloneTarget(cfg, url);
-  if (cfg.projects.some((p) => samePath(p.path, dest))) throw new UserError(409, `이미 목록에 있다: ${dest}`);
-  if (fs.existsSync(dest)) throw new UserError(409, `clone할 폴더가 이미 있다: ${dest} — 로컬 폴더로 추가하거나 설정에서 clone 폴더를 바꾼다`);
+  if (isListed(cfg, dest)) throw new UserError(409, `이미 목록에 있다: ${dest}`);
+  const git = await findGit();
+  if (!git) throw new UserError(400, `git 이 없어서 받을 수 없다. ${process.platform === 'win32' ? '설정 › AI 연결에서 ' : ''}git 을 설치한 뒤 다시 한다`);
   fs.mkdirSync(cfg.cloneDir, { recursive: true });
-  const r = await clone(url.trim(), dest);
-  if (!r.ok) throw new UserError(502, `clone 실패: ${r.message}`);
+  await clones.clone(git, url.trim(), dest);
   return addEntry(cfgDir, { name: ref.repo, path: dest, source: 'github', url: ref.url });
 }
 

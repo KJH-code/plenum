@@ -194,10 +194,21 @@ export function loadProviders(cfgDir: string, appDir = APP_DIR): LoadedProviders
 }
 
 // 채팅·감지가 띄울 claude 명령(두 단을 합친 것)
-export const claudeCommand = (cfgDir: string): ProviderConfig['command'] => loadProviders(cfgDir).providers.find((p) => p.id === 'claude')!.command;
+export const claudeConfig = (cfgDir: string): ProviderConfig => loadProviders(cfgDir).providers.find((p) => p.id === 'claude')!;
+export const claudeCommand = (cfgDir: string): ProviderConfig['command'] => claudeConfig(cfgDir).command;
 
+// 화면의 단추로 깔고 로그인할 수 있는 곳인가(server/setup.ts 가 해 준다). 터미널을 쓰라는 말 대신 단추가 있는 곳을 알려 준다
+export const SETUP_PLACE = '설정 › AI 연결에서';
+export const hasSetup = (id: string, platform: NodeJS.Platform): boolean => platform === 'win32' && (id === 'claude' || id === 'codex');
+// 로그인하는 법(명사로 끝난다). 모르면 null
+export const loginHow = (cfg: ProviderConfig, platform: NodeJS.Platform): string | null => (hasSetup(cfg.id, platform) ? `${SETUP_PLACE} 로그인` : cfg.auth.loginHint ?? null);
+// "… 을 하고 <다음에 할 일>". 로그인하는 법을 모르면 null
+export function loginThen(cfg: ProviderConfig, platform: NodeJS.Platform, then: string): string | null {
+  const how = loginHow(cfg, platform);
+  return how && `${how}${hasSetup(cfg.id, platform) ? '' : ' '}을 하고 ${then}`;
+}
 // 로그인이 필요할 때 무엇을 하면 되는지 한 문장
-export const loginGuide = (cfg: ProviderConfig): string => (cfg.auth.loginHint ? `${cfg.auth.loginHint} 을 하고 다시 확인한다` : `${cfg.name} 에 로그인하고 다시 확인한다`);
+export const loginGuide = (cfg: ProviderConfig, platform: NodeJS.Platform): string => loginThen(cfg, platform, '다시 확인한다') ?? `${cfg.name} 에 로그인하고 다시 확인한다`;
 
 // 승인 선택지 표 app/providers/<id>.options.json. 어댑터 버전에 묶인 앱의 것이라 사용자 폴더의 같은 이름 파일은 읽지 않는다.
 // 없거나 못 읽으면 null — 드라이버가 ACP 의 종류만 보고 "한 번 허용"만 보여 준다

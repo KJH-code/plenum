@@ -3,3 +3,5 @@
 app/vendor/codex-acp/index.js -text linguist-vendored
 app/vendor/codex-acp/package.json -text linguist-vendored
 app/vendor/codex-acp/LICENSE -text linguist-vendored
+# 배치 파일은 Windows 줄바꿈으로 둔다
+*.cmd text eol=crlf

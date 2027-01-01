@@ -8,6 +8,7 @@ import { UserError } from './errors.ts';
 import { copyKit, EditError, mapWarning, planSave, readVersions, toLf, type SavePlan } from './kitedit.ts';
 import { commitOnRemote, headSha, kitGit, porcelain, pullFastForward, remoteStatus, undoOwnCommit } from './kitgit.ts';
 import { commandFor, resolveCommand, runCommand } from './open.ts';
+import { asNode } from './provider/launch.ts';
 import { run } from './run.ts';
 
 export type StepKey = 'check' | 'build' | 'commit' | 'push';
@@ -63,6 +64,12 @@ export function resetSaveState() {
 export async function saveSettled(): Promise<SaveJob> {
   while (running) await running;
   return getSave();
+}
+
+// kit 레포에 깔린 컴파일러를 돌린다(설치된 프로그램 안에서도 같은 길로)
+function compile(repo: string, bin: string, args: string[]) {
+  const c = asNode(bin, args);
+  return run(c.cmd, c.args, { cwd: repo, env: c.env, timeoutMs: COMPILE_MS });
 }
 
 export const compilerBin = (repo: string) => path.join(repo, 'node_modules', 'plenum', 'bin', 'plenum-compile');
@@ -162,7 +169,7 @@ async function pipeline(repo: string, j: SaveJob, input: SaveInput, hooks: SaveH
       const workerRel = plan.workerFile.replace(/^kit\//, '');
       fs.writeFileSync(path.join(tmpKit, ...workerRel.split('/')), lf.has(workerRel) ? toLf(plan.newWorkerText) : plan.newWorkerText);
       fs.writeFileSync(path.join(tmpKit, 'kit.yaml'), lf.has('kit.yaml') ? toLf(plan.newKitYaml) : plan.newKitYaml);
-      const r = await run(process.execPath, [bin, '--kit', tmpKit, '--out', tmpOut, '--json'], { cwd: repo, timeoutMs: COMPILE_MS });
+      const r = await compile(repo, bin, ['--kit', tmpKit, '--out', tmpOut, '--json']);
       if (r.code !== 0) throw compileError(r.stderr, r.stdout);
       let parsed: { files: number; warnings: { file: string; line: number; message: string }[] };
       try { parsed = JSON.parse(r.stdout.trim().split(/\r?\n/).pop() || ''); } catch { throw fail('build', `컴파일러 출력을 읽지 못했다: ${outText(r.stdout)}`); }
@@ -195,7 +202,7 @@ async function pipeline(repo: string, j: SaveJob, input: SaveInput, hooks: SaveH
     const btmp = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-build-'));
     try {
       await copyKitForBuild(repo, path.join(btmp, 'kit'));
-      const b = await run(process.execPath, [bin, '--kit', path.join(btmp, 'kit'), '--out', path.join(repo, 'build', 'claude-code')], { cwd: repo, timeoutMs: COMPILE_MS });
+      const b = await compile(repo, bin, ['--kit', path.join(btmp, 'kit'), '--out', path.join(repo, 'build', 'claude-code')]);
       if (b.code !== 0) throw compileError(b.stderr, b.stdout);
     } finally {
       fs.rmSync(btmp, { recursive: true, force: true });

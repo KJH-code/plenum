@@ -2,21 +2,21 @@
 // 다른 사이트가 브라우저를 통해 이 서버를 부르지 못하게: Host가 127.0.0.1/localhost가 아니면 거부(DNS rebinding),
 // 바꾸는 요청(POST·PUT·DELETE)은 X-Plenum 헤더가 있어야 한다(사용자 정의 헤더는 CORS preflight가 필요한데 응답하지 않는다).
 // key 를 넘기면 /api/* 는 GET·SSE 까지 모두 쿠키와 화면 값의 짝이 있어야 한다(key.ts). 예외는 열쇠를 모르는 훅 POST /api/hook 하나.
-// GET 이어도 부작용이 있는 것(/api/kit/remote 는 git fetch, /api/claude/capabilities 는 claude --version 실행, /api/providers 는 AI 마다 감지 실행)은 같은 헤더가 있어야 한다.
+// GET 이어도 부작용이 있는 것(/api/kit/remote 는 git fetch, /api/claude/capabilities 는 claude --version 실행, /api/providers 는 AI 마다 감지 실행)과 /api/setup 은 같은 헤더가 있어야 한다.
 // /api/sessions·/api/limits 는 헤더가 없으면 가진 값만 답하고 ACP 도우미를 띄우지 않는다.
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { configDir, loadConfig, saveConfig, type Config } from './config.ts';
-import { detect } from './git.ts';
+import { createClones, detect } from './git.ts';
 import { readKit } from './kit.ts';
 import { getInstall, startInstall } from './install.ts';
 import { previewSave } from './kitedit.ts';
 import { pullFastForward, remoteStatus } from './kitgit.ts';
 import { cancelSave, getSave, isSaving, retrySave, startSave } from './kitsave.ts';
-import { folderCommand, editorCommand, launch, type Launcher } from './open.ts';
-import { addGitHub, addLocal, cloneTarget, findProject, listProjects, readClaudeMd, removeProject, UserError } from './projects.ts';
+import { folderCommand, editorCommand, launch, resolveCommand, type Launcher } from './open.ts';
+import { addGitHub, addLocal, cloneTarget, findProject, isListed, listProjects, readClaudeMd, removeProject, UserError } from './projects.ts';
 import { claudeHome, compareVersions } from './versions.ts';
 import { handleHistory } from './historyRoutes.ts';
 import { absolutePath, checkCloneDir, checkKitRepo } from './paths.ts';
@@ -31,6 +31,8 @@ import { findSessionFile } from './history.ts';
 import { createOrchestra, type OrchestraOptions } from './orchestra.ts';
 import { createMcp } from './mcp.ts';
 import { handleWorkers } from './workerRoutes.ts';
+import { createSetup, type SetupOptions } from './setup.ts';
+import { handleSetup } from './setupRoutes.ts';
 import { enter, hasKey, type AppKey } from './key.ts';
 
 const DIST = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist');
@@ -46,6 +48,7 @@ export interface ServerOptions {
   chatDeps?: Partial<ChatDeps>;        // chats 를 여기서 만들 때 쓸 연결(테스트·다른 단위)
   orchestraOptions?: Partial<Omit<OrchestraOptions, 'cfgDir' | 'env' | 'chats'>> & { pingMs?: number }; // 맡긴 일의 시간(테스트)
   helperOptions?: Partial<Omit<HelperOptions, 'cfgDir' | 'env' | 'onQuota'>>; // ACP 도우미의 시간(테스트)
+  setupOptions?: Partial<SetupOptions>; // 설치·로그인 단추(테스트)
 }
 
 // 3단계 라우트 모듈이 받는 것. 각 모듈은 `async function handleXxx(ctx: RouteCtx): Promise<boolean>`(처리했으면 true)
@@ -76,7 +79,10 @@ async function readBody(req: http.IncomingMessage): Promise<any> {
     chunks.push(c as Buffer);
   }
   if (chunks.length === 0) return {};
-  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw new UserError(400, 'JSON이 아니다'); }
+  let v;
+  try { v = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw new UserError(400, 'JSON이 아니다'); }
+  if (v === null || typeof v !== 'object') throw new UserError(400, 'JSON 객체가 아니다');
+  return v;
 }
 
 function hostAllowed(host: string | undefined): boolean {
@@ -113,13 +119,18 @@ export function createHandler(opts: ServerOptions = {}) {
   const cfgDir = opts.cfgDir ?? configDir(opts.env);
   const env = opts.env ?? process.env;
   const launcher = opts.launcher ?? launch;
-  const providers = createProviders({ cfgDir, env });
+  // 설치·로그인 단추. 켤 때 Windows 의 PATH 에 두 AI 가 깔리는 폴더를 붙인다 → 감지·채팅보다 먼저
+  const setup = createSetup({ cfgDir, env, launcher, ...opts.setupOptions });
+  const clones = createClones(env);
+  // 방금 깐 git 은 이미 뜬 프로그램의 PATH 에 없다 → 없으면 PATH 를 다시 읽고 한 번 더 본다
+  const findGit = async () => resolveCommand('git', env) ?? (await setup.refreshPath(), resolveCommand('git', env));
+  const providers = createProviders({ cfgDir, env, beforeFresh: setup.refreshPath });
   // 모듈 연결: 채팅 ↔ 작동 중(터미널에서 열린 세션은 채팅 이어하기를 막고, 채팅 세션 훅은 작동 중이 무시) ↔ 지난 세션(running)
   const kitModel = opts.workerModel ?? ((t: string) => workerModel(cfgDir, t));
   let activityRef: ReturnType<typeof createActivity> | null = null;
   // ACP(Codex 등)의 지난 세션·한도를 물어보는 도우미. 한도는 채팅 매니저가 한곳에 둔다
   const helpers = createHelpers({ cfgDir, env, ...opts.helperOptions, onQuota: (id, windows) => chats.setProviderLimits(id, windows) });
-  const chats: ChatManager = opts.chats ?? createChatManager({ cfgDir, env, deps: { caps: providers.claude, released: helpers.released, workerModel: kitModel, terminalAlive: (sid) => activityRef?.terminalAlive(sid) ?? false, leaderMcp: (id) => orchestra.leaderMcp(id), ...opts.chatDeps } });
+  const chats: ChatManager = opts.chats ?? createChatManager({ cfgDir, env, deps: { caps: providers.claude, released: helpers.released, workerModel: kitModel, terminalAlive: (sid) => activityRef?.terminalAlive(sid) ?? false, leaderMcp: (id) => orchestra.leaderMcp(id), leads: (id) => orchestra.leads(id), ...opts.chatDeps } });
   // 다른 AI 에게 일 맡기기. 도구 서버 /mcp 는 지휘하는 채팅의 비밀 값으로 막는다
   const orchestra = createOrchestra({ cfgDir, env, chats, providers: async () => (await providers.list()).providers, ...opts.orchestraOptions });
   const mcp = createMcp({ orchestra, chats, pingMs: opts.orchestraOptions?.pingMs });
@@ -154,7 +165,7 @@ export function createHandler(opts: ServerOptions = {}) {
 
   async function api(req: http.IncomingMessage, res: http.ServerResponse, parts: string[]) {
     const method = req.method || 'GET';
-    const needsHeader = method !== 'GET' || (parts[0] === 'kit' && parts[1] === 'remote') || (parts[0] === 'claude' && parts[1] === 'capabilities') || parts[0] === 'providers';
+    const needsHeader = method !== 'GET' || (parts[0] === 'kit' && parts[1] === 'remote') || (parts[0] === 'claude' && parts[1] === 'capabilities') || parts[0] === 'providers' || parts[0] === 'setup';
     if (needsHeader && req.headers['x-plenum'] !== '1') throw new UserError(403, 'X-Plenum 헤더가 없는 요청');
     const cfg = loadConfig(cfgDir);
     const [a, b, c] = parts;
@@ -244,14 +255,14 @@ export function createHandler(opts: ServerOptions = {}) {
     if (a === 'clone-target' && method === 'POST') {
       const body = await readBody(req);
       const t = cloneTarget(cfg, String(body.url || ''));
-      return send(res, 200, { repo: t.ref.repo, owner: t.ref.owner, dest: t.dest, exists: fs.existsSync(t.dest) });
+      return send(res, 200, { repo: t.ref.repo, owner: t.ref.owner, dest: t.dest, exists: fs.existsSync(t.dest), receiving: clones.receiving(t.dest), listed: isListed(loadConfig(cfgDir), t.dest) });
     }
 
     if (a === 'projects') {
       if (!b && method === 'GET') return send(res, 200, await listProjects(cfg));
       if (!b && method === 'POST') {
         const body = await readBody(req);
-        const p = body.kind === 'github' ? await addGitHub(cfgDir, String(body.url || '')) : body.kind === 'local' ? await addLocal(cfgDir, body.path, body.name) : null;
+        const p = body.kind === 'github' ? await addGitHub(cfgDir, String(body.url || ''), clones, findGit) : body.kind === 'local' ? await addLocal(cfgDir, body.path, body.name, clones) : null;
         if (!p) throw new UserError(400, 'kind는 local 또는 github');
         return send(res, 201, { ...p, detection: await detect(p.path) });
       }
@@ -277,6 +288,7 @@ export function createHandler(opts: ServerOptions = {}) {
     if (a === 'limits' && !b && method === 'GET' && req.headers['x-plenum'] === '1') helpers.refresh(); // 답은 가진 값. 새 값은 다음에 부를 때
     if (await handleChat(ctx, chats, providers.claude)) return;
     if (await handleWorkers(ctx, orchestra, launcher)) return;
+    if (await handleSetup(ctx, setup)) return;
     // ── 3단계 라우트 끝 ──
     throw new UserError(404, `없는 API: ${method} /api/${parts.join('/')}`);
   }
@@ -302,8 +314,8 @@ export function createHandler(opts: ServerOptions = {}) {
       else send(res, 500, { error: `서버 오류: ${e && e.message ? e.message : String(e)}` });
     }
   };
-  // main.ts 가 끌 때 채팅·도우미·감지를 정리하려고 꺼내 쓴다
-  return Object.assign(handler, { chats, activity, helpers, providers, orchestra });
+  // 끌 때 채팅·도우미·감지·설치·레포 받기를 정리하려고 꺼내 쓴다
+  return Object.assign(handler, { chats, activity, helpers, providers, orchestra, setup, clones });
 }
 
 // 4317부터 빈 포트를 찾는다 (최대 20칸). 찾으면 도구 서버의 주소를 알려 준다.

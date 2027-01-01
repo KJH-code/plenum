@@ -183,7 +183,7 @@ try {
   const click = async (l: Locator) => { clicks++; await l.click(T); };
   await click(page.getByTestId('helper-invite').getByRole('link'));
   await btn(page.locator('.settings'), 'AI 추가').waitFor(T);
-  assert.deepEqual(await page.locator('.settings nav a').allInnerTexts(), ['일반', '프로젝트', '맡길 AI', 'kit', 'kit 워커']);
+  assert.deepEqual(await page.locator('.settings nav a').allInnerTexts(), ['일반', '프로젝트', 'AI 연결', '맡길 AI']);
   await shot('helpers-1-empty');
   await fits('등록 빈 화면');
   await click(btn(page.locator('.settings'), 'AI 추가'));

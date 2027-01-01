@@ -467,6 +467,88 @@ try {
   assert.equal((await chats()).at(-1).provider, 'codex');
   pass('시작 실패(로그인 풀림·프로세스 죽음): 쓴 글이 입력창에 돌아오고, 새 세션으로 가도 남고, 그 자리에서 다시 보낼 수 있다');
 
+  // ── (7-1) 대화하는 중에 로그인이 만료됐다. 상태를 확인하면 준비됨이다(로그인 파일이 그대로다) → 그래도 로그인 단추가 나오고, 다시 보내면 이어진다 ──
+  {
+    const logins: string[] = [], lost = page.getByTestId('login-lost');
+    await page.route('**/api/setup', (r) => r.fulfill({ json: { canRun: true, git: true, job: null } }));   // 단추는 Windows 에만 있다
+    await page.route('**/api/setup/login', (r) => { logins.push(r.request().postDataJSON().ai); return r.fulfill({ json: { ok: true } }); });
+    await fresh();
+    await radio('Codex').check();
+    await say(steps('첫 글', [{ say: '첫 답' }]));
+    await answer('첫 답');
+    await idle();
+    await say(steps('만료', [{ error: { code: -32000, message: 'Authentication required' } }]));
+    await lost.waitFor(T);
+    await idle();
+    await page.locator('.c-line.error').filter({ hasText: /Codex 로그인이 필요하다.*다시 보낸다/ }).waitFor(T);
+    assert.equal(await problem.count(), 0);
+    await noHScroll('로그인 풀림');
+    await shot('login-lost');
+    await shot('login-lost-390', 390, 844);
+    await lost.getByRole('button', { name: 'Codex 로그인' }).click();
+    await lost.getByText('새로 열린 창에서 로그인한다. 로그인했으면 다시 보낸다.').waitFor(T);
+    assert.deepEqual(logins, ['codex']);
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')); });
+    await page.waitForTimeout(300);
+    assert.match(await lost.innerText(), /로그인했으면 다시 보낸다/, '돌아오니 안내가 처음으로 돌아갔다');
+    const was = (await chats()).at(-1);
+    await say(steps('다시', [{ say: '둘째 답' }]));
+    await answer('둘째 답');
+    await lost.waitFor({ state: 'detached', ...T });
+    const now = (await chats()).at(-1);
+    assert.deepEqual([now.sessionId, now.chatId === was.chatId], [was.sessionId, false], '새 로그인을 모르는 프로세스에 보냈다');
+    assert.equal(await page.getByTestId('assistant-text').filter({ hasText: '첫 답' }).count(), 1, '앞 대화가 한 번 보이지 않는다');
+    // 설정에서도: 준비됨이어도 다시 로그인할 수 있다
+    await page.goto(`${base}/#/settings/ai`);
+    const row = page.locator('[data-testid=ai-row][data-ai=codex]');
+    await row.getByRole('button', { name: 'Codex 다시 로그인' }).click();
+    await row.getByTestId('login-opened').waitFor(T);
+    await shot('settings-relogin');
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')); });
+    await row.getByTestId('login-opened').waitFor({ state: 'detached', ...T });
+    assert.deepEqual(logins, ['codex', 'codex']);
+    // 준비됨으로 보일 때 눌렀는데, 그때 돌던 확인이 풀린 것을 봤다 → 로그인하고 돌아오면 안내가 바로 사라진다
+    const fresh1 = /\/api\/providers\?fresh=1$/;
+    let go!: () => void; const held = new Promise<void>((ok) => { go = ok; });
+    await page.route(fresh1, async (r) => {
+      const res = await r.fetch(), j = await res.json();
+      await held;
+      Object.assign(j.providers.find((p: any) => p.id === 'codex'), { problem: 'login', hint: '로그인이 필요하다' });
+      await r.fulfill({ json: j });
+    }, { times: 1 });
+    await page.getByRole('button', { name: '다시 확인' }).click();
+    await row.getByRole('button', { name: 'Codex 다시 로그인' }).click();
+    await row.getByTestId('login-opened').waitFor(T);
+    go();
+    await row.getByTestId('ai-state').filter({ hasText: '로그인 필요' }).waitFor(T);
+    await row.getByTestId('login-opened').waitFor(T);
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')); });
+    await row.getByTestId('login-opened').waitFor({ state: 'detached', ...T });
+    for (const u of ['**/api/setup', '**/api/setup/login']) await page.unroute(u);
+    await fresh();
+    await radio('Codex').check();
+    pass('대화하는 중에 로그인이 만료됨: 준비됨이어도 로그인 단추, 다시 보내면 새 프로세스로 같은 대화가 이어진다. 설정에는 다시 로그인');
+  }
+
+  // ── (7-1b) AI 가 글을 받은 뒤 답이 오기 전에 새로고침: 간 글이 입력칸에 되살아나지 않는다(다시 누르면 두 번 간다). 끊기는 순서가 때마다 달라서 여러 번 ──
+  {
+    await fresh();
+    await radio('Codex').check();
+    await say('처음');
+    await idle();
+    for (let i = 1; i <= 6; i++) {
+      let got!: () => void; const arrived = new Promise<void>((ok) => { got = ok; });
+      await page.route('**/send', async (r) => { await r.fetch(); got(); }, { times: 1 });   // 화면은 답을 못 받는다
+      await say(`간 글 ${i}`);
+      await arrived;
+      await page.reload();
+      await page.getByText(`간 글 ${i}`, { exact: true }).first().waitFor(T);
+      assert.equal(await ta.inputValue(), '', `이미 간 글이 되살아났다(${i}번째)`);
+      await idle();
+    }
+    pass('보내는 중에 새로고침 → 간 글은 대화에 있고 입력칸에 되살아나지 않는다');
+  }
+
   // ── (7-2) 승인 방식을 못 정함 · 다른 화면에 있을 때 실패 · 도는 중에 보낸 글 ──
   env.FAKE_ACP_REJECT_MODE = '1';
   await goNew();

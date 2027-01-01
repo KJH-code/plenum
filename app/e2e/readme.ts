@@ -120,7 +120,23 @@ for (const [name, hash, ready] of [['chat', card, '[data-testid=permission-card]
   await page.screenshot({ path: path.join(out, `${name}.png`) });
   console.log(path.join(out, `${name}.png`));
 }
+// 처음 켠 Windows: 아무것도 안 깔렸다. 창에만 있는 폴더 고르기 단추는 여기서도 모양이 같다
+const bare = path.join(root, '빈 PATH'), W = 'C:\\Users\\홍길동';
+fs.mkdirSync(bare);
+const first = createHandler({
+  cfgDir: path.join(root, 'cfg-first'), env: { ...process.env, PATH: bare, Path: bare, CODEX_PATH: '', CLAUDE_CONFIG_DIR: claudeHome }, claudeHome, launcher: async () => ({ ok: true }) as const,
+  setupOptions: { platform: 'win32', env: { PATH: '', USERPROFILE: W, LOCALAPPDATA: `${W}\\AppData\\Local`, SystemRoot: 'C:\\Windows' }, addPath: true, registry: async () => [], isFile: () => false },
+});
+const second = await listen(first, 0);
+await page.goto(`http://127.0.0.1:${second.port}/`);
+await page.getByRole('button', { name: 'Codex 설치', exact: true }).waitFor();
+await page.evaluate(() => document.fonts.ready);
+await page.waitForTimeout(400);
+await page.screenshot({ path: path.join(out, 'start.png') });
+console.log(path.join(out, 'start.png'));
+
 await (handler as any).chats.shutdownAll().catch(() => {});
 await browser.close();
+second.server.close();
 await (handler as any).helpers.shutdown();
 server.close();

@@ -142,6 +142,8 @@ export type TurnEndEvent = Base & {
   isError: boolean;                           // P1: 동작 보존 — result.is_error
   /** ACP: 세션을 시작하지 못했다. 이 프로세스로는 채팅할 수 없다(text 가 사람이 읽을 이유). 'login' = 로그인 필요 */
   startFailed?: 'login' | 'error';
+  /** 대화는 되고 있었는데 AI 회사가 로그인이 필요하다고 거절했다(풀렸거나 만료됐다) */
+  authLost?: true;
 };
 export type ExitEvent = Base & { type: 'exit'; code: number | null; signal: string | null };
 

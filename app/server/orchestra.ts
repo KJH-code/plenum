@@ -16,7 +16,7 @@ import { UserError } from './errors.ts';
 import type { Copy, MergeResult, NotMoved, Orchestra, WorkerSummary } from './orchestraTypes.ts';
 import { isAlive, ownerStartTime, procStartTime } from './proc.ts';
 import { findProject } from './projects.ts';
-import type { ProviderConfig } from './provider/config.ts';
+import { loginThen, type ProviderConfig } from './provider/config.ts';
 import { inTemp } from './provider/sandbox.ts';
 import { hireable, nameKey, readList, readWorkers, saveJson } from './workers.ts';
 
@@ -44,6 +44,7 @@ export interface OrchestraOptions {
 export interface OrchestraServer extends Orchestra {
   setPort(port: number): void;                  // listen() 뒤에. 그 전에는 도구를 붙이지 않는다
   own(leaderChatId: string, runId: string): RunInfo;       // 이 지휘자가 맡긴 일이 아니면 던진다
+  moving(): boolean;                            // 합치거나 되돌리는 중인가
   told(leaderChatId: string, runIds: string[]): void;      // 지휘자가 결과를 받았다. wait 로 다시 주지 않는다
   changes(runId: string): Promise<{ changes: Change[]; more: number }>;
   test(w: Pick<HiredWorker, 'provider' | 'model' | 'effort'>, signal?: AbortSignal): Promise<{ ok: boolean; message: string; seconds: number }>;
@@ -508,6 +509,7 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
 
   const self: OrchestraServer = {
     setPort(p) { port = p; },
+    leads: (chatId) => [...runs.values()].some((r) => r.leader === chatId && isActive(r)),
     leaderMcp(chatId) {
       for (const id of keys.keys()) if (!alive(id)) keys.delete(id); // 시작하지 못한 채팅의 것
       if (closing || port === null) return null;
@@ -717,7 +719,7 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
       const done = (ok: boolean, message: string) => ({ ok, message, seconds: Math.round((Date.now() - t0) / 1000) });
       if (closing) return done(false, 'Plenum 이 꺼지는 중이다');
       const why: Partial<Record<RunReason, string>> = {
-        login: `${name} 에 로그인이 안 되어 있다.${cfg.auth.loginHint ? ` ${cfg.auth.loginHint} 을 하고 다시 시험한다` : ' 로그인하고 다시 시험한다'}`,
+        login: `${name} 에 로그인이 안 되어 있다. ${loginThen(cfg, platform, '다시 시험한다') ?? '로그인하고 다시 시험한다'}`,
         limit: `${name} 의 사용 한도를 다 썼다. 다시 채워진 뒤에 시험한다`,
       };
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-test-'));
@@ -755,6 +757,7 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
     runsOf: (sessionId) => [...runs.values()].filter((r) => r.session === sessionId).map(view),
     get: (runId) => { const r = runs.get(runId); return r ? view(r) : null; },
     recover,
+    moving: () => [...runs.values()].some((r) => r.x.busy && r.op !== null),
     // 도는 일은 멈추지 않고 손만 뗀다: 프로세스는 chats.shutdownAll 이 끝내고, 거두기는 다음에 켤 때 한다.
     // 막 띄우는 중인 채팅과 폴더를 바꾸는 중인 합치기만 기다린다
     async shutdown(ms = 3000) {

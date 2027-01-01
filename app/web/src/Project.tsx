@@ -211,7 +211,7 @@ export function ProjectPage({ route, projects, live, hasKit, menu }: { route: Pr
         )}
         newFoot={(
           <>
-            <ProjectNotices p={p} claude={picked === CLAUDE} />
+            <ProjectNotices p={p} claude={picked === CLAUDE} hasKit={hasKit} />
             {helpers === 0 && <p className="hint r-invite" data-testid="helper-invite">다른 AI에게 일을 나눠 맡기려면 <a href={href.settings('helpers')}>맡길 AI를 추가한다</a></p>}
           </>
         )} />

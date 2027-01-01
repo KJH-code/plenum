@@ -1,6 +1,10 @@
 // 작업 폴더 비교 키. 세션 기록의 cwd·훅의 cwd·프로젝트 경로를 같은 규칙으로 맞춰 비교한다.
 // 폴더 이름(~/.claude/projects/<인코딩>)으로 대조하지 않는다 — 한글이 글자 수만큼 '-'가 돼서 다른 폴더끼리 겹친다(노트북 2.1.248 확인).
+import fs from 'node:fs';
 import path from 'node:path';
+
+// 링크를 푼 경로. 없는 폴더면 그대로
+export const realOf = (p: string): string => { try { return fs.realpathSync(p); } catch { return p; } };
 
 export function pathKey(p: string, platform: NodeJS.Platform = process.platform): string {
   const lib = platform === 'win32' ? path.win32 : path.posix;

@@ -10,7 +10,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createClaudeDriver } from '../server/provider/claude.ts';
 import type { ProviderEvent, Raw } from '../server/provider/events.ts';
-import { chatArgs, cleanupHookFiles, createChatManager, hookCommand, hookDir, hookPathOk, hookSettings, newHookNonce, prepareHookSettings, type ChatManager } from '../server/chat.ts';
+import { bundledHook, chatArgs, cleanupHookFiles, createChatManager, HOOK_BIN, hookCommand, hookDir, hookPathOk, hookSettings, newHookNonce, prepareHookSettings, withHookExe, type ChatManager } from '../server/chat.ts';
 import type { Card, ChatEvent } from '../server/chatTypes.ts';
 import { readPids } from '../server/proc.ts';
 import { PermissionCard, resolvedText } from '../web/src/Cards.tsx';
@@ -298,6 +298,47 @@ describe('폴더 훅 명령', () => {
       expect(r).toEqual({ code: 0, stdout: '' });
     }
   });
+
+  // 설치 프로그램(Electron): 컴퓨터에 node 가 없어도 훅이 돈다
+  it('설치 프로그램의 훅: Windows 의 Electron 안에서만. 명령에 경로·따옴표가 없다', () => {
+    const n = newHookNonce();
+    expect([bundledHook('win32', true), bundledHook('win32', false), bundledHook('linux', true), bundledHook()]).toEqual([true, false, false, false]);
+    expect(hookCommand(n, true)).toBe(`plenum-hook.cmd ${n}`);
+    expect(() => hookCommand('a & calc', true)).toThrow();
+    expect(fs.existsSync(path.join(HOOK_BIN, 'plenum-hook.cmd'))).toBe(true);
+  });
+
+  it('withHookExe: 있던 이름의 PATH 뒤에 붙이고 받은 환경은 안 바꾼다', () => {
+    const env = { Path: 'C:\\Windows', X: '1' };
+    expect(withHookExe(env, 'C:\\Users\\홍길동\\Plenum.exe', ';')).toEqual({ Path: `C:\\Windows;${HOOK_BIN}`, X: '1', PLENUM_HOOK_EXE: 'C:\\Users\\홍길동\\Plenum.exe' });
+    expect(env).toEqual({ Path: 'C:\\Windows', X: '1' });
+    expect(withHookExe({}, 'x', ';').PATH).toBe(HOOK_BIN);
+    // 둘 다 있으면 Windows 의 Node 가 자식에게 넘기는 쪽(PATH). 적힌 순서와 상관없다
+    for (const both of [{ Path: 'a', PATH: 'b' }, { PATH: 'b', Path: 'a' }]) expect(withHookExe(both, 'x', ';')).toMatchObject({ Path: 'a', PATH: `b;${HOOK_BIN}` });
+  });
+
+  it('hook.cjs 는 node -e 훅과 같은 줄을 쓴다', async () => {
+    const n = newHookNonce(), input = JSON.stringify({ cwd: '/tmp/홍길동 폴더', tool_name: 'PowerShell', tool_use_id: 'toolu_1' });
+    const code = hookCommand(n, false).slice('node -e "'.length, -`" ${n}`.length);
+    const a = await run(process.execPath, [path.join(HOOK_BIN, 'hook.cjs'), n], input), b = await run(process.execPath, ['-e', code, n], input);
+    expect(a.stdout).toContain('홍길동 폴더');
+    expect(a).toEqual(b);
+    for (const bad of ['{깨진', '', 'null']) expect(await run(process.execPath, [path.join(HOOK_BIN, 'hook.cjs'), n], bad)).toEqual({ code: 0, stdout: '' });
+  });
+
+  // 진짜 Windows: Claude Code 처럼 PowerShell 이 이름으로 부른다. 한글이 든 폴더에 있어도 돈다
+  it.runIf(process.platform === 'win32')('plenum-hook.cmd 를 PowerShell 이 PATH 에서 찾아 돌린다', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), '홍길동 훅-'));
+    for (const f of fs.readdirSync(HOOK_BIN)) fs.copyFileSync(path.join(HOOK_BIN, f), path.join(dir, f));
+    const n = newHookNonce(), env = withHookExe(process.env);
+    const key = Object.keys(env).find((k) => k.toUpperCase() === 'PATH')!;
+    env[key] = `${env[key]!.slice(0, -HOOK_BIN.length)}${dir}`;
+    const out = await new Promise<string>((resolve) => {
+      const c = execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', hookCommand(n, true)], { env, timeout: 20000 }, (_e, stdout) => resolve(stdout));
+      c.stdin!.end(JSON.stringify({ cwd: 'C:\\작업 폴더', tool_name: 'PowerShell', tool_use_id: 'toolu_1' }));
+    });
+    expect(out.trim()).toBe(`PLENUM_CWD ${n} ${JSON.stringify({ c: 'C:\\작업 폴더', i: 'toolu_1', t: 'PowerShell' })}`);
+  }, 30000);
 
   it('(i) chatArgs: hookSettingsPath 가 있으면 --include-hook-events + --settings <경로>, 없거나 null 이면 없음', () => {
     const p = '/home/홍길동/.config/plenum/hooks/x.json';

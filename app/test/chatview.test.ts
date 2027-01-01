@@ -55,3 +55,9 @@ it('승인 방식 배지: init 에서 받고, 묻지 않는 방식과 모르는 
   const draw = (mode: string) => { const h = renderToStaticMarkup(createElement(PermissionBadge, { mode })); return [h.replace(/<[^>]+>/g, ''), h.includes('badge warn')]; };
   expect(['read-only', 'workspace-write', 'agent', 'agent-full-access', '새 방식', 'constructor'].map(draw)).toEqual([['고치기 전에 물어봄', false], ['프로젝트 안은 안 묻고 고침', true], ['AI가 대신 심사', true], ['모두 안 묻고 실행', true], ['새 방식', true], ['constructor', true]]);
 });
+
+it('로그인 때문에 거절당하면 표시하고, 다음 글을 보내면 내린다', () => {
+  const v = emptyView();
+  const put = (seq: number, e: object) => { applyEvent(v, { seq, at: 0, ...e } as any); return v.loginLost; };
+  expect([put(1, { type: 'notice', level: 'error', code: 'other', message: 'x' }), put(2, { type: 'notice', level: 'error', code: 'login', message: 'x' }), put(3, { type: 'state', state: 'idle' }), put(4, { type: 'user', text: '다시' })]).toEqual([false, true, true, false]);
+});

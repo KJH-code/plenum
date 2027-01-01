@@ -540,7 +540,7 @@ export function createAcpDriver(o: AcpDriverOptions): AcpDriver {
     const end = { ...base(), type: 'turnEnd' as const, deniedCount: denied };
     if (r.error) {
       if (interrupted && r.error.code === REQUEST_CANCELLED) evs.push({ ...end, stopReason: 'cancelled', text: null, rawSubtype: 'cancelled', isError: false });
-      else evs.push({ ...end, stopReason: 'error', text: errorText(r.error), rawSubtype: `error/${String(r.error.code)}`, isError: true });
+      else evs.push({ ...end, stopReason: 'error', text: errorText(r.error), rawSubtype: `error/${String(r.error.code)}`, isError: true, ...(r.error.code === AUTH_REQUIRED ? { authLost: true as const } : {}) });
     } else {
       const s = isObj(r.result) ? r.result.stopReason : undefined;
       const known = typeof s === 'string' && own(STOPS, s) ? STOPS[s] : null;

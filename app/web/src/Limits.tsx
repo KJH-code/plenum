@@ -52,7 +52,7 @@ export function LimitsBar({ limits, others, ais }: { limits: Limits | null; othe
     <div className="lims" role="group" aria-label="한도">
       {limits && five && <Bar name="5시간" w={five} receivedAt={limits.receivedAt} />}
       {limits && week && <Bar name="주간" w={week} receivedAt={limits.receivedAt} />}
-      {!five && !week && <div className="lim"><AiMark ai={CLAUDE} /><span className="lim-name">Claude 한도</span><span className="lim-none">첫 답을 받으면 보인다</span></div>}
+      {!five && !week && ais.of(CLAUDE).info?.problem !== 'not-installed' && <div className="lim"><AiMark ai={CLAUDE} /><span className="lim-name">Claude 한도</span><span className="lim-none">첫 답을 받으면 보인다</span></div>}
       {ais.list.filter((a) => a.id !== CLAUDE).flatMap((a) => (others[a.id]?.meters ?? []).map((m) => <Meter key={`${a.id}-${m.id}`} ai={a.id} name={a.name} m={m} receivedAt={others[a.id].receivedAt} />))}
     </div>
   );

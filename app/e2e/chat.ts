@@ -98,7 +98,8 @@ try {
   assert.deepEqual(await placeholders(page), ['[아무 낱말]', '[이름]']);
   await page.evaluate(() => document.getElementById('fake-ph')!.remove());
   assert.equal(await hash(), `#/project/${encodeURIComponent(proj.id)}/new`, '돌고 있는 채팅이 없는데 새 세션 주소가 아니다');
-  await page.getByText('git이 아니라서 절약~극한 모드는 끝까지 못 간다').waitFor(T);
+  // 모드 이야기는 jh-kit 을 쓰는 사람에게만 한다
+  assert.equal(await page.getByText('git이 아니라서 절약~극한 모드는').count(), 0, 'kit 레포가 없는데 모드 안내가 있다');
 
   // ── (1) 01 녹화: 질문 → 허용 → 이 세션 동안 허용 → 거부+이유 ──
   await sendText('시작');
@@ -652,6 +653,7 @@ try {
   await putKit(kit.repo);
   await page.reload();
   await startBtn.waitFor(T);
+  await page.getByText('git이 아니라서 절약~극한 모드는 끝까지 못 간다').waitFor(T);
   await ta.fill('할 일');
   await startBtn.click();
   await startBtn.click();
@@ -660,7 +662,7 @@ try {
   await page.reload();
   await page.locator('.c-opts[data-caps=effort]').waitFor(T);
   assert.equal(await startBtn.count(), 0);
-  pass('(p) /jh-kit:start 단추는 kit 레포가 있을 때만, 누르면 글 앞에 한 번만 붙음');
+  pass('(p) /jh-kit:start 단추와 모드 안내는 kit 레포가 있을 때만, 누르면 글 앞에 한 번만 붙음');
 
   // ── (q) 코드 복사 단추, 긴 줄·넓은 표는 칸 안에서만 스크롤 ──
   const qScript = path.join(root, 'code.jsonl');
@@ -740,6 +742,9 @@ try {
   await page.locator(`[data-testid=session-row][href="#/project/${proj3.id}/chat/${old1Chat.chatId}"]`).click(T);
   await answer('살아난 답');
   await draftIs('지난 세션에 쓰던 글', '같은 세션의 채팅 화면');
+  await page.reload();
+  await ta.waitFor();
+  await draftIs('지난 세션에 쓰던 글', '새로고침');
   pass('(r) 쓰던 글: 지난 세션·설정·뒤로 가기로 다녀와도 남음, 새 세션·지난 세션·채팅이 각자, 같은 세션이면 지난 화면과 채팅 화면이 같은 글');
 
   // ── (s) 보내는 사이: 더 쓴 글은 남고, 다른 화면에 가 있어도 성공하면 지우고 실패하면 남긴다 ──
@@ -1039,6 +1044,25 @@ try {
   ({ server } = await listen(handler, port));
   await page.waitForFunction(() => !document.querySelector('[data-testid=server-down]'), null, T);
   pass('채팅 화면에서 서버 끔 → "Plenum 서버가 꺼져 있음 — 터미널에서 다시 켜기", 다시 켜면 사라짐');
+
+  // ── 레포를 받다가 새로고침했다: 같은 주소를 넣으면 받는 중이라고 하고(로컬로 넣으라고 하지 않는다), 다 받으면 창이 닫힌다.
+  // 받다 만 폴더만 남았으면(listed 아님) 넣은 것처럼 닫지 않는다 ──
+  for (const listed of [false, true]) {
+    let left = 2;
+    await page.route('**/api/clone-target', (r) => r.fulfill({ json: { repo: 'big', owner: 'test-owner', dest: '/받는 곳/big', exists: true, receiving: left-- > 0, listed: left < 0 && listed } }));
+    await page.goto(`${base}/#/settings/projects`);
+    await page.getByRole('button', { name: '프로젝트 추가' }).first().click();
+    const box = page.getByRole('dialog', { name: '프로젝트 추가' });
+    await box.getByRole('tab', { name: 'GitHub에서' }).click();
+    await box.getByLabel('GitHub 레포 주소').fill('https://github.com/test-owner/big');
+    await box.getByText('지금 받는 중이다. 다 받으면 목록에 들어간다.').waitFor(T);
+    assert.equal(await box.getByText('이 폴더가 이미 있다').count(), 0);
+    assert.equal(await box.getByRole('button', { name: 'clone 후 추가' }).isDisabled(), true);
+    if (listed) await box.waitFor({ state: 'detached', timeout: 15000 });
+    else { await box.getByText('이 폴더가 이미 있다').waitFor(T); await page.keyboard.press('Escape'); }
+    await page.unroute('**/api/clone-target');
+  }
+  pass('레포를 받는 중에 같은 주소 → 받는 중이라고 하고, 끝나면 창이 닫힌다. 폴더만 남았으면 닫지 않고 알린다');
 
   // ── 서버 꺼짐: 설정 › 프로젝트에서 프로젝트 추가 ──
   await page.goto(`${base}/#/settings/projects`);

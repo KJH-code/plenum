@@ -98,10 +98,15 @@ try {
   await page.getByTestId('test-failed').waitFor(T);
   assert.match(await page.getByTestId('test-failed').innerText(), /시험해 보니 안 된다\. .+/);
   assert.equal(await helper('Codex').count(), 0);
+  // 실패하면 상태를 다시 확인한다. Codex 가 못 쓰는 것으로 바뀌어도 고른 AI 는 그대로다
+  await form.getByTestId('ai-problem').filter({ hasText: 'Codex' }).waitFor(T);
+  assert.equal(await form.getByRole('radio', { name: 'Codex', exact: true }).isChecked(), true, '시험하는 동안 다른 AI 로 넘어갔다');
   await btn(form, '그래도 추가').click();
   await helper('Codex').waitFor(T);
   fs.writeFileSync(acp.script, good);
   await btn(page, 'AI 추가').click();
+  await form.getByTestId('ai-problem').getByRole('button', { name: '다시 확인' }).click();   // 고쳤다
+  await form.getByTestId('ai-problem').waitFor({ state: 'detached', ...T });
   await form.getByLabel('이름').fill('검토 담당');
   await btn(form, '검토·조사').click();
   await btn(form, '시험하고 추가').click();

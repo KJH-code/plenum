@@ -80,6 +80,46 @@ describe('Codex', () => {
     }
   });
 
+  it('로그인 때문에 거절당한 대화는 다음 글에서 다시 띄워 새 로그인으로 잇는다. 맡긴 일이 도는 동안은 닫지 않는다', async () => {
+    const b = makeBox(), s = await serve(b), l = await s.lead({ text: steps('해', [{ say: '준비' }]) });
+    const refused = async (id: string) => {
+      const n = of(s, id, 'result').length;
+      expect((await say(s, id, steps('또', [{ error: { code: -32000, message: 'Authentication required' } }]))).chat.chatId).toBe(id);
+      await until(() => of(s, id, 'result').length > n);
+      await idle(s, id);
+    };
+    await refused(l.id);
+    const next = await say(s, l.id, '다시 보냄');
+    expect([next.status, next.chat.chatId === l.id, next.chat.sessionId]).toEqual([200, false, l.sid]);
+    await idle(s, next.chat.chatId);
+    expect(opened(b).map((m) => m.method)).toEqual(['session/new', 'session/load']);
+    expect((await say(s, next.chat.chatId, '셋째')).chat.chatId).toBe(next.chat.chatId);   // 잘 된 뒤로는 그대로
+    await idle(s, next.chat.chatId);
+    await s.hire();
+    const lead = (await say(s, next.chat.chatId, '도구를 붙인다')).chat.chatId;
+    await idle(s, lead);
+    const run = await s.give(lead, [{ hang: true }]);
+    await until(() => s.orchestra.get(run.id)!.state === 'running');
+    await refused(lead);
+    const kept = await say(s, lead, '맡긴 일이 도는 중');
+    expect([kept.chat.chatId, kept.body.warnings]).toEqual([lead, [expect.stringMatching(/맡긴 일이 있어서 AI를 다시 켜지 않았다\. 로그인했는데도 또 거절당하면/)]]);
+    expect(s.orchestra.get(run.id)!.state).toBe('running');
+  });
+
+  it('로그인 때문에 다시 띄우는 것은 다른 창에서 이어 보내도 같다. 다시 켠 까닭을 맞게 말한다', async () => {
+    const b = makeBox(), s = await serve(b), l = await s.lead({ text: steps('해', [{ say: '준비' }]) });
+    await say(s, l.id, steps('고쳐', [{ edit: [{ path: path.join(b.dir, 'a.txt'), old: '하나', new: '둘' }] }]));
+    s.chats.respond(l.id, { requestId: (await card(s, l.id)).card.requestId, action: 'allow-session' });
+    await idle(s, l.id);
+    await say(s, l.id, steps('또', [{ error: { code: -32000, message: 'Authentication required' } }]));
+    await until(() => of(s, l.id, 'result').length === 3);
+    await idle(s, l.id);
+    const r = (await s.post('/api/projects/p1/chats', { provider: 'codex', text: '이어서', resume: l.sid })).body;
+    expect([r.chat.chatId === l.id, r.chat.sessionId, r.warnings]).toEqual([false, l.sid, ['새로 로그인한 것을 읽게 AI를 다시 켰다. "이 세션 동안 허용"한 것 중 일부는 한 번 더 묻는다']]);
+    await idle(s, r.chat.chatId);
+    expect(of(s, r.chat.chatId, 'user').map((e) => e.text)).toEqual(['이어서']);
+  });
+
   it('거부한 파일 고치기는 뒤에서 도는 명령이 아니다: 그 뒤 보낸 글로 도구를 붙인다', async () => {
     const b = makeBox(), s = await serve(b), l = await s.lead({ text: steps('해', [{ say: '준비' }]) });
     await say(s, l.id, steps('고쳐', [{ edit: [{ path: path.join(b.dir, 'a.txt'), old: '하나', new: '둘' }] }]));

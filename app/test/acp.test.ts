@@ -80,7 +80,7 @@ describe('시작', () => {
   it('턴 중의 -32000 도 로그인 글이 되고, 다른 오류는 어댑터의 글을 담는다', () => {
     const x = ready();
     const [login] = x.get({ id: 3, error: { code: -32000, message: 'Authentication required' } });
-    expect(login).toMatchObject({ type: 'turnEnd', isError: true });
+    expect(login).toMatchObject({ type: 'turnEnd', isError: true, rawSubtype: 'error/-32000', authLost: true });
     expect(login.text).toContain('로그인이 필요하다');
     expect(login.startFailed).toBeUndefined();
     x.d.prompt('다시');

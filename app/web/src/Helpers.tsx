@@ -1,5 +1,5 @@
 // 설정 › 맡길 AI: 채팅 중인 AI 가 일을 나눠 맡길 다른 AI 의 목록과 추가·고치기 칸 (규칙은 helperform.ts)
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import './runpanel.css';
 import { api, type ClaudeCaps, type HiredWorker, type Limits } from './api';
 import { AiPicker, AiProblem } from './AiPick';
@@ -8,6 +8,7 @@ import { Line, Mark } from './Cards';
 import { effortName, modelName } from './Chat';
 import { AiMark } from './common';
 import { aiKey, firstAi, freeName, JOBS, mustTest, permFor, permName, PERMS, taken, usable, type Draft } from './helperform';
+import { SetupContext, workText } from './setupState';
 
 export function Helpers({ ais, limits, aiLimits }: { ais: Ais; limits: Limits | null; aiLimits: AiLimits }) {
   const [list, setList] = useState<HiredWorker[] | null>(null);
@@ -17,6 +18,7 @@ export function Helpers({ ais, limits, aiLimits }: { ais: Ais; limits: Limits | 
   const [caps, setCaps] = useState<ClaudeCaps | null>(null);
   const [busy, setBusy] = useState<string | null>(null);   // 켜고 끄거나 지우는 중인 것
   const add = useRef<HTMLButtonElement>(null);
+  const setup = useContext(SetupContext);
   const read = () => { setErr(null); api.helpers().then((r) => setList(r.workers)).catch((e) => setErr(e.message)); };
   useEffect(read, []);
   useEffect(() => { api.caps().then(setCaps).catch(() => {}); }, []);
@@ -53,7 +55,7 @@ export function Helpers({ ais, limits, aiLimits }: { ais: Ais; limits: Limits | 
               return (
                 <li key={w.id} className="r-helper" data-testid="helper" data-on={w.enabled}>
                   <div className="pinfo">
-                    <div className="pname"><AiMark ai={w.provider} name={ai.name} /><b>{w.name}</b>{problem && <span className="badge warn">{PROBLEM[problem]}</span>}</div>
+                    <div className="pname"><AiMark ai={w.provider} name={ai.name} /><b>{w.name}</b>{problem && <span className="badge warn">{workText(setup, w.provider) ?? PROBLEM[problem]}</span>}</div>
                     <div className="hint">{[ai.name, labelOf(ais, w), ...(w.effort ? [effortName(w.effort)] : [])].join(' · ')}</div>
                     <div className="hint">{w.job} · {permName(w.permission)}</div>
                   </div>
@@ -121,12 +123,14 @@ function Form({ old, list, ais, caps, limits, aiLimits, onClose, onSaved }: {
   const go = async (force = false) => {
     if (wrong || busy) return;
     setErr(null);
+    setMine((m) => ({ ...m, provider: draft.provider }));   // 안 골랐던 것도 여기서 정해진다: 시험이 실패해서 상태가 바뀌어도 다른 AI 로 넘어가지 않게
     if (force || !testing) return save(draft, false);
     const n = ++turn.current;
     setPhase({ k: 'test', since: Date.now() });
     try {
       const r = await api.testHelper({ provider: draft.provider, model: draft.model, effort: draft.effort });
       if (n !== turn.current) return;
+      if (!r.ok || ai?.info?.problem) ais.recheck();   // 시험의 결과가 위의 상태와 다르다
       if (!r.ok) return setPhase({ k: 'failed', why: r.message });
       passed.current = aiKey(draft);
       await save(draft, true);

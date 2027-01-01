@@ -1,0 +1,10 @@
+<!-- Plenum: 한 통로로 들어온 공기가 세 갈래로 나뉜다. 색은 app/web/src/theme.css 의 --bg-surface, --fg-text, --ai-claude, --ai-codex, --ai-agy. 고치면 npm run icon -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <rect width="256" height="256" rx="56" fill="#26282B"/>
+  <g fill="none" stroke-width="30" stroke-linecap="round">
+    <path d="M104 128 C146 128 138 64 206 64" stroke="#E9A27C"/>
+    <path d="M104 128 C146 128 138 192 206 192" stroke="#7FDCC2"/>
+    <path d="M104 128 H206" stroke="#8EBBFF"/>
+    <path d="M50 128 H108" stroke="#EDEDEE" stroke-width="38"/>
+  </g>
+</svg>

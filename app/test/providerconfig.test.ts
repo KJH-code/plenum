@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { expect, test } from 'vitest';
 import { MIN_CLAUDE_VERSION } from '../server/chatTypes.ts';
-import { loadProviders } from '../server/provider/config.ts';
+import { loadProviders, loginGuide, loginHow, loginThen } from '../server/provider/config.ts';
+import { notInstalled } from '../server/provider/launch.ts';
 import { APP, tmpDir } from './helpers.ts';
 
 const acme = { schema: 1, id: 'acme', name: 'Acme', driver: 'acp', command: { bin: 'acme', args: ['acp'] } };
@@ -93,4 +94,17 @@ test.each<[string, unknown]>([
 
 test('메모장이 붙인 BOM 이 있어도 읽는다', () => {
   expect(load({ 'codex.json': '\uFEFF{"id":"codex","name":"내 Codex"}' }).get('codex')).toMatchObject({ name: '내 Codex', warnings: [] });
+});
+
+test('로그인·설치 안내: Windows 의 claude·codex 는 단추가 있는 곳, 그 밖은 loginHint 그대로', () => {
+  const cfg = (id: string, loginHint?: string) => ({ id, name: id, auth: { loginHint } }) as any;
+  expect(loginHow(cfg('codex', '터미널에서 codex login'), 'win32')).toBe('설정 › AI 연결에서 로그인');
+  expect(loginThen(cfg('claude', 'x'), 'win32', '다시 시작한다')).toBe('설정 › AI 연결에서 로그인을 하고 다시 시작한다');
+  expect(notInstalled(cfg('codex'), 'win32').hint).toBe('설정 › AI 연결에서 codex 를 설치하고 다시 확인한다');
+  for (const [id, os] of [['codex', 'darwin'], ['claude', 'linux'], ['my-ai', 'win32']] as const) {
+    expect(loginGuide(cfg(id, '터미널에서 x login'), os)).toBe('터미널에서 x login 을 하고 다시 확인한다');
+    expect(loginGuide(cfg(id), os)).toBe(`${id} 에 로그인하고 다시 확인한다`);
+    expect([loginHow(cfg(id), os), loginThen(cfg(id), os, 'x')]).toEqual([null, null]);
+    expect(notInstalled(cfg(id), os).hint).toBe(`${id} 를 설치하고 다시 확인한다`);
+  }
 });

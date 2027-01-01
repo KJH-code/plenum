@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { APP } from '../test/helpers.ts';
 
 const kit = process.argv[2];
-const runs = [['flows.ts'], ...(kit ? [['flows.ts', path.resolve(kit)]] : []), ['chat.ts'], ['cards.ts'], ['codex.ts'], ['runsfix.ts'], ['workers.ts'], ['key.ts']];
+const runs = [['setup.ts'], ['flows.ts'], ...(kit ? [['flows.ts', path.resolve(kit)]] : []), ['chat.ts'], ['cards.ts'], ['codex.ts'], ['runsfix.ts'], ['workers.ts'], ['key.ts']];
 const failed: string[] = [];
 for (const [file, ...args] of runs) {
   const name = [file, ...args].join(' ');
