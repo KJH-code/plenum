@@ -9,13 +9,13 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { configDir, loadConfig, saveConfig, type Config } from './config.ts';
-import { detect } from './git.ts';
+import { createClones, detect } from './git.ts';
 import { readKit } from './kit.ts';
 import { getInstall, startInstall } from './install.ts';
 import { previewSave } from './kitedit.ts';
 import { pullFastForward, remoteStatus } from './kitgit.ts';
 import { cancelSave, getSave, isSaving, retrySave, startSave } from './kitsave.ts';
-import { folderCommand, editorCommand, launch, type Launcher } from './open.ts';
+import { folderCommand, editorCommand, launch, resolveCommand, type Launcher } from './open.ts';
 import { addGitHub, addLocal, cloneTarget, findProject, listProjects, readClaudeMd, removeProject, UserError } from './projects.ts';
 import { claudeHome, compareVersions } from './versions.ts';
 import { handleHistory } from './historyRoutes.ts';
@@ -121,6 +121,9 @@ export function createHandler(opts: ServerOptions = {}) {
   const launcher = opts.launcher ?? launch;
   // 설치·로그인 단추. 켤 때 Windows 의 PATH 에 두 AI 가 깔리는 폴더를 붙인다 → 감지·채팅보다 먼저
   const setup = createSetup({ cfgDir, env, launcher, ...opts.setupOptions });
+  const clones = createClones(env);
+  // 방금 깐 git 은 이미 뜬 프로그램의 PATH 에 없다 → 없으면 PATH 를 다시 읽고 한 번 더 본다
+  const findGit = async () => resolveCommand('git', env) ?? (await setup.refreshPath(), resolveCommand('git', env));
   const providers = createProviders({ cfgDir, env, beforeFresh: setup.refreshPath });
   // 모듈 연결: 채팅 ↔ 작동 중(터미널에서 열린 세션은 채팅 이어하기를 막고, 채팅 세션 훅은 작동 중이 무시) ↔ 지난 세션(running)
   const kitModel = opts.workerModel ?? ((t: string) => workerModel(cfgDir, t));
@@ -259,7 +262,7 @@ export function createHandler(opts: ServerOptions = {}) {
       if (!b && method === 'GET') return send(res, 200, await listProjects(cfg));
       if (!b && method === 'POST') {
         const body = await readBody(req);
-        const p = body.kind === 'github' ? await addGitHub(cfgDir, String(body.url || '')) : body.kind === 'local' ? await addLocal(cfgDir, body.path, body.name) : null;
+        const p = body.kind === 'github' ? await addGitHub(cfgDir, String(body.url || ''), clones, findGit) : body.kind === 'local' ? await addLocal(cfgDir, body.path, body.name) : null;
         if (!p) throw new UserError(400, 'kind는 local 또는 github');
         return send(res, 201, { ...p, detection: await detect(p.path) });
       }
@@ -311,8 +314,8 @@ export function createHandler(opts: ServerOptions = {}) {
       else send(res, 500, { error: `서버 오류: ${e && e.message ? e.message : String(e)}` });
     }
   };
-  // 끌 때 채팅·도우미·감지·설치를 정리하려고 꺼내 쓴다
-  return Object.assign(handler, { chats, activity, helpers, providers, orchestra, setup });
+  // 끌 때 채팅·도우미·감지·설치·레포 받기를 정리하려고 꺼내 쓴다
+  return Object.assign(handler, { chats, activity, helpers, providers, orchestra, setup, clones });
 }
 
 // 4317부터 빈 포트를 찾는다 (최대 20칸). 찾으면 도구 서버의 주소를 알려 준다.

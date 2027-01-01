@@ -194,9 +194,10 @@ export function hookCommand(nonce: string, bundled = bundledHook()): string {
   return bundled ? `plenum-hook.cmd ${nonce}` : `node -e "${HOOK_CODE}" ${nonce}`;
 }
 export const HOOK_BIN = path.join(APP_DIR, 'server', 'hook');
-// 새 객체를 돌려준다. 폴더는 PATH 뒤에: 사용자의 프로그램을 가리지 않는다. 환경 변수 이름은 있던 것(Path·PATH)을 쓴다
+// 새 객체를 돌려준다. 폴더는 PATH 뒤에: 사용자의 프로그램을 가리지 않는다. 환경 변수 이름은 있던 것을 쓴다.
+// Path 와 PATH 가 둘 다 있으면 Windows 의 Node 는 이름 순서로 앞의 것(PATH)만 자식에게 넘긴다 → 같은 것을 고른다
 export function withHookExe(env: NodeJS.ProcessEnv, exe = process.execPath, sep = path.delimiter): NodeJS.ProcessEnv {
-  const key = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
+  const key = Object.keys(env).sort().find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
   return { ...env, [key]: [env[key], HOOK_BIN].filter(Boolean).join(sep), PLENUM_HOOK_EXE: exe };
 }
 export function hookSettings(nonce: string): string {

@@ -85,7 +85,8 @@ it('trackBusy: 답하는 중·카드로 기다리는 채팅과 도는 맡긴 일
   const chats: Record<string, string> = {}, runs: Record<string, string> = {};
   const busy = trackBusy({
     chats: { onEvent: (f: any) => { tell = f; return () => {}; }, get: (id: string) => (id in chats ? { state: chats[id] } : null) },
-    orchestra: { get: (id: string) => (id in runs ? { state: runs[id] } : null) },
+    orchestra: { get: (id: string) => (id in runs ? { state: runs[id] } : null), moving: () => false },
+    setup: { busy: () => false }, clones: { busy: () => false },
   } as any, () => other);
   expect(busy()).toEqual({ chats: 0, runs: 0, other: false });
   for (const s of ['starting', 'running', 'waiting', 'idle', 'ended']) { chats[s] = s; tell({ chatId: s }, { type: 'state' }); tell({ chatId: s }, { type: 'init' }); }

@@ -2,16 +2,18 @@
 // 쓰는 법: CODEX_PATH=<codex> npm run e2e [-- <그림 폴더>]
 //   Windows: out/Plenum-Setup-<버전>.exe 를 한글 폴더에 조용히 깔고, 끝나면 지운다
 //            PLENUM_E2E_INSTALL=1 이면 CODEX_PATH 없이 첫 화면의 "설치" 단추로 진짜 Codex·Claude Code 를 깐다. 이 사용자 계정과 PATH 가 바뀌므로 버릴 컴퓨터(CI)에서만 켠다
-//   Linux:   out/linux-unpacked 를 그대로 켠다(npm run pack). 화면이 없으면 xvfb-run -a 를 앞에 붙인다. 설치·삭제·콘솔 창은 건너뛴다
+//   Linux:   out/linux-unpacked 를 그대로 켠다(npm run pack). 화면이 없으면 xvfb-run -a 를 앞에 붙인다. 설치·삭제·콘솔 창·폴더 훅은 건너뛴다
 // 장면마다 함수 하나다. 새 장면은 함수를 만들어 맨 아래 차례에 끼운다.
 import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import { createRequire } from 'node:module';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import type { Page, Request } from '../../app/node_modules/playwright/index.js';
 import { fakeModel, task } from '../../app/e2e/fakemodel.ts';
+import { HOOK_BIN, hookCommand, newHookNonce, withHookExe } from '../../app/server/chat.ts';
 import { resolveCommand } from '../../app/server/open.ts';
 import { codexExe } from '../../app/server/provider/launch.ts';
 
@@ -24,7 +26,7 @@ if (shots) fs.mkdirSync(shots, { recursive: true });
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const pass = (what: string) => console.log(`  통과: ${what}`);
-const skip = (what: string) => console.log(`  건너뜀(Windows 에서만): ${what}`);
+const skip = (what: string, why = 'Windows 에서만') => console.log(`  건너뜀(${why}): ${what}`);
 function check(ok: unknown, what: string): asserts ok { if (!ok) throw new Error(`실패: ${what}`); pass(what); }
 async function until<T>(f: () => T | Promise<T>, what: string, ms = 30000): Promise<NonNullable<T>> {
   for (const end = Date.now() + ms; ; await sleep(100)) {
@@ -64,6 +66,15 @@ const codex = INSTALL ? path.join(process.env.LOCALAPPDATA!, 'Programs', 'OpenAI
 // 설치 단추가 놓는 bin 은 CODEX_HOME 의 packages 로 이어진 폴더다. Windows 는 어느 쪽 이름으로든 알려 준다
 const codexAt = INSTALL ? [codex, path.join(codexHome, 'packages')] : [codex];
 
+// ── 포트 ── 실제처럼 정해진 번호를 쓰고 모든 장면이 같은 것을 쓴다. 나가는 연결이 쓰는 번호대(32768~)는 피한다
+async function freePort(): Promise<number> {
+  for (;;) {
+    const port = 20000 + Math.floor(Math.random() * 10000);
+    if (await new Promise<boolean>((r) => { const s = net.createServer().once('error', () => r(false)).listen(port, '127.0.0.1', () => s.close(() => r(true))); })) return port;
+  }
+}
+const PORT = await freePort();
+
 // ── 환경 ── PATH 에서 node 가 있는 폴더를 모두 뺀다: 친구의 컴퓨터에는 Node 가 없다. 설치 단추를 볼 때는 codex·claude 도
 const absent = INSTALL ? ['node', 'codex', 'claude'] : ['node'];
 function appEnv(): NodeJS.ProcessEnv {
@@ -71,7 +82,7 @@ function appEnv(): NodeJS.ProcessEnv {
   const drop = /^(NODE_.*|ELECTRON_.*|PLENUM_.*|OPENAI_API_KEY|CODEX_.*|ANTHROPIC_.*|no_proxy)$/i;
   for (const [k, v] of Object.entries(process.env)) if (!drop.test(k) && k.toUpperCase() !== 'PATH') env[k] = v;
   const dirs = (process.env.PATH ?? '').split(path.delimiter).filter((d) => d && !absent.some((n) => ['', '.exe', '.cmd'].some((x) => fs.existsSync(path.join(d, n + x)))));
-  return { ...env, PATH: dirs.join(path.delimiter), PLENUM_CONFIG_DIR: cfgDir, PLENUM_PORT: '0', CLAUDE_CONFIG_DIR: path.join(root, 'claude'), CODEX_HOME: codexHome, ...(INSTALL ? { CODEX_RELEASE, TEMP: plainTemp, TMP: plainTemp } : { CODEX_PATH: codex }), NO_BROWSER: '1', NO_PROXY: '127.0.0.1,localhost' };
+  return { ...env, PATH: dirs.join(path.delimiter), PLENUM_CONFIG_DIR: cfgDir, PLENUM_PORT: String(PORT), CLAUDE_CONFIG_DIR: path.join(root, 'claude'), CODEX_HOME: codexHome, ...(INSTALL ? { CODEX_RELEASE, TEMP: plainTemp, TMP: plainTemp } : { CODEX_PATH: codex }), NO_BROWSER: '1', NO_PROXY: '127.0.0.1,localhost' };
 }
 const env = appEnv();
 
@@ -106,7 +117,7 @@ function launch(...args: string[]) {
   started.push(child);
   return { child, exited: new Promise<number | null>((r) => child.once('exit', (c) => r(c))) };
 }
-async function open(): Promise<App> {
+async function open(samePort = true): Promise<App> {
   const portFile = path.join(cfgDir, 'window', 'DevToolsActivePort');
   fs.rmSync(portFile, { force: true });
   const { child, exited } = launch('--remote-debugging-port=0');
@@ -116,6 +127,7 @@ async function open(): Promise<App> {
   }, '프로그램이 켜짐');
   const browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
   const page = await until(() => browser.contexts().flatMap((c) => c.pages()).find((p) => p.url().startsWith('http://127.0.0.1:')), '창이 서버의 화면을 연다', 40000);
+  if (samePort) check(base(page) === `http://127.0.0.1:${PORT}`, `정해진 포트로 켜진다 (${base(page)})`);
   return now.app = { child, page, exited, drop: () => browser.close().catch(() => {}) };
 }
 const base = (page: Page) => new URL(page.url()).origin;
@@ -141,6 +153,8 @@ async function install() {
   check(r.status === 0 && fs.existsSync(exe), '한글 폴더에 조용히 깔린다');
   check(!left().length, '조용히 깔면 저절로 켜지지 않는다');
 }
+
+const csEnv = { ...process.env, ...(process.env.RUNNER_TEMP ? { TEMP: process.env.RUNNER_TEMP, TMP: process.env.RUNNER_TEMP } : {}) }; // Add-Type 의 C# 컴파일러가 한글 임시 폴더에서 틀릴 수 있다
 
 // 보이는 콘솔 창을 계속 훑는다. 돌려주는 함수를 부르면 그동안 본 것을 준다
 async function watchConsoles(): Promise<() => string[]> {
@@ -172,7 +186,7 @@ while ($true) { foreach ($w in [Wins]::Consoles()) { if (-not $seen[$w]) { $seen
 `);
   const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script], {
     windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'],
-    env: { ...process.env, ...(process.env.RUNNER_TEMP ? { TEMP: process.env.RUNNER_TEMP, TMP: process.env.RUNNER_TEMP } : {}) }, // Add-Type 의 C# 컴파일러가 한글 임시 폴더에서 틀릴 수 있다
+    env: csEnv,
   });
   started.push(child);
   let text = '';
@@ -258,6 +272,32 @@ async function staysInside({ page }: App) {
   await sleep(1000);
   check(page.url() === was && page.context().pages().length === pages, '다른 주소·새 창이 안 열린다');
   await page.evaluate(() => document.getElementById('probe')!.remove());
+
+  // 이 컴퓨터의 다른 서버. 막은 주소는 기본 브라우저로 열리므로 우리 프로그램(Electron)이 보낸 요청만 센다
+  const got: string[] = [];
+  const other = http.createServer((req, res) => { if (/Electron\//.test(req.headers['user-agent'] ?? '')) got.push(req.url!); res.end('x'); });
+  await new Promise<void>((r) => other.listen(0, '127.0.0.1', r));
+  const there = `http://127.0.0.1:${(other.address() as net.AddressInfo).port}/`;
+  await page.evaluate((u) => fetch(`${u}seen`, { mode: 'no-cors' }).then(() => {}), there);
+  check(got.join() === '/seen', '다른 서버가 우리 프로그램의 요청을 알아본다');
+  await page.evaluate((u) => { const f = document.createElement('iframe'); f.src = `${u}frame`; f.id = 'probe'; document.body.append(f); }, there);
+  await sleep(1500);
+  await page.evaluate(() => document.getElementById('probe')!.remove());
+  await page.evaluate((u) => { location.href = `${u}page`; }, there);
+  await sleep(1500);
+  other.close(); other.closeAllConnections();
+  check(got.join() === '/seen' && page.url() === was, `화면도 iframe 도 다른 서버로 안 간다 (온 요청 ${got}, 주소 ${page.url()})`);
+
+  // 공유 워커는 어느 창의 것도 아니다. 거기서 우리 서버를 부르면 열쇠가 안 붙는다
+  const worker = await page.evaluate((u) => new Promise<unknown>((ok) => {
+    const code = `onconnect = (e) => fetch('${u}/api/settings', { headers: { 'X-Plenum': '1' } }).then((r) => e.ports[0].postMessage(r.status), (x) => e.ports[0].postMessage(String(x)))`;
+    const w = new SharedWorker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
+    w.onerror = () => ok('워커가 안 떴다');
+    w.port.onmessage = (e) => ok(e.data);
+    setTimeout(() => ok('답이 없다'), 10000);
+  }), base(page));
+  check(worker === 401 && (await api(page, 'GET', '/api/settings')).status === 200, `우리 창이 보낸 요청에만 열쇠가 붙는다 (창 밖에서 부르면 ${worker})`);
+
   const asked = await page.evaluate(async () => [await Notification.requestPermission(), (await navigator.permissions.query({ name: 'geolocation' })).state]);
   check(asked.join() === 'denied,denied', `알림·위치 권한을 안 준다 (${asked})`);
 }
@@ -330,6 +370,161 @@ async function secondLaunch({ page }: App) {
   check(fs.statSync(path.join(cfgDir, 'plenum.log')).ino === log && (await api(page, 'GET', '/api/settings')).status === 200, '있던 창과 기록이 그대로다');
 }
 
+// 안내 창(OS 의 창)에서 첫 단추를 누른다. 본 것을 글로 돌려준다. 누를 방법이 없는 컴퓨터면 null
+function pressFirst(pid: number): string | null {
+  if (!WIN) {
+    // 첫 단추가 기본 단추라 그 창에 Enter 를 보낸다. 창 관리자가 없어도 된다
+    const script = `
+import ctypes as C, sys, time
+try: X, T = C.CDLL('libX11.so.6'), C.CDLL('libXtst.so.6')
+except OSError as e: print(e); sys.exit(3)
+W, P = C.c_ulong, C.c_void_p
+X.XOpenDisplay.restype = P
+d = X.XOpenDisplay(None)
+if not d: print('no display'); sys.exit(3)
+d = P(d)
+X.XDefaultRootWindow.restype = W
+X.XInternAtom.restype = W
+ERR = C.CFUNCTYPE(C.c_int, P, P)
+quiet = ERR(lambda d, e: 0)
+X.XSetErrorHandler(quiet)
+def prop(w, name):
+    t, f, n, left, data = W(), C.c_int(), W(), W(), C.POINTER(W)()
+    X.XGetWindowProperty(d, W(w), W(X.XInternAtom(d, name, 0)), C.c_long(0), C.c_long(1), 0, W(0), C.byref(t), C.byref(f), C.byref(n), C.byref(left), C.byref(data))
+    return data[0] if data and n.value and f.value == 32 else None
+def kids(w):
+    r, p, l, n = W(), W(), C.POINTER(W)(), C.c_uint()
+    X.XQueryTree(d, W(w), C.byref(r), C.byref(p), C.byref(l), C.byref(n))
+    return [l[i] for i in range(n.value)]
+def dialogs():
+    out, todo = [], [X.XDefaultRootWindow(d)]
+    while todo:
+        w = todo.pop()
+        todo += kids(w)
+        if prop(w, b'_NET_WM_PID') == ${pid} and prop(w, b'WM_TRANSIENT_FOR'): out.append(w)
+    return out
+end, n = time.time() + 20, 0
+while time.time() < end:
+    found = dialogs()
+    if n and not found: print('pressed', n); sys.exit(0)
+    for w in found:
+        time.sleep(0.5)
+        X.XSetInputFocus(d, W(w), 2, W(0))
+        for down in (1, 0): T.XTestFakeKeyEvent(d, X.XKeysymToKeycode(d, W(0xff0d)), down, W(0))
+        X.XSync(d, 0)
+        n += 1
+    time.sleep(0.3)
+print('dialog', 'did not close' if n else 'not found'); sys.exit(1)
+`;
+    const r = spawnSync('python3', ['-c', script], { encoding: 'utf8', timeout: 40000 });
+    if (r.error || r.status === 3) return null;
+    check(r.status === 0, `안내 창이 뜨고 단추가 눌린다 (${r.stdout.trim()}${r.stderr.trim()})`);
+    return r.stdout.trim();
+  }
+  // Electron 의 안내 창은 TaskDialog(#32770)이고 단추 번호는 100 부터다. 글은 ASCII 로만 쓴다(파일에 BOM 이 없다)
+  const script = path.join(root, 'press.ps1');
+  fs.writeFileSync(script, `
+Add-Type -TypeDefinition @'
+using System; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices;
+public static class Ask {
+  delegate bool Each(IntPtr h, IntPtr p);
+  [DllImport("user32.dll")] static extern bool EnumWindows(Each f, IntPtr p);
+  [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr h, Each f, IntPtr p);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] static extern int GetClassNameW(IntPtr h, [MarshalAs(UnmanagedType.LPWStr)] StringBuilder s, int n);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] static extern IntPtr SendMessageTimeoutW(IntPtr h, uint m, IntPtr w, [MarshalAs(UnmanagedType.LPWStr)] StringBuilder s, uint flags, uint ms, out IntPtr r);
+  [DllImport("user32.dll", SetLastError = true)] static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+  static string Class(IntPtr h) { var s = new StringBuilder(256); GetClassNameW(h, s, 256); return s.ToString(); }
+  static string Text(IntPtr h) { var s = new StringBuilder(512); IntPtr r; SendMessageTimeoutW(h, 0x0D, (IntPtr)512, s, 2, 1000, out r); return s.ToString(); }
+  public static List<IntPtr> Of(uint want, bool dialogs) {
+    var l = new List<IntPtr>();
+    EnumWindows((h, p) => { uint pid; GetWindowThreadProcessId(h, out pid); if (pid == want && IsWindowVisible(h) && (!dialogs || Class(h) == "#32770")) l.Add(h); return true; }, IntPtr.Zero);
+    return l;
+  }
+  public static string Tell(IntPtr h) {
+    var s = new StringBuilder(h + " " + Class(h) + " [" + Text(h) + "]");
+    EnumChildWindows(h, (c, p) => { var t = Text(c); if (t != "") s.Append(" | " + Class(c) + " [" + t + "]"); return true; }, IntPtr.Zero);
+    return s.ToString();
+  }
+  public static string Click(IntPtr h, int id) { return PostMessageW(h, 0x466, (IntPtr)id, IntPtr.Zero) ? "posted" : "PostMessage error " + Marshal.GetLastWin32Error(); }
+  public static void Write(string s) { var b = Encoding.UTF8.GetBytes(s + "\\n"); var o = Console.OpenStandardOutput(); o.Write(b, 0, b.Length); o.Flush(); }
+}
+'@
+$end = (Get-Date).AddSeconds(30); $n = 0
+while ((Get-Date) -lt $end) {
+  $found = @([Ask]::Of(${pid}, $true))
+  if ($n -and -not $found.Count) { [Ask]::Write('closed'); exit 0 }
+  foreach ($h in $found) { Start-Sleep -Milliseconds 500; [Ask]::Write([Ask]::Tell($h)); [Ask]::Write([Ask]::Click($h, 100)); $n++ }
+  Start-Sleep -Milliseconds 500
+}
+if ($n) { [Ask]::Write('dialog did not close') } else { [Ask]::Write('dialog not found') }
+foreach ($h in [Ask]::Of(${pid}, $false)) { [Ask]::Write('window: ' + [Ask]::Tell($h)) }
+exit 1
+`);
+  const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script], { encoding: 'utf8', env: csEnv, windowsHide: true, timeout: 90000 });
+  check(r.status === 0, `안내 창이 뜨고 단추가 눌린다 (코드 ${r.status}${r.error ? ` ${r.error.message}` : ''})\n${r.stdout}${r.stderr}`);
+  return r.stdout.trim();
+}
+
+async function serverDies(a: App, projectId: string) {
+  console.log('서버만 강제로 죽이기');
+  const { page } = a, was = serverPid();
+  const answer = (text: string) => page.getByText(text, { exact: true }).first().waitFor({ timeout: 60000 }); // 지난 세션의 글에는 testid 가 없다
+  const say = async (text: string) => {
+    await page.getByLabel('메시지', { exact: true }).fill(text);
+    await page.locator('.composer').getByRole('button', { name: '보내기' }).click();
+  };
+  await newCodexChat(a, projectId, task('안녕', [{ say: '죽기 전의 답' }]));
+  await answer('죽기 전의 답');
+  await idle(a, projectId);
+  await say(task('기다려 줘', [{ wait: 300000, say: '안 나온다' }]));
+  await until(async () => (await api(page, 'GET', `/api/projects/${projectId}/chats`)).body.some((c: any) => c.state === 'running'), '두 번째 답을 하는 중', 60000);
+  check(adapters().length > 0 && codexes().length > 0, '채팅이 도는 중이다');
+  await page.evaluate(() => { (window as any).oldPage = true; });
+  process.kill(was, 'SIGKILL');
+  try { await until(() => !adapters().length && !codexes().length, '', 10000); } catch { throw new Error(`실패: 서버가 죽었는데 남았다\n${[...adapters(), ...codexes()].map((p) => p.cmd.slice(0, 200)).join('\n')}`); }
+  pass('어댑터와 codex 가 따라 끝난다');
+  deskShot('desk-server-gone');
+  const pressed = pressFirst(a.child.pid!);
+  if (pressed === null) {
+    skip('안내 창의 "다시 켜기"', 'python3 과 libXtst 가 있어야 누른다');
+    a.child.kill('SIGKILL');
+    await a.exited;
+    await a.drop();
+    return now.app = await open();
+  }
+  console.log(`  안내 창: ${pressed.replace(/\n/g, ' / ')}`);
+  await until(() => page.evaluate(() => (window as any).oldPage !== true && document.querySelector('#root > *') !== null).catch(() => false), '화면을 새로 읽는다', 40000);
+  check(serverPid() !== was && base(page) === `http://127.0.0.1:${PORT}`, '같은 포트로 새 서버가 뜨고 화면을 새로 읽는다');
+  await answer('죽기 전의 답');
+  pass(`보던 대화가 다시 나온다 (${new URL(page.url()).hash.replace(/[^/]+$/, '…')})`);
+  await say(task('이어서 해 줘', [{ say: '다시 켠 뒤의 답' }]));
+  await answer('다시 켠 뒤의 답');
+  await answer('죽기 전의 답');
+  await idle(a, projectId);
+  pass('그 대화가 이어진다');
+  await shot(page, 'after-restart');
+  return a;
+}
+
+// 깔린 Plenum.exe 가 폴더 훅을 돌리는지: 채팅이 주는 것과 같은 환경에서, 셸이 이름만으로 찾는다
+function folderHook() {
+  console.log('폴더 훅');
+  if (!WIN) { skip('plenum-hook.cmd 를 PowerShell 과 cmd 에서 부르기'); return; }
+  const bin = path.join(progDir, 'resources', 'app', 'app', 'server', 'hook');
+  check(fs.existsSync(path.join(bin, 'plenum-hook.cmd')) && fs.existsSync(path.join(bin, 'hook.cjs')), `훅 파일이 깔려 있다: ${bin}`);
+  // withHookExe 는 이 레포의 폴더를 붙인다 → 깔린 폴더로 바꾼다
+  const hookEnv = withHookExe(env, exe);
+  hookEnv.PATH = `${hookEnv.PATH!.slice(0, -HOOK_BIN.length)}${bin}`;
+  const input = JSON.stringify({ cwd: project, tool_name: 'PowerShell', tool_use_id: 'toolu_1' });
+  for (const [name, file, args] of [['PowerShell', 'powershell.exe', ['-NoProfile', '-NonInteractive', '-Command']], ['cmd', 'cmd.exe', ['/d', '/s', '/c']]] as const) {
+    const n = newHookNonce(), want = `PLENUM_CWD ${n} ${JSON.stringify({ c: project, i: 'toolu_1', t: 'PowerShell' })}`;
+    const r = spawnSync(file, [...args, hookCommand(n, true)], { cwd: project, env: hookEnv, input, encoding: 'utf8', windowsHide: true, timeout: 30000 });
+    check(r.status === 0 && r.stdout.trim() === want, `${name} 가 이름으로 불러도 한글 경로가 그대로 온다${r.stdout?.trim() === want && r.status === 0 ? '' : `\n  코드 ${r.status} ${r.signal ?? ''} ${r.error?.message ?? ''}\n  와야 할 것: ${want}\n  온 것: ${r.stdout}\n  오류 출력: ${r.stderr}\n  PLENUM_HOOK_EXE: ${hookEnv.PLENUM_HOOK_EXE}\n  PATH 끝: ${hookEnv.PATH.slice(-300)}`}`);
+  }
+}
+
 async function closeWindow(a: App) {
   console.log('창 닫기');
   if (WIN) check(/True/.test(powershell(`(Get-Process -Id ${a.child.pid}).CloseMainWindow()`)), '창에 닫기를 보낸다');
@@ -368,7 +563,7 @@ async function killMain(projectId: string) {
   else {
     console.log(`  남음: ${left().map((p) => p.cmd.slice(0, 160)).join('\n        ')}`);
     const stale = new Set(left().map((p) => p.pid));
-    await closeWindow(await open());
+    await closeWindow(await open(false)); // 남은 서버가 포트를 쥐고 있을 수 있다
     check(!left().some((p) => stale.has(p.pid)), '다음에 켤 때 정리된다');
   }
 }
@@ -402,7 +597,7 @@ try {
   check(absent.every((n) => resolveCommand(n, env) === null), `PATH 에 ${absent.join('·')} 가 없다`);
   await install();
   const consoles = await watchConsoles();
-  const a = await open();
+  let a = await open();
   await firstScreen(a);
   const keys = await keysOf(a);
   await startPage(a);
@@ -411,6 +606,8 @@ try {
   await editWithCodex(a, id);
   await noDebugger(a);
   await secondLaunch(a);
+  folderHook();
+  a = await serverDies(a, id);
   await closeWindow(a);
   keyNotOnDisk(keys);
   await killMain(id);
