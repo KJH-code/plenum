@@ -86,9 +86,11 @@ describe('새로고침을 넘기기', () => {
     const kept = new Map<string, string>(first === undefined ? [] : [['plenum.drafts', first]]);
     const store = { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => { kept.set(k, v); }, removeItem: (k: string) => { kept.delete(k); } };
     const load = () => {
-      const d = createDrafts(), leave: (() => void)[] = [];
-      keepOverReload(d, { addEventListener: (type: string, f: any) => { if (type === 'pagehide') leave.push(f); } } as any, store);
-      return { d, leave: () => leave.forEach((f) => f()) };
+      const d = createDrafts(), on: Record<string, (() => void)[]> = {};
+      keepOverReload(d, { addEventListener: (type: string, f: any) => { (on[type] ??= []).push(f); } } as any, store);
+      const fire = (type: string) => on[type]?.forEach((f) => f());
+      // 브라우저의 순서: 떠나기 시작 → 가던 요청이 끊김(between) → 떠남
+      return { d, leave: (between = () => {}) => { fire('beforeunload'); between(); fire('pagehide'); } };
     };
     return { kept, load };
   }
@@ -108,6 +110,19 @@ describe('새로고침을 넘기기', () => {
     expect([b.d.get(NEW_DRAFT), b.d.get(sessionDraft('s'))]).toEqual(['', '남을 글']);
     b.leave(); b.d.set(sessionDraft('s'), ''); b.leave();   // 뒤로 가기로 되살아난 화면은 두 번 떠난다
     expect(t.kept.size).toBe(0);
+  });
+  it('떠나면서 끊긴 보내기는 실패로 끝나지만 그 글은 안 넘긴다. 떠나기 전에 실패한 글과, 그사이 간 글의 뒤에 더 쓴 글은 넘긴다', () => {
+    const t = tab(), a = t.load(), S = sessionDraft('s'), OLD = sessionDraft('old');
+    for (const [k, text] of [[NEW_DRAFT, '가는 중'], [S, '보낸 글 더 쓴 글'], [OLD, '서버가 꺼져서 못 간 글']]) { a.d.set(k, text); a.d.begin(k); }
+    a.d.end(OLD);
+    a.leave(() => { a.d.end(NEW_DRAFT); a.d.sent(S, '보낸 글'); a.d.end(S); });
+    const b = t.load();
+    expect([NEW_DRAFT, S, OLD].map((k) => b.d.get(k))).toEqual(['', ' 더 쓴 글', '서버가 꺼져서 못 간 글']);
+    // 떠나려다 만 뒤에 실패한 글은 다음에 떠날 때 넘긴다
+    b.d.set(NEW_DRAFT, '다시'); b.d.begin(NEW_DRAFT);
+    b.leave(() => b.d.end(NEW_DRAFT));
+    b.leave();
+    expect(t.load().d.get(NEW_DRAFT)).toBe('다시');
   });
   it('저장소의 이상한 값·못 쓰는 저장소에도 켜진다', () => {
     for (const bad of ['{', '{}', 'null', '[1, ["new"], ["new", 3], null]']) expect(tab(bad).load().d.get(NEW_DRAFT)).toBe('');

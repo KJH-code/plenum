@@ -57,6 +57,7 @@ export function createDrafts() {
     }),
     // 새로고침을 넘길 글. 보내는 중인 것은 뺀다(이미 갔을 수 있어서 남기면 두 번 보내게 된다)
     entries: (): [string, string][] => [...texts].filter(([k]) => !sending.has(k)),
+    going: (): [string, string][] => [...texts].filter(([k]) => sending.has(k)),
     subscribe(l: () => void) { listeners.add(l); return () => { listeners.delete(l); }; },
   };
 }
@@ -71,8 +72,11 @@ export function keepOverReload(d: Drafts, win: Pick<Window, 'addEventListener'>,
     store.removeItem(KEEP);
     if (Array.isArray(saved)) for (const e of saved) if (Array.isArray(e) && typeof e[0] === 'string' && typeof e[1] === 'string') d.set(e[0], e[1]);
   } catch { /* 저장소를 못 쓰면 새로고침 때 사라질 뿐이다 */ }
+  // 브라우저는 떠나기 전에 가던 요청부터 끊는다. 그러면 보내기가 실패한 것으로 끝나서 pagehide 때는 보내던 글인지 모른다 → 떠나기 시작할 때 적어 둔다
+  let going = new Map<string, string>();
+  win.addEventListener('beforeunload', () => { going = new Map(d.going()); });
   win.addEventListener('pagehide', () => {
-    const now = d.entries();
+    const now = d.entries().filter(([k, text]) => going.get(k) !== text);
     try { if (now.length) store.setItem(KEEP, JSON.stringify(now)); else store.removeItem(KEEP); } catch { /* 무시 */ }
   });
 }

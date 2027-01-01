@@ -18,7 +18,7 @@ const samePath = (a: string, b: string) =>
 
 function addEntry(cfgDir: string | undefined, entry: Omit<ProjectEntry, 'id'>): ProjectEntry {
   const cfg = loadConfig(cfgDir);
-  if (cfg.projects.some((p) => samePath(p.path, entry.path))) throw new UserError(409, `이미 목록에 있다: ${entry.path}`);
+  if (isListed(cfg, entry.path)) throw new UserError(409, `이미 목록에 있다: ${entry.path}`);
   const full: ProjectEntry = { id: crypto.randomUUID(), ...entry };
   cfg.projects.push(full);
   saveConfig(cfg, cfgDir);
@@ -39,11 +39,13 @@ export function cloneTarget(cfg: Config, url: string): { ref: NonNullable<Return
   return { ref, dest: path.join(cfg.cloneDir, ref.repo) };
 }
 
+export const isListed = (cfg: Config, dir: string): boolean => cfg.projects.some((p) => samePath(p.path, dir));
+
 // findGit: git 의 경로. 없으면 null
 export async function addGitHub(cfgDir: string | undefined, url: string, clones: Clones, findGit: () => Promise<string | null>): Promise<ProjectEntry> {
   const cfg = loadConfig(cfgDir);
   const { ref, dest } = cloneTarget(cfg, url);
-  if (cfg.projects.some((p) => samePath(p.path, dest))) throw new UserError(409, `이미 목록에 있다: ${dest}`);
+  if (isListed(cfg, dest)) throw new UserError(409, `이미 목록에 있다: ${dest}`);
   const git = await findGit();
   if (!git) throw new UserError(400, `git 이 없어서 받을 수 없다. ${process.platform === 'win32' ? '설정 › AI 연결에서 ' : ''}git 을 설치한 뒤 다시 한다`);
   fs.mkdirSync(cfg.cloneDir, { recursive: true });

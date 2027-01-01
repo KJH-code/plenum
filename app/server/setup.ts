@@ -75,7 +75,8 @@ const GIT_PAGE = 'https://git-scm.com/downloads/win';
 const DOCS: Record<SetupTool, string> = { claude: 'https://code.claude.com/docs/en/setup', codex: 'https://developers.openai.com/codex/cli', git: 'https://git-scm.com/downloads' };
 
 // 안 잡힌 오류는 PowerShell 이 창 너비(80칸)에서 접어 쓴다 → 잡아서 접지 않고 쓴다. 종료 코드는 안 잡았을 때와 같은 1. 스크립트가 스스로 부른 exit 는 그대로다
-export const wholeErrors = (script: string): string => `try { ${script} } catch { [Console]::Error.WriteLine(($_ | Out-String -Width 4096)); exit 1 }`;
+// 글과 위치만 쓴다: Out-String 은 Write-Error 의 글 앞에 이 명령 전체를 붙인다(공식 Claude 스크립트는 이유를 Write-Error 로 말한다)
+export const wholeErrors = (script: string): string => `try { ${script} } catch { [Console]::Error.WriteLine($_.ToString()); if ($_.InvocationInfo) { [Console]::Error.WriteLine($_.InvocationInfo.PositionMessage) }; exit 1 }`;
 
 export function installCommand(ai: Ai, env: Env): Command & { env: Env } {
   const { args, script } = OFFICIAL[ai], exe = powershellExe(env);

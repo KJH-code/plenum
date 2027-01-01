@@ -507,10 +507,46 @@ try {
     await page.evaluate(() => { window.dispatchEvent(new Event('focus')); });
     await row.getByTestId('login-opened').waitFor({ state: 'detached', ...T });
     assert.deepEqual(logins, ['codex', 'codex']);
+    // 준비됨으로 보일 때 눌렀는데, 그때 돌던 확인이 풀린 것을 봤다 → 로그인하고 돌아오면 안내가 바로 사라진다
+    const fresh1 = /\/api\/providers\?fresh=1$/;
+    let go!: () => void; const held = new Promise<void>((ok) => { go = ok; });
+    await page.route(fresh1, async (r) => {
+      const res = await r.fetch(), j = await res.json();
+      await held;
+      Object.assign(j.providers.find((p: any) => p.id === 'codex'), { problem: 'login', hint: '로그인이 필요하다' });
+      await r.fulfill({ json: j });
+    }, { times: 1 });
+    await page.getByRole('button', { name: '다시 확인' }).click();
+    await row.getByRole('button', { name: 'Codex 다시 로그인' }).click();
+    await row.getByTestId('login-opened').waitFor(T);
+    go();
+    await row.getByTestId('ai-state').filter({ hasText: '로그인 필요' }).waitFor(T);
+    await row.getByTestId('login-opened').waitFor(T);
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')); });
+    await row.getByTestId('login-opened').waitFor({ state: 'detached', ...T });
     for (const u of ['**/api/setup', '**/api/setup/login']) await page.unroute(u);
     await fresh();
     await radio('Codex').check();
     pass('대화하는 중에 로그인이 만료됨: 준비됨이어도 로그인 단추, 다시 보내면 새 프로세스로 같은 대화가 이어진다. 설정에는 다시 로그인');
+  }
+
+  // ── (7-1b) AI 가 글을 받은 뒤 답이 오기 전에 새로고침: 간 글이 입력칸에 되살아나지 않는다(다시 누르면 두 번 간다). 끊기는 순서가 때마다 달라서 여러 번 ──
+  {
+    await fresh();
+    await radio('Codex').check();
+    await say('처음');
+    await idle();
+    for (let i = 1; i <= 6; i++) {
+      let got!: () => void; const arrived = new Promise<void>((ok) => { got = ok; });
+      await page.route('**/send', async (r) => { await r.fetch(); got(); }, { times: 1 });   // 화면은 답을 못 받는다
+      await say(`간 글 ${i}`);
+      await arrived;
+      await page.reload();
+      await page.getByText(`간 글 ${i}`, { exact: true }).first().waitFor(T);
+      assert.equal(await ta.inputValue(), '', `이미 간 글이 되살아났다(${i}번째)`);
+      await idle();
+    }
+    pass('보내는 중에 새로고침 → 간 글은 대화에 있고 입력칸에 되살아나지 않는다');
   }
 
   // ── (7-2) 승인 방식을 못 정함 · 다른 화면에 있을 때 실패 · 도는 중에 보낸 글 ──

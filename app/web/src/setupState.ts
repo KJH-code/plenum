@@ -104,11 +104,13 @@ export function useSetup(ais: Ais): Setup {
   const openedAi = opened && opened !== 'git' ? ais.of(opened) : null;
   const ready = !!openedAi?.info && !openedAi.info.problem;
   const again = useRef(false);                        // 준비됨인데 다시 로그인하러 갔다: 돌아와서 확인이 한 번 끝날 때까지 안내를 둔다
+  const needed = !!openedAi?.info?.problem;
   useEffect(() => {
+    if (needed) again.current = false;                // 누른 뒤에 끝난 확인이 풀린 것을 봤다: 준비됨이 되면 바로 끝이다
     if (!ready || checking) return;
     if (again.current) { again.current = false; return; }
     setSaid(`${openedAi!.name} 준비됨`); setOpened(null);
-  }, [ready, checking]);
+  }, [ready, needed, checking]);
   useBackCheck(opened !== null, recheck);
 
   const run = useCallback(async (tool: SetupTool, f: () => Promise<unknown>) => {

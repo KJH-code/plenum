@@ -25,7 +25,7 @@ import { UserError } from './errors.ts';
 import { oneLine } from './history.ts';
 import { resolveCommand } from './open.ts';
 import type { LeaderMcp, LeaderMcpOf, StartInternal } from './orchestraTypes.ts';
-import { insidePath } from './pathkey.ts';
+import { insidePath, realOf } from './pathkey.ts';
 import { addPid, descendants, endLeftovers, isAlive, killTree, killTreeNow, listProcs, ownerStartTime, removePid, type PidKind, type Proc } from './proc.ts';
 import { readLimits, readProviderLimits, saveLimits, saveProviderLimits, updateSession } from './store.ts';
 
@@ -93,8 +93,12 @@ const LIST_MS = 5000;                                      // 끝내기 전에 �
 const LIST_STOPPING_MS = 1500;                             // 앱을 끄는 중이면 이만큼. 창을 닫으면 3초 안에 끝나야 한다
 const FAILED_CLOSE_MS = 3000;                              // 시작하지 못한 프로세스가 스스로 끝나기를 기다리는 시간(codex-acp 는 약 2초)
 export const LIMIT_UNKNOWN_RESET = '사용 한도에 걸렸다는 신호가 왔지만 리셋 시각을 모른다 — 보내기는 막지 않는다';
-const ASKS_AGAIN = '일을 맡길 수 있게 AI를 다시 켰다. "이 세션 동안 허용"한 것 중 일부는 한 번 더 묻는다';
-const KEEPS_RUNNING = '뒤에서 도는 명령이 있어서 AI를 다시 켜지 않았다. 이 대화에서 다른 AI에게 맡기려면 그 명령을 끝내고 글을 다시 보내거나 새 세션을 연다';
+// 글을 보내기 전에 AI 를 다시 켜는 까닭. did: 다시 켜서 허락을 다시 묻게 됐을 때, kept: 같이 꺼질 것이 있어서 그대로 뒀을 때 하는 말
+const RESTART = {
+  tools: { did: '일을 맡길 수 있게 AI를 다시 켰다', kept: '뒤에서 도는 명령이 있어서 AI를 다시 켜지 않았다. 이 대화에서 다른 AI에게 맡기려면 그 명령을 끝내고 글을 다시 보내거나 새 세션을 연다' },
+  login: { did: '새로 로그인한 것을 읽게 AI를 다시 켰다', kept: '뒤에서 도는 명령이나 맡긴 일이 있어서 AI를 다시 켜지 않았다. 로그인했는데도 또 거절당하면 그것을 끝내고 글을 다시 보내거나 새 세션을 연다' },
+};
+const ASKS_AGAIN = '"이 세션 동안 허용"한 것 중 일부는 한 번 더 묻는다';
 const CARD_PENDING = '답을 기다리는 카드가 있다 — 그 채팅에서 먼저 답하기';
 // 409 이유(화면이 이것으로 분기한다)
 const AWAITING_CARD: ChatConflict = 'awaiting-card';
@@ -155,7 +159,6 @@ const FILE_KINDS = new Set(['edit', 'delete', 'move']);
 const NO_CHANGES = '무엇이 바뀌는지 받지 못했다';
 const hasDetail = (input: unknown) => (isObj(input) ? Object.keys(input).some((k) => k !== 'title') : input !== undefined && input !== null);
 // 심볼릭 링크로 연 프로젝트도 같은 폴더로 본다. 없는 폴더면 받은 그대로
-const realOf = (p: string): string => { try { return fs.realpathSync(p); } catch { return p; } };
 
 // 플러그인 스킬 파일(프로젝트 밖) 읽기는 묻지 않는다. Read 만 — 쓰기·실행은 그대로 카드로 묻는다.
 // claude 2.1.323 으로 확인: 이 규칙이 있으면 그 경로 Read 카드가 안 뜨고, 없으면 뜬다
@@ -626,10 +629,10 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
     }
     if (provider.cfg && typeof opts?.resume === 'string') await deps.released(opts.resume);
     const live = typeof opts?.resume === 'string' ? liveBySession(opts.resume) : null;
-    const how = live && typeof opts.text === 'string' && opts.text.trim() ? lacksTools(live) : null;
-    if (how === 'yes') return { ...await reopen(live!, opts.text), forwarded: true };
+    const again = live && restart(live, opts.text);
+    if (again && !again.kept) return { ...await reopen(live!, opts.text, again.why), forwarded: true };
     const r = startNow(project, opts, provider, !!caps && caps.found && caps.hookEvents, internal ?? null, memory);
-    return how === 'busy' ? { ...r, warnings: [...r.warnings, KEEPS_RUNNING] } : r;
+    return again ? { ...r, warnings: [...r.warnings, RESTART[again.why].kept] } : r;
   }
 
   interface Started { child: ChildProcess; driver: ClaudeDriver | AcpDriver; hook: { nonce: string; path: string } | null; mcpFile?: string; warns: string[]; pidOpts: { kind: PidKind; match?: string } }
@@ -879,30 +882,30 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
     if (c.worker || !sid || c.info.state !== 'idle' || isClosing(c) || pendingCount(c) || Date.now() < c.settledAt) return false;
     return c.acp ? !c.acp.busy() && !c.acp.unsent().length && c.acp.canReopenWithTools() : !c.early?.length && !deps.terminalAlive(sid);
   }
-  // 떠 있는 codex 는 다른 계정·API 열쇠로 다시 로그인한 것을 모른다(같은 ChatGPT 계정이면 안다) → 다시 띄워서 잇는다.
-  // 닫으면 같이 멈출 것이 있으면 그대로 보낸다. claude 는 글마다 로그인을 새로 읽는다
-  const needsNewLogin = (c: Chat) => c.oldLogin && !!c.acp && canReopen(c) && !c.acp.background() && !deps.leads?.(c.info.chatId);
-  // 도구 없이 뜬 쉬는 채팅이고 지금은 도구를 붙일 수 있다 → 'yes'. 닫으면 잃는 것(도는 턴·카드·안 보낸 글)이 있으면 null.
-  // 'busy': 뒤에서 도는 명령만 걸린다. 말없이 끄지 않고 그대로 두며, 왜 못 맡기는지 알린다
-  function lacksTools(c: Chat): 'yes' | 'busy' | null {
-    if (c.tools || !canReopen(c)) return null;
-    if (!deps.leaderMcp?.(c.info.chatId)) return null;     // 이 값은 쓰지 않는다. 채팅이 끝나면 지워진다
-    return c.acp?.background() || [...c.workers.values()].some((w) => w.state === 'running' && !c.cut.has(w.id)) ? 'busy' : 'yes';
+  // 이 글을 보내기 전에 다시 띄워야 하나. 닫으면 잃는 것(도는 턴·카드·안 보낸 글)이 있으면 null.
+  // kept: 닫으면 같이 멈출 것이 있다. 말없이 끄지 않고 그대로 보내며, 왜 안 되는지 알린다
+  function restart(c: Chat, text: unknown): { why: keyof typeof RESTART; kept: boolean } | null {
+    if (typeof text !== 'string' || !text.trim() || !canReopen(c)) return null;
+    // 떠 있는 codex 는 다른 계정·API 열쇠로 다시 로그인한 것을 모른다(같은 ChatGPT 계정이면 안다). claude 는 글마다 로그인을 새로 읽는다
+    if (c.oldLogin && c.acp) return { why: 'login', kept: c.acp.background() || !!deps.leads?.(c.info.chatId) };
+    // 도구 없이 떴는데 지금은 붙일 수 있다. leaderMcp 의 값은 쓰지 않는다(채팅이 끝나면 지워진다)
+    if (c.tools || !deps.leaderMcp?.(c.info.chatId)) return null;
+    return { why: 'tools', kept: !!c.acp?.background() || [...c.workers.values()].some((w) => w.state === 'running' && !c.cut.has(w.id)) };
   }
-  async function reopen(c: Chat, text: string): Promise<{ chat: ChatInfo; warnings: string[] }> {
+  async function reopen(c: Chat, text: string, why: keyof typeof RESTART): Promise<{ chat: ChatInfo; warnings: string[] }> {
     gate(c.provider);                                      // 보낼 수 없으면 닫지도 않는다
     const memory = c.driver.memory();
     await close(c.info.chatId);
     if (stopping) throw new UserError(409, 'Plenum 이 꺼지는 중이다');
     const r = await start({ id: c.projectId, path: c.cwd }, { text, provider: c.provider.id, ...c.asked, resume: c.info.sessionId! }, undefined, memory);
-    return memory.asksAgain ? { ...r, warnings: [...r.warnings, ASKS_AGAIN] } : r;
+    return memory.asksAgain ? { ...r, warnings: [...r.warnings, `${RESTART[why].did}. ${ASKS_AGAIN}`] } : r;
   }
   async function say(chatId: string, text: string) {
     const c = must(chatId);
-    const how = typeof text === 'string' && text.trim() ? needsNewLogin(c) ? 'yes' : lacksTools(c) : null;
-    if (how === 'yes') return reopen(c, text);
+    const again = restart(c, text);
+    if (again && !again.kept) return reopen(c, text, again.why);
     const r = send(chatId, text);
-    return how === 'busy' ? { ...r, warnings: [...r.warnings, KEEPS_RUNNING] } : r;
+    return again ? { ...r, warnings: [...r.warnings, RESTART[again.why].kept] } : r;
   }
 
   function interrupt(chatId: string): ChatInfo {

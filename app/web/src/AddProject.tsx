@@ -25,13 +25,13 @@ export function AddProject({ hasKit, onClose, onAdded }: { hasKit: boolean; onCl
     return () => window.removeEventListener('keydown', onKey);
   }, [busy, onClose]);
 
-  // 이 레포를 이미 받는 중이면(받다가 새로고침했을 때) 끝날 때까지 본다. 다 받았으면 목록에 들어가 있다
+  // 이 레포를 이미 받는 중이면(받다가 새로고침했을 때) 끝날 때까지 본다. 다 받았으면 목록에 들어가 있다. 폴더만 남았으면 받다 만 것이다
   const receiving = !busy && !!target?.receiving;
   const added = useRef(onAdded);
   added.current = onAdded;
   useEffect(() => {
     if (!receiving) return;
-    const t = setInterval(() => void api.cloneTarget(url).then((r) => { if (r.receiving) return; if (r.exists) added.current(); else setTarget(r); }).catch(() => {}), 2000);
+    const t = setInterval(() => void api.cloneTarget(url).then((r) => { if (r.receiving) return; if (r.listed) added.current(); else setTarget(r); }).catch(() => {}), 2000);
     return () => clearInterval(t);
   }, [receiving, url]);
 

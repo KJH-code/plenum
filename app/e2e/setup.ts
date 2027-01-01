@@ -68,9 +68,8 @@ let held: Promise<void> | null = null, asks = 0;
 await page.route('**/api/providers*', async (r) => {
   asks++;
   if (!held) return r.continue();
-  const wait = held, response = await r.fetch();
-  await wait;
-  await r.fulfill({ response });
+  // 검사가 실패해 브라우저가 닫히면 붙잡은 답은 갈 곳이 없다. 그 오류가 진짜 이유를 가리지 않게 버린다
+  try { const wait = held, response = await r.fetch(); await wait; await r.fulfill({ response }); } catch (e) { if (!page.isClosed()) throw e; }
 });
 function hold() { let go!: () => void; held = new Promise((ok) => { go = ok; }); return () => { held = null; go(); }; }
 const checking = (on: boolean) => page.locator(`.s-rows[data-checking=${on}]`).waitFor(T);
@@ -219,7 +218,9 @@ try {
   // 돌아오자마자 누른다: 확인하는 동안에도 단추가 그 자리에서 눌린다. 새로고침해서 작업이 ok 로 남아 있어도 같다
   for (const again of [false, true]) {
     if (again) { await page.reload(); await state('codex', '로그인 필요'); await checking(false); }
-    const login = button('Codex 로그인'), at = await login.boundingBox(); const n: number = opened.length;
+    // 새로 연 화면은 글꼴이 늦게 와서 글자 폭이 바뀐다. 그것은 확인 때문에 움직인 것이 아니다 → 다 온 뒤에 잰다
+    const login = button('Codex 로그인'); await login.boundingBox(); await page.evaluate(() => document.fonts.ready);
+    const at = await login.boundingBox(); const n: number = opened.length;
     const go = hold();
     await back();
     await checking(true);

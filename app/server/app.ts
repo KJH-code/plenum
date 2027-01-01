@@ -16,7 +16,7 @@ import { previewSave } from './kitedit.ts';
 import { pullFastForward, remoteStatus } from './kitgit.ts';
 import { cancelSave, getSave, isSaving, retrySave, startSave } from './kitsave.ts';
 import { folderCommand, editorCommand, launch, resolveCommand, type Launcher } from './open.ts';
-import { addGitHub, addLocal, cloneTarget, findProject, listProjects, readClaudeMd, removeProject, UserError } from './projects.ts';
+import { addGitHub, addLocal, cloneTarget, findProject, isListed, listProjects, readClaudeMd, removeProject, UserError } from './projects.ts';
 import { claudeHome, compareVersions } from './versions.ts';
 import { handleHistory } from './historyRoutes.ts';
 import { absolutePath, checkCloneDir, checkKitRepo } from './paths.ts';
@@ -255,7 +255,7 @@ export function createHandler(opts: ServerOptions = {}) {
     if (a === 'clone-target' && method === 'POST') {
       const body = await readBody(req);
       const t = cloneTarget(cfg, String(body.url || ''));
-      return send(res, 200, { repo: t.ref.repo, owner: t.ref.owner, dest: t.dest, exists: fs.existsSync(t.dest), receiving: clones.receiving(t.dest) });
+      return send(res, 200, { repo: t.ref.repo, owner: t.ref.owner, dest: t.dest, exists: fs.existsSync(t.dest), receiving: clones.receiving(t.dest), listed: isListed(loadConfig(cfgDir), t.dest) });
     }
 
     if (a === 'projects') {

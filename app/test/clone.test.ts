@@ -54,12 +54,16 @@ async function server(b: ReturnType<typeof box>) {
 it('받는 중인 폴더는 프로젝트로 넣지 못하고, 무엇을 하는 중인지 말한다. 끝나면 넣을 수 있다', async () => {
   const b = box(), { run, add, post } = await server(b);
   const where = async () => (await post('clone-target', { url: URL_('one') })).body;
-  expect(await where()).toMatchObject({ exists: false, receiving: false });
+  expect(await where()).toMatchObject({ exists: false, receiving: false, listed: false });
+  // 받는 곳을 가리키는 링크로도 못 비켜 간다
+  const link = path.join(b.root, '링크');
+  fs.mkdirSync(b.cloneDir, { recursive: true });
+  fs.symlinkSync(b.cloneDir, link, 'junction');
   const one = add('one');
   await until(() => b.pids().length === 2, 'git 과 그 자식');
-  expect(await where()).toMatchObject({ exists: true, receiving: true });
+  expect(await where()).toMatchObject({ exists: true, receiving: true, listed: false });
   expect(await add('one')).toMatchObject({ status: 409, body: { error: `지금 받는 중이다: ${b.at('one')} — 다 받으면 목록에 들어간다` } });
-  for (const dir of [b.at('one'), b.at('one') + path.sep, path.join(b.at('one'), '.git')]) expect(await post('projects', { kind: 'local', path: dir })).toMatchObject({ status: 409, body: { error: expect.stringContaining('받는 중인 폴더다') } });
+  for (const dir of [b.at('one'), b.at('one') + path.sep, path.join(b.at('one'), '.git'), path.join(link, 'one')]) expect(await post('projects', { kind: 'local', path: dir })).toMatchObject({ status: 409, body: { error: expect.stringContaining('받는 중인 폴더다') } });
   // 이름이 비슷한 다른 폴더와 받는 곳 자체는 된다
   fs.mkdirSync(b.at('one-2'));
   for (const dir of [b.at('one-2'), b.cloneDir]) expect((await post('projects', { kind: 'local', path: dir })).status).toBe(201);

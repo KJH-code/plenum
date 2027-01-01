@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { UserError } from './errors.ts';
 import { commandFor, runCommand } from './open.ts';
-import { insidePath } from './pathkey.ts';
+import { insidePath, realOf } from './pathkey.ts';
 import { run } from './run.ts';
 
 export type GitState = 'none' | 'empty' | 'ok';
@@ -58,7 +58,7 @@ export function createClones(env: NodeJS.ProcessEnv, timeoutMs = CLONE_MS) {
   const now = new Map<AbortController, { dest: string; done: Promise<unknown> }>();
   let stopped = false;
   // 받는 중인 폴더이거나 그 안인가. 그런 폴더는 받기가 실패하면 지워진다 → 프로젝트로 넣지 못하게 막는다
-  const receiving = (dir: string): boolean => [...now.values()].some((c) => insidePath(c.dest, dir));
+  const receiving = (dir: string): boolean => [...now.values()].some((c) => insidePath(realOf(c.dest), realOf(dir)));
   const killNow = () => { stopped = true; for (const c of now.keys()) c.abort(); };
 
   async function clone(git: string, url: string, dest: string, signal: AbortSignal): Promise<void> {

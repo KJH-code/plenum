@@ -437,6 +437,9 @@ describe.runIf(WIN)('진짜 Windows', () => {
     const why = `Downloaded Codex archive checksum did not match expected digest. Expected: ${'a'.repeat(64)} Actual: ${'b'.repeat(20)}`;
     const thrown = await go(`Write-Warning 'https://releases.openai.com/${'x'.repeat(70)}'; throw '${why}'`);
     expect([thrown.code, failReason(thrown.text)], thrown.text).toEqual([1, why]);
+    // 공식 Claude 스크립트는 이유를 Write-Error 로 말한다. 그 앞에 우리가 감싼 명령이 붙지 않는다
+    const written = await go(`'$ErrorActionPreference = "Stop"; Write-Error "${why}"; exit 3' | iex`);
+    expect([written.code, failReason(written.text), written.text.split('\n')[0]], written.text).toEqual([1, why, why]);
     const offline = await go('irm http://127.0.0.1:1/install.ps1 | iex');
     expect(failMessage('codex', offline.code, offline.text), offline.text).toBe('설치가 끝까지 되지 않았다(종료 코드 1). 인터넷이 되는지 보고 다시 한다');
     // 공식 스크립트가 스스로 끝낼 때의 코드와, 잘 됐을 때

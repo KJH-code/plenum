@@ -1045,10 +1045,11 @@ try {
   await page.waitForFunction(() => !document.querySelector('[data-testid=server-down]'), null, T);
   pass('채팅 화면에서 서버 끔 → "Plenum 서버가 꺼져 있음 — 터미널에서 다시 켜기", 다시 켜면 사라짐');
 
-  // ── 레포를 받다가 새로고침했다: 같은 주소를 넣으면 받는 중이라고 하고(로컬로 넣으라고 하지 않는다), 다 받으면 창이 닫힌다 ──
-  {
+  // ── 레포를 받다가 새로고침했다: 같은 주소를 넣으면 받는 중이라고 하고(로컬로 넣으라고 하지 않는다), 다 받으면 창이 닫힌다.
+  // 받다 만 폴더만 남았으면(listed 아님) 넣은 것처럼 닫지 않는다 ──
+  for (const listed of [false, true]) {
     let left = 2;
-    await page.route('**/api/clone-target', (r) => r.fulfill({ json: { repo: 'big', owner: 'test-owner', dest: '/받는 곳/big', exists: true, receiving: left-- > 0 } }));
+    await page.route('**/api/clone-target', (r) => r.fulfill({ json: { repo: 'big', owner: 'test-owner', dest: '/받는 곳/big', exists: true, receiving: left-- > 0, listed: left < 0 && listed } }));
     await page.goto(`${base}/#/settings/projects`);
     await page.getByRole('button', { name: '프로젝트 추가' }).first().click();
     const box = page.getByRole('dialog', { name: '프로젝트 추가' });
@@ -1057,10 +1058,11 @@ try {
     await box.getByText('지금 받는 중이다. 다 받으면 목록에 들어간다.').waitFor(T);
     assert.equal(await box.getByText('이 폴더가 이미 있다').count(), 0);
     assert.equal(await box.getByRole('button', { name: 'clone 후 추가' }).isDisabled(), true);
-    await box.waitFor({ state: 'detached', timeout: 15000 });
+    if (listed) await box.waitFor({ state: 'detached', timeout: 15000 });
+    else { await box.getByText('이 폴더가 이미 있다').waitFor(T); await page.keyboard.press('Escape'); }
     await page.unroute('**/api/clone-target');
-    pass('레포를 받는 중에 같은 주소 → 받는 중이라고 하고, 끝나면 창이 닫힌다');
   }
+  pass('레포를 받는 중에 같은 주소 → 받는 중이라고 하고, 끝나면 창이 닫힌다. 폴더만 남았으면 닫지 않고 알린다');
 
   // ── 서버 꺼짐: 설정 › 프로젝트에서 프로젝트 추가 ──
   await page.goto(`${base}/#/settings/projects`);
