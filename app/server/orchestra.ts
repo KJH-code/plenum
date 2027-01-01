@@ -16,7 +16,7 @@ import { UserError } from './errors.ts';
 import type { Copy, MergeResult, NotMoved, Orchestra, WorkerSummary } from './orchestraTypes.ts';
 import { isAlive, ownerStartTime, procStartTime } from './proc.ts';
 import { findProject } from './projects.ts';
-import type { ProviderConfig } from './provider/config.ts';
+import { loginThen, type ProviderConfig } from './provider/config.ts';
 import { inTemp } from './provider/sandbox.ts';
 import { hireable, nameKey, readList, readWorkers, saveJson } from './workers.ts';
 
@@ -718,7 +718,7 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
       const done = (ok: boolean, message: string) => ({ ok, message, seconds: Math.round((Date.now() - t0) / 1000) });
       if (closing) return done(false, 'Plenum 이 꺼지는 중이다');
       const why: Partial<Record<RunReason, string>> = {
-        login: `${name} 에 로그인이 안 되어 있다.${cfg.auth.loginHint ? ` ${cfg.auth.loginHint} 을 하고 다시 시험한다` : ' 로그인하고 다시 시험한다'}`,
+        login: `${name} 에 로그인이 안 되어 있다. ${loginThen(cfg, platform, '다시 시험한다') ?? '로그인하고 다시 시험한다'}`,
         limit: `${name} 의 사용 한도를 다 썼다. 다시 채워진 뒤에 시험한다`,
       };
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plenum-test-'));

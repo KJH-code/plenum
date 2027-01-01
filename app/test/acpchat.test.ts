@@ -18,6 +18,7 @@ import { APP, inProcess, tmpDir } from './helpers.ts';
 
 const X = { 'X-Plenum': '1' };
 const CODEX = { provider: 'codex' };
+const WIN = process.platform === 'win32', AT = WIN ? '설정 › AI 연결에서 ' : ''; // Windows 에는 단추가 있다
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until(f: () => boolean | Promise<boolean>, what = '조건', ms = 10000) {
   const end = Date.now() + ms;
@@ -155,7 +156,10 @@ describe('대화', () => {
       await expect(m.start(s.project, { text: '가', ...bad } as any)).rejects.toMatchObject({ status: 400, message: expect.stringContaining(why) });
     }
     const none = manager({ ...s, env: { ...s.env, PATH: s.root, Path: s.root } });
-    await expect(none.start(s.project, { ...CODEX, text: '가' })).rejects.toMatchObject({ status: 400, message: 'Codex 를 설치하고 다시 확인한다' });
+    await expect(none.start(s.project, { ...CODEX, text: '가' })).rejects.toMatchObject({ status: 400, message: `${AT}Codex 를 설치하고 다시 확인한다` });
+    const win = manager({ ...s, env: { ...s.env, PATH: s.root, Path: s.root } }, { platform: 'win32' });
+    await expect(win.start(s.project, { ...CODEX, text: '가' })).rejects.toMatchObject({ status: 400, message: '설정 › AI 연결에서 Codex 를 설치하고 다시 확인한다' });
+    await expect(win.start(s.project, { text: '가' })).rejects.toMatchObject({ status: 400, message: 'claude 를 찾지 못했다 — 설정 › AI 연결에서 Claude Code 를 설치하고 다시 보낸다' });
     expect(s.acp.argsCalls()).toEqual([]);
   });
 });
@@ -176,8 +180,21 @@ describe('시작 실패', () => {
     const m = manager(s);
     const { chat: { chatId: id } } = await m.start(s.project, { ...CODEX, text: '안녕' });
     await ended(m, id);
-    expect(notices(m, id)).toEqual([['error', 'Codex 로그인이 필요하다 — 터미널에서 codex login 을 하고 다시 시작한다']]);
+    const text = `Codex 로그인이 필요하다 — ${WIN ? '설정 › AI 연결에서 로그인을' : '터미널에서 codex login 을'} 하고 다시 시작한다`;
+    expect(notices(m, id)).toEqual([['error', text]]);
+    expect(of(m, id, 'result').map((e) => e.text)).toEqual([text]);   // 맡긴 일의 기록에는 이 글이 남는다
     expect(states(m, id)).not.toContain('idle');
+  });
+
+  it('로그인이 풀리면 Windows 에서는 단추가 있는 곳을 알려 준다', async () => {
+    const s = setup({ FAKE_ACP_LOGIN: 'needed' });
+    const exe = path.join(s.root, 'codex.exe');   // 이 OS 의 경로로도 찾아지게 전체 경로로
+    fs.writeFileSync(exe, '');
+    const m = manager({ ...s, env: { ...s.env, CODEX_PATH: exe } }, { platform: 'win32' });
+    const { chat: { chatId: id } } = await m.start(s.project, { ...CODEX, text: '안녕' });
+    await until(() => notices(m, id).length > 0, '알림');
+    expect(notices(m, id)[0]).toEqual(['error', 'Codex 로그인이 필요하다 — 설정 › AI 연결에서 로그인을 하고 다시 시작한다']);
+    await ended(m, id);
   });
 
   it('시간 초과: 무엇을 기다렸는지 알리고 끝낸다. 시간 안에 시작하면 아무 일 없다', async () => {
@@ -622,7 +639,7 @@ describe('지난 세션 API', () => {
     const env = { ...s.env, PATH: path.join(s.root, '빈 폴더'), Path: path.join(s.root, '빈 폴더') };
     const srv = await server(s, { env });
     const get = async (q: string) => { const r = await srv.call('GET', `/api/projects/p1/sessions/${randomUUID()}/transcript${q}`, undefined, X); return [r.status, r.body.error]; };
-    expect(await get('?provider=codex')).toEqual([503, 'Codex 의 지난 세션 목록을 받지 못했다: Codex 를 설치하고 다시 확인한다']);
+    expect(await get('?provider=codex')).toEqual([503, `Codex 의 지난 세션 목록을 받지 못했다: ${AT}Codex 를 설치하고 다시 확인한다`]);
     expect(await get('')).toEqual([404, '이 프로젝트에 없는 세션']);
   });
 

@@ -97,6 +97,7 @@
 .ai-problem { flex-wrap: wrap; align-items: center; margin: 0; }
 .ai-problem > div { flex: 1 1 260px; }
 .ai-problem .btn { flex: none; }
+.ai-problem .again { min-width: 108px; } /* 글이 바뀌어도 옆의 로그인 단추가 안 움직인다 */
 .ai-more { color: var(--fg-muted); }
 /* 설정 파일 경고: 쓰는 데 지장이 없어 작고 흐리게 */
 .ai-warns { flex: 1 1 100%; min-width: 0; margin: 0; padding: 0; list-style: none; font-size: var(--fs-xs); color: var(--fg-faint); overflow-wrap: anywhere; }
@@ -162,3 +163,6 @@ h2 + .s-rows { margin-top: 10px; }
   .set-head { padding: 8px 20px; }
   .settings main { padding: 16px 20px 32px; }
 }
+.set-dev { font-size: var(--fs-s); }
+.set-dev summary { width: fit-content; cursor: pointer; color: var(--fg-muted); }
+.set-dev p { margin: 8px 0 0; }

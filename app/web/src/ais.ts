@@ -12,7 +12,7 @@ export interface Ais {
   warnings: string[];              // 어느 AI 에도 붙일 수 없는 설정 경고(통째로 버린 파일)
   error: string | null;            // 목록을 못 받았다(서버가 답하지 않음). 이때는 보내기를 막지 않는다
   of(id: string): Ai;
-  recheck(): void;                 // 새로 확인한다. 이미 확인하는 중이면 그것을 기다린다
+  recheck(): void;                 // 새로 확인한다. 확인하는 중이면 그것이 끝난 뒤에 한 번 더
   reload(): void;                  // 서버가 가진 값만 조용히 다시 읽는다(채팅이 시작돼 모델 목록을 알게 됐을 때)
 }
 
@@ -89,6 +89,7 @@ export function useAis(onReady: () => void): Ais {
   const [error, setError] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
   const busy = useRef(false);
+  const again = useRef(false);
   const ready = useRef(onReady);
   ready.current = onReady;
   const put = useCallback(({ providers, warnings: w }: { providers: ProviderInfo[]; warnings?: string[] }) => {
@@ -99,10 +100,17 @@ export function useAis(onReady: () => void): Ais {
     write(SEEN, JSON.stringify(providers.map(({ id, name, models, effortSelect }) => ({ id, name, models, effortSelect }))));
   }, []);
   const check = useCallback(async (fresh: boolean) => {
-    if (busy.current) return;
+    // 도는 확인은 그사이 바뀐 것(로그인)을 못 봤을 수 있다 → 버리지 않고 끝난 뒤 한 번 더. 여러 번 와도 한 번
+    if (busy.current) { again.current = true; return; }
     busy.current = true;
     setChecking(true);
-    try { put(await api.providers(fresh)); ready.current(); } catch (e: any) { setError(e.message); } finally { busy.current = false; setChecking(false); }
+    do {
+      again.current = false;
+      try { put(await api.providers(fresh)); ready.current(); } catch (e: any) { setError(e.message); }
+      fresh = true;
+    } while (again.current);
+    busy.current = false;
+    setChecking(false);
   }, [put]);
   useEffect(() => { void check(false); }, [check]);
   const recheck = useCallback(() => { void check(true); }, [check]);

@@ -4,7 +4,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { ProviderInfo, SetupInfo, SetupJob } from '../server/chatTypes.ts';
 import { aiName, type Ai, type Ais } from '../web/src/ais.ts';
-import { AiProblem } from '../web/src/AiPick.tsx';
+import { AiPicker, AiProblem } from '../web/src/AiPick.tsx';
+import { catsFor } from '../web/src/Settings.tsx';
 import { AiSettings, StartPage } from '../web/src/Setup.tsx';
 import { elapsed, nextStep, NO_SETUP, SetupContext, type Setup } from '../web/src/setupState.ts';
 
@@ -53,8 +54,10 @@ describe('안내와 단추(Windows)', () => {
       expect(html).not.toMatch(/PowerShell|터미널|켠 창|설치 안내/);
     }
     const failed = problem(ai('codex', 'failed', 'Codex 상태를 확인하지 못했다(응답이 없다). 터미널에서 codex --version 이 되는지 보고 다시 확인한다'));
-    expect(failed).toContain('Codex 상태를 확인하지 못했다(응답이 없다). 잠시 뒤 다시 확인한다<');
-    expect(failed.match(/<button/g)).toHaveLength(1);
+    expect(failed).toContain('Codex 상태를 확인하지 못했다(응답이 없다). 잠시 뒤 다시 확인하고, 그래도 안 되면 다시 설치한다<');
+    expect(failed.match(/<button/g)).toHaveLength(2);
+    expect(failed).toContain('<button type="button" class="btn" aria-label="Codex 다시 설치">다시 설치</button>');
+    expect(draw(NO_SETUP, createElement(AiProblem, { ai: ai('codex', 'failed'), ais: ais([]) }))).not.toContain('다시 설치');
   });
   it('설정으로 더한 AI 에는 단추가 없고 서버의 안내를 그대로', () => {
     const html = problem(ai('my-ai', 'not-installed', 'my-ai 를 설치하고 다시 확인한다'));
@@ -86,12 +89,32 @@ describe('안내와 단추(Windows)', () => {
   it('설치가 끝나고 다시 확인하는 동안에는 옛 단추를 보이지 않는다', () => {
     expect(problem(ai('codex', 'not-installed'), setup({ job: job({ state: 'ok' }) }, { settling: true }))).not.toContain('>설치<');
   });
+  it('설치 중과 그 뒤 첫 확인 동안은 안 깔렸다고 하지 않는다: 카드·안내·첫 화면이 같은 말', () => {
+    const a = ai('codex', 'not-installed');
+    const picker = (s: Setup) => draw(s, createElement(AiPicker, { ais: ais([a, ai('claude', 'not-installed')]), picked: 'codex', limits: null, aiLimits: {}, onPick() {} }));
+    for (const [s, text] of [[setup({ job: job() }), '설치하는 중…'], [setup({ job: job({ state: 'ok' }) }, { settling: true }), '확인하는 중…']] as const) {
+      expect(picker(s)).toMatch(new RegExp(`ai-card-st">${text}</span>[\\s\\S]*ai-card-st">안 깔림`));  // 다른 AI 는 그대로
+      expect(problem(a, s)).toContain(`<b>Codex — ${text}</b>`);
+      expect(problem(a, s)).not.toMatch(/안 깔림|설치를 누르면/);
+      expect(start([a], s)).toContain(text);
+      expect(start([a], s)).not.toContain('안 깔림');
+    }
+    expect(picker(setup({ job: job({ state: 'ok' }) }))).not.toContain('하는 중');
+  });
   it('로그인 창을 연 뒤의 말, 누른 것이 안 됐을 때의 이유는 그 AI 에만', () => {
     const s = setup({}, { opened: 'codex', error: { tool: 'claude', text: '창을 열지 못했다' } });
     expect(problem(ai('codex', 'login'), s)).toContain('새로 열린 창에서 로그인한다. 끝나면 여기로 돌아온다');
     expect(problem(ai('codex', 'login'), s)).not.toContain('창을 열지 못했다');
     expect(problem(ai('claude', 'login'), s)).toContain('창을 열지 못했다');
   });
+});
+
+it('kit 분류는 경로를 저장한 사람에게만. 모르는 동안은 숨기고, 주소로 바로 오면 그것만 보인다', () => {
+  const ids = (p: string | null | undefined, cat = 'general') => catsFor(p, cat).map(([id]) => id), base = ['general', 'projects', 'ai', 'helpers'];
+  for (const none of [undefined, null, '']) expect(ids(none)).toEqual(base);
+  expect(ids(null, 'kit')).toEqual([...base, 'kit']);
+  expect(ids(null, 'workers')).toEqual([...base, 'workers']);
+  expect(ids('/없는 폴더')).toEqual([...base, 'kit', 'workers']);
 });
 
 describe('첫 화면과 설정', () => {

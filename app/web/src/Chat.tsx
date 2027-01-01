@@ -16,6 +16,7 @@ import { findSession, settleLost, type Lost } from './lookup';
 import { Markdown } from './Markdown';
 import { answerRun, askId, closeRuns, dropRun, eventRun, isActive, isAsking, listRuns, rememberClosed, shownRuns, wasClosed, type Runs } from './runlist';
 import { RunsLine, RunsPanel, useOverlay, useRunActs, useWide } from './Runs';
+import { useBackCheck } from './setupState';
 import { bareCommand, EXEC, execKind, jobOf, jobTarget, jobText, kindOf, pastRuns, targetOf, toolParts, withTitle, type RunInfo, type TitleOf } from './toolsum';
 import { leaveChat, takeUnsent } from './unsent';
 import { toolLabel } from '../../server/chatTypes';
@@ -721,13 +722,7 @@ export function Chat(props: ChatProps) {
   const askAgain = canPick && (!!problem || !!ais.error || lostNow?.kind === 'unsure');
   const { recheck } = ais;
   // 터미널에서 로그인하고 돌아오면 저절로 다시 확인한다
-  useEffect(() => {
-    if (!askAgain) return;
-    const back = () => { if (!document.hidden) recheck(); };
-    window.addEventListener('focus', back);
-    document.addEventListener('visibilitychange', back);
-    return () => { window.removeEventListener('focus', back); document.removeEventListener('visibilitychange', back); };
-  }, [askAgain, recheck]);
+  useBackCheck(askAgain, recheck);
 
   // 이 화면의 대화가 새 채팅으로 이어졌다. 앞 줄은 그대로 둔다
   function goOn(r: { chat: ChatInfo; warnings: string[] }, from: string) {

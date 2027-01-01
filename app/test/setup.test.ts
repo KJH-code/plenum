@@ -8,7 +8,7 @@ import type { SetupInfo } from '../server/chatTypes.ts';
 import { createAppKey } from '../server/key.ts';
 import { launch, type Command } from '../server/open.ts';
 import { isAlive, killTree, waitGone } from '../server/proc.ts';
-import { appendPath, createSetup, frontPath, installCommand, readableTail, registryPath, toolDir, type SetupOptions } from '../server/setup.ts';
+import { appendPath, createSetup, failMessage, failReason, frontPath, installCommand, readableTail, registryPath, toolDir, type SetupOptions } from '../server/setup.ts';
 import { openPowerShell, powershellExe, terminalCommand, typedCommand } from '../server/terminal.ts';
 import { inProcess, tmpDir } from './helpers.ts';
 
@@ -34,6 +34,7 @@ function make(o: { script?: string; disk?: string[]; env?: NodeJS.ProcessEnv; op
     isFile: (f) => disk.has(f.toLowerCase()) || /codex-acp[\\/]index\.js$/.test(f),
     launcher: async (c) => { opened.push(c); return { ok: true }; },
     command: () => ({ cmd: process.execPath, args: ['-e', o.script ?? ''], env: { ...process.env } }),
+    versionOf: () => ({ cmd: process.execPath, args: ['-e', "console.log('99.0.0')"] }),
     ...o.opts,
   };
   const setup = createSetup(options);
@@ -210,6 +211,73 @@ describe('설치', () => {
     expect(make({ env: baseEnv('C:\\Git\\cmd'), disk: ['C:\\Git\\cmd\\git.exe'] }).setup.info().git).toBe(true);
     const closed = make({ env: baseEnv(path.win32.dirname(winget)), disk: [winget], opts: { launcher: async () => ({ ok: false, message: 'ENOENT' }) } });
     await expect(closed.setup.install('git')).rejects.toMatchObject({ status: 500 });
+  });
+});
+
+const RUN = (code: string) => () => ({ cmd: process.execPath, args: ['-e', code] });
+describe('깔고 나서 켜 본다', () => {
+  const install = async (opts: Partial<SetupOptions>, ai: 'claude' | 'codex' = 'codex') => { const m = make({ disk: [CODEX_EXE, CLAUDE_EXE], opts }); await m.setup.install(ai); return await m.done(); };
+  it('찾은 그 프로그램을 켠다. 켜지면 성공(버전을 못 읽어도, 최소 버전과 같아도)', async () => {
+    let asked: unknown;
+    expect(await install({ versionOf: (p) => { asked = [p.file, p.min]; return RUN("console.log('codex-cli 0.166.0')")(); } })).toMatchObject({ state: 'ok', message: null });
+    expect(asked).toEqual([CODEX_EXE, '0.166.0']);
+    expect((await install({ versionOf: RUN('') })).state).toBe('ok');
+  });
+  it('0이 아니게 끝나거나 실행이 안 되면 실패. 백신이라고 단정하지 않는다', async () => {
+    expect(await install({ versionOf: RUN('process.exit(132)') }, 'claude')).toMatchObject({ state: 'failed', message: '깔렸는데 켜지지 않는다(종료 코드 132). 백신이 막았을 수 있다' });
+    expect(await install({ versionOf: () => ({ cmd: path.join(tmpDir(), '없음'), args: [] }) })).toMatchObject({ state: 'failed', message: expect.stringMatching(/^깔렸는데 켜지지 않는다\(.*실행 실패/) });
+    expect(await install({ versionOf: () => { throw new Error('경로에 %'); } })).toMatchObject({ state: 'failed', message: expect.stringContaining('(경로에 %)') });
+  });
+  it('CODEX_PATH 가 옛 것을 가리키면 실패하고 그 경로를 말한다', async () => {
+    const old = 'D:\\옛 도구\\codex.exe';
+    const m = make({ env: { ...baseEnv(), CODEX_PATH: old }, disk: [old, CODEX_EXE], opts: { versionOf: RUN("console.log('codex-cli 0.165.9')") } });
+    await m.setup.install('codex');
+    const j = await m.done();
+    expect([j.state, j.message]).toEqual(['failed', `새로 깔았지만 Plenum 은 다른 Codex(0.165.9)를 쓴다. 0.166.0 이상이 있어야 한다: ${old}`]);
+  });
+  it('답이 늦으면 실패로 치지 않는다. 취소·끄기에 같이 끝난다', async () => {
+    for (const how of ['시간', 'cancel', 'shutdown', 'killNow'] as const) {
+      const file = path.join(tmpDir('홍길동 켜기-'), 'pids');
+      const m = make({ disk: [CODEX_EXE], opts: { versionOf: RUN(HANG(file)), ...(how === '시간' ? { checkMs: 1500 } : {}) } });
+      await m.setup.install('codex');
+      await until(() => fs.existsSync(file) && fs.readFileSync(file, 'utf8').includes(' '));
+      expect(m.setup.info().job!.state).toBe('running');
+      if (how !== '시간') await m.setup[how]();
+      expect(await m.done(), how).toMatchObject({ state: 'ok', message: null });
+      for (const p of fs.readFileSync(file, 'utf8').split(' ').map(Number)) expect(await waitGone(p), how).toBe(true);
+    }
+  });
+});
+
+describe('설치 실패의 이유', () => {
+  const ps = (text: string, at = '위치 줄:1 문자:1') => `==> 받는 중\n${text}\n${at}\n+ irm https://claude.ai/install.ps1 | iex\n+ ~~~~~~~\n    + CategoryInfo          : InvalidOperation\n    + FullyQualifiedErrorId : WebCmdletWebResponseException`;
+  it.each([
+    ["irm : 원격 이름을 확인할 수 없습니다.: 'claude.ai'"], ['irm : 기본 연결이 닫혔습니다. 보내기에서 예기치 않은 오류가 발생했습니다.'], ['irm : 작업 시간을 초과했습니다.'], ['irm : 요청이 중단되었습니다. SSL/TLS 보안 채널을 만들 수 없습니다.'], ['irm : 원격 서버에서 (407) 프록시 인증 필요 오류를 반환했습니다.'], ['irm : 원격 서버에 연결할 수 없습니다.'],
+    ["irm : The remote name could not be resolved: 'claude.ai'"], ['irm : The underlying connection was closed: An unexpected error occurred on a send.'], ['irm : The operation has timed out.'], ['irm : Unable to connect to the remote server'], ['iex : Failed to get manifest: The request was aborted: Could not create SSL/TLS secure channel.'],
+  ])('연결 문제: %s', (line) => {
+    for (const at of ['위치 줄:1 문자:1', 'At line:1 char:1']) expect(failMessage('claude', 1, ps(line, at))).toBe('설치가 끝까지 되지 않았다(종료 코드 1). 인터넷이 되는지 보고 다시 한다');
+  });
+  it('claude 설치 프로그램이 앞에 적은 연결 오류도 본다. PowerShell 의 원문 줄에는 속지 않는다', () => {
+    expect(failMessage('claude', 1, `Setting up Claude Code...\nconnect ETIMEDOUT 1.2.3.4:443\n${ps('iex : Installation failed (exit code 1)')}`)).toContain('인터넷');
+    expect(failMessage('claude', 1, `${ps('iex : Installation failed (exit code 1)')}\n+ irm -Proxy x`)).toBe('설치가 끝까지 되지 않았다(종료 코드 1): Installation failed (exit code 1). 다시 해 보고, 또 안 되면 아래 "직접 해 보기"를 쓴다');
+  });
+  it('옛 단독 설치본: 무엇을 물어서 멈췄고 무엇이라고 답하는지. Claude 에는 없는 말', () => {
+    const text = ps(`Cannot replace older standalone install without confirmation: ${CODEX_DIR}`, '위치 줄:514 문자:9');
+    const m = failMessage('codex', 1, text);
+    for (const x of ['예전에 깐 Codex', '물어봐야 해서 멈췄다', '직접 해 보기', 'y 를 적고']) expect(m).toContain(x);
+    expect(m).not.toContain('인터넷');
+    expect(failMessage('claude', 1, text)).not.toContain('예전에 깐');
+  });
+  it('그 밖: 뽑은 이유. 못 뽑으면 지어내지 않는다', () => {
+    expect(failMessage('codex', 1, ps('Downloaded Codex archive checksum did not match expected digest.', 'At line:233 char:9'))).toBe('설치가 끝까지 되지 않았다(종료 코드 1): Downloaded Codex archive checksum did not match expected digest. 다시 해 보고, 또 안 되면 아래 "직접 해 보기"를 쓴다');
+    for (const text of ['', '디스크에 자리가 없다']) expect(failMessage('codex', null, text)).toBe('설치가 끝까지 되지 않았다(종료 코드 모름). 다시 해 보고, 또 안 되면 아래 "직접 해 보기"를 쓴다');
+  });
+  it('이유 뽑기: 마지막 오류, 창 너비에서 잘린 줄은 잇는다, 너무 길면 자른다', () => {
+    expect(failReason('irm https://claude.ai/install.ps1 | iex : 첫째\nAt line:1 char:1\n+ x\n\nirm https://claude.ai/install.ps1 | iex : Checksum verification failed\nAt line:9 char:5\n+ y')).toBe('Checksum verification failed');
+    const long = `iex : ${'가'.repeat(37)}`;
+    expect(failReason(`앞줄\n${long}\n나다.\n위치 줄:1 문자:1`)).toBe(`${'가'.repeat(37)}나다`);
+    expect(failReason(`${'x'.repeat(300)}\nAt C:\\a b\\i.ps1:3 char:1`)).toBe(`${'x'.repeat(200)}…`);
+    for (const none of ['', 'At line:1 char:1', '\nAt line:1 char:1', '그냥 글']) expect(failReason(none)).toBeNull();
   });
 });
 

@@ -115,8 +115,8 @@ async function askLogin(l: Launch, timeoutMs: number, probes: Probes): Promise<P
 }
 
 // ── 프로바이더 하나 ─────────────────────────────────────
-const parseVersion = (s: string): string | null => /(\d+\.\d+\.\d+)/.exec(s)?.[1] ?? null;
-function older(a: string, b: string): boolean {
+export const parseVersion = (s: string): string | null => /(\d+\.\d+\.\d+)/.exec(s)?.[1] ?? null;
+export function older(a: string, b: string): boolean {
   const x = a.split('.').map(Number), y = b.split('.').map(Number);
   const i = x.findIndex((v, k) => v !== y[k]);
   return i >= 0 && x[i] < y[i];
@@ -138,10 +138,11 @@ async function detectOne(cfg: ProviderConfig, env: NodeJS.ProcessEnv, platform: 
     // 버전이 낮은 것은 문제로 치지 않는다 — 채팅이 시작할 때 알림으로 알려 준다
     const o = { command: cfg.command, deadline: deadline - Math.min(KILL_GRACE_MS, timeoutMs / 4), probes };
     const [caps, login] = await Promise.all([claudeCaps(env, platform, o), claudeLogin(env, platform, o)]);
-    if (!caps.found) return { ...stop('not-installed', notInstalled(cfg).hint), effort: false };
+    if (!caps.found) return { ...stop('not-installed', notInstalled(cfg, platform).hint), effort: false };
     Object.assign(found, { installed: true, version: caps.version, effort: caps.effort, login });
+    if (caps.broken) return stop('failed', `${cfg.name} 가 켜지지 않는다(${caps.broken}). 터미널에서 ${typed(cfg, ['--version'])} 이 되는지 보고 다시 확인한다`);
     if (caps.timedOut) return failed('응답이 없다');
-    return login === 'needed' ? stop('login', loginGuide(cfg)) : found;
+    return login === 'needed' ? stop('login', loginGuide(cfg, platform)) : found;
   }
 
   const l = launchFor(cfg, { env, platform });
@@ -164,7 +165,7 @@ async function detectOne(cfg: ProviderConfig, env: NodeJS.ProcessEnv, platform: 
     const line = check ? [check.bin ?? cfg.command.bin, ...check.args].join(' ') : null;
     return stop('failed', `${cfg.name} 의 로그인을 확인하지 못했다(${e.message}). ${line ? `터미널에서 ${line} 명령으로 로그인됐는지 보고 다시 확인한다` : '잠시 뒤 다시 확인한다'}`);
   }
-  if (found.login === 'needed') return stop('login', loginGuide(cfg));
+  if (found.login === 'needed') return stop('login', loginGuide(cfg, platform));
   return found;
 }
 
