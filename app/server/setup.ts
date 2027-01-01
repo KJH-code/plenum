@@ -115,10 +115,11 @@ export function failReason(text: string): string | null {
 }
 // Windows 가 쓰는 말(영어·한국어)과 claude 설치 프로그램(Node 계열)의 오류 이름
 const NETWORK = /could not be resolved|no such host|unable to connect|connection (was|is|has been) |connection (reset|refused|timed out)|transport connection|forcibly closed|timed? ?out|\b(ENOTFOUND|EAI_AGAIN|ECONN\w+|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH)\b|\b(TLS|SSL|proxy|network)\b|원격 이름을 확인할 수 없|호스트를 알 수 없|연결할 수 없|연결하지 못|연결이 [^\n]{0,20}(끊|닫|종료|거부|재설정)|연결은 [^\n]{0,30}끊|연결을 거부|전송 연결|시간[이을]? ?초과|보안 채널|프록시|네트워크/i;
+const OLD_STANDALONE = /Cannot replace older standalone install/; // 공식 Codex 설치 프로그램이 바꿀지 물어보려다 멈췄다
 const EXIT_ONLY = /\(exit code -?\d+\)$/; // 까닭은 그 앞에 설치 프로그램이 적었다
 export function failMessage(ai: Ai, code: number | null, text: string): string {
   const ended = `설치가 끝까지 되지 않았다(종료 코드 ${code ?? '모름'})`;
-  if (ai === 'codex' && /Cannot replace older standalone install/.test(text)) return '예전에 깐 Codex 가 있다. 새것으로 바꿔도 되는지 물어봐야 해서 멈췄다. 아래 "직접 해 보기"의 명령을 쓰고, 바꿀지(Replace it …) 물으면 y 를 적고 Enter 를 누른다';
+  if (ai === 'codex' && OLD_STANDALONE.test(text)) return '예전에 깐 Codex 가 있다. 새것으로 바꿔도 되는지 물어봐야 해서 멈췄다. 아래 "직접 해 보기"의 명령을 쓰고, 바꿀지(Replace it …) 물으면 y 를 적고 Enter 를 누른다';
   const reason = failReason(text);
   // 오류에 딸려 온 원문 줄("+ irm …")은 보지 않는다
   if (NETWORK.test(reason && !EXIT_ONLY.test(reason) ? reason : text.replace(/^\s*\+ .*$/gm, ''))) return `${ended}. 인터넷이 되는지 보고 다시 한다`;
@@ -172,21 +173,22 @@ export function createSetup(o: SetupOptions) {
   }
 
   // 깐 것이 정말 켜지는지, 그 프로그램인지. 괜찮으면 null. 답이 늦거나 그만두면 판단하지 않는다(다음 상태 확인이 말한다)
-  async function wrongWith(ai: Ai, p: Program, probes: Probes): Promise<string | null> {
-    const dead = (why: string) => `깔렸는데 켜지지 않는다(${why}). 백신이 막았을 수 있다`;
+  async function wrongWith(ai: Ai, p: Program, probes: Probes): Promise<{ text: string; stuck?: SetupJob['stuck'] } | null> {
+    const dead = (why: string) => ({ text: `깔렸는데 켜지지 않는다(${why}). 백신이 막았을 수 있다` });
     let r;
     try { r = await runProbe(versionOf(p), { cwd: os.tmpdir(), env: p.env, timeoutMs: checkMs, probes }); } catch (e: any) { return probes.stopped ? null : dead(e.message); }
     if (probes.stopped || r.timedOut) return null;
     if (r.error || r.code !== 0) return dead(r.error ?? `종료 코드 ${r.code ?? '모름'}`);
     const version = parseVersion(r.output);
-    return version && p.min && older(version, p.min) ? `새로 깔았지만 Plenum 은 다른 ${AI_NAME[ai]}(${version})를 쓴다. ${p.min} 이상이 있어야 한다: ${p.file}` : null;
+    if (!version || !p.min || !older(version, p.min)) return null;
+    return { stuck: 'other-copy', text: `새로 깔았지만 Plenum 은 다른 ${AI_NAME[ai]}(${version})를 쓴다: ${p.file}. 그것을 ${p.min} 이상으로 올리거나 지우고 다시 확인한다` };
   }
 
   const info = (): SetupInfo => ({ canRun: win, git: !!resolveCommand('git', env, platform, isFile), job: job && { ...job, output: readableTail(out) } });
 
   // 끝날 때까지 기다린다. 스스로 실패를 던지지 않는다
   async function work(ai: Ai, me: Running): Promise<void> {
-    const finish = (state: SetupJob['state'], message: string | null) => { job = { ...job!, state, message }; };
+    const finish = (state: SetupJob['state'], message: string | null, stuck?: SetupJob['stuck']) => { job = { ...job!, state, message, ...(stuck ? { stuck } : {}) }; };
     const c = command(ai, env);
     const end = await new Promise<{ code: number | null; error?: string }>((resolve) => {
       let child: ChildProcess;
@@ -211,14 +213,14 @@ export function createSetup(o: SetupOptions) {
     if (me.stop === 'quit') return finish('cancelled', 'Plenum 을 꺼서 설치를 멈췄다');
     if (me.stop === 'timeout') return finish('failed', `${Math.max(1, Math.round(timeoutMs / 60000))}분이 지나도 안 끝나서 멈췄다`);
     if (end.error) return finish('failed', `설치 프로그램을 켜지 못했다: ${end.error}`);
-    if (end.code !== 0) return finish('failed', failMessage(ai, end.code, readableTail(out)));
+    if (end.code !== 0) { const text = readableTail(out); return finish('failed', failMessage(ai, end.code, text), ai === 'codex' && OLD_STANDALONE.test(text) ? 'by-hand' : undefined); }
     await refreshPath();
     const dir = toolDir(env, ai);
     if (dir) frontPath(env, dir); // 옛 npm 설치본이 먼저 잡히지 않게
     const found = programOf(ai);
     if ('hint' in found) return finish('failed', '설치는 끝났다고 나왔는데 프로그램을 찾지 못했다');
     const wrong = await wrongWith(ai, found, me.probes);
-    finish(wrong ? 'failed' : 'ok', wrong);
+    if (wrong) finish('failed', wrong.text, wrong.stuck); else finish('ok', null);
   }
 
   function needWindows(tool: SetupTool) {

@@ -12,10 +12,10 @@ import {
   type Card, type CardReply, type ChatConflict, type ChatEvent, type ChatInfo, type ChatRegistry, type ChatState, type LimitWindow, type Limits,
   type ModeName, type ProviderLimits, type RunInfo, type TranscriptItem, type UnsentChat, type WorkerPermission, type WorkerRun, limitGate, providerGate,
 } from './chatTypes.ts';
-import { AUTH_SUBTYPE, createAcpDriver, type AcpDriver, type AcpMcpServer } from './provider/acp.ts';
+import { createAcpDriver, type AcpDriver, type AcpMcpServer } from './provider/acp.ts';
 import { changesOf } from './provider/changes.ts';
 import { createClaudeDriver, HOOK_MARK, limitsFromUsage, type ClaudeDriver } from './provider/claude.ts';
-import { APP_DIR, APP_VERSION, claudeCommand, hasSetup, loadOptionTable, loadProviders, loginThen, SETUP_PLACE, type ProviderConfig } from './provider/config.ts';
+import { APP_DIR, APP_VERSION, claudeCommand, claudeConfig, hasSetup, loadOptionTable, loadProviders, loginThen, SETUP_PLACE, type ProviderConfig } from './provider/config.ts';
 import { rememberModels } from './provider/detect.ts';
 import type { LimitWindow as MeterWindow, Memory, ProviderEvent } from './provider/events.ts';
 import { launchFor, pidMatch, programFor } from './provider/launch.ts';
@@ -37,6 +37,7 @@ export interface ChatDeps {
   workerModel(subagentType: string): string | null;
   caps(): Promise<ClaudeCaps>;                             // --effort·--include-hook-events 지원 여부 (시작할 때마다 본다. 버전별 캐시)
   released(sessionId: string): Promise<void>;              // 도우미가 이 세션의 기록을 읽는 중이면 끝날 때까지(provider/helper.ts)
+  leads?(chatId: string): boolean;                         // 이 채팅이 맡긴 일이 도는 중인가
   leaderMcp?: LeaderMcpOf;                                 // 이 채팅에 붙일 도구 서버(다른 AI 에게 일 맡기기). 채팅을 띄울 때마다 부른다
 }
 export interface StartOptions { text: string; provider?: string; model?: string; effort?: string; resume?: string } // provider 가 없으면 claude
@@ -143,6 +144,7 @@ interface Chat {
   asked: Pick<StartOptions, 'model' | 'effort'>;           // 띄울 때 고른 것
   midTurn: boolean;                                        // 이번 턴이 도는 중에 글을 더 보냈다
   settledAt: number;                                       // 이 시각 전에는 쉬는 것으로 보지 않는다
+  oldLogin: boolean;                                       // 지난 턴이 로그인 때문에 거절당했다
   marked: string | null;                                   // sessions.json 에 워커라고 적은 세션
   stderr: string;
 }
@@ -501,12 +503,15 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
       }
       case 'turnEnd':
         let { text } = ev;
-        if (ev.startFailed === 'login' || (c.acp && ev.rawSubtype === AUTH_SUBTYPE)) { // 시작할 때, 또는 대화 중에 풀렸을 때
-          const how = c.provider.cfg && loginThen(c.provider.cfg, platform, '다시 시작한다');
-          text = `${c.provider.name} 로그인이 필요하다${how ? ` — ${how}` : ''}`;
+        const noLogin = ev.startFailed === 'login' || !!ev.authLost; // 시작할 때, 또는 대화 중에 풀렸을 때
+        if (noLogin) {
+          const cfg = c.provider.cfg ?? claudeConfig(cfgDir), how = loginThen(cfg, platform, ev.startFailed ? '다시 시작한다' : '다시 보낸다');
+          text = `${c.provider.cfg ? cfg.name : 'Claude'} 로그인이 필요하다${how ? ` — ${how}` : ''}`;
         }
+        c.oldLogin = noLogin;
         emit(c, { type: 'result', subtype: ev.rawSubtype, isError: ev.isError, text, denials: ev.deniedCount ?? 0 });
-        if (c.acp && ev.isError) emit(c, { type: 'notice', level: 'error', code: 'other', message: text ?? `${c.provider.name} 의 턴이 오류로 끝났다` });
+        if (noLogin) emit(c, { type: 'notice', level: 'error', code: 'login', message: text! });
+        else if (c.acp && ev.isError) emit(c, { type: 'notice', level: 'error', code: 'other', message: text ?? `${c.provider.name} 의 턴이 오류로 끝났다` });
         if (c.midTurn) { c.midTurn = false; c.settledAt = Date.now() + SETTLE_MS; }
         // 턴이 끝났으니 AI 가 더 기다리지 않는다
         cancelPending(c);
@@ -722,7 +727,7 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
         title: resume ? null : oneLine(text, 80), startedAt, lastAt: startedAt, turnAt: startedAt,
         ...(worker ? { worker: { ...worker.worker } } : {}),
       },
-      worker, tools: role.mcp !== null, asked: { model, effort }, midTurn: false, settledAt: 0, marked: null, projectId: project.id, cwd: worker?.cwd ?? project.path, child, events: [], listeners: new Set(), cards: new Map(), workers: new Map(), answered: new Set(), cut: new Set(),
+      worker, tools: role.mcp !== null, asked: { model, effort }, midTurn: false, settledAt: 0, oldLogin: false, marked: null, projectId: project.id, cwd: worker?.cwd ?? project.path, child, events: [], listeners: new Set(), cards: new Map(), workers: new Map(), answered: new Set(), cut: new Set(),
       provider, driver, acp: driver.kind === 'acp' ? driver as AcpDriver : null, ...(hook ? { hookFile: hook.path } : {}), ...(mcpFile ? { mcpFile } : {}), resume: resume ?? null, early: cfg ? null : [], unsent: [], closing: null, exited: new Promise<void>((r) => { resolveExited = r; }), stderr: '',
     };
     chats.set(chatId, c);
@@ -868,12 +873,19 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
     return { chat: info(c), warnings };
   }
 
+  // 쉬는 중이라 닫았다가 같은 세션으로 다시 띄워도 잃는 것(도는 턴·카드·안 보낸 글)이 없다
+  function canReopen(c: Chat): boolean {
+    const sid = c.info.sessionId;
+    if (c.worker || !sid || c.info.state !== 'idle' || isClosing(c) || pendingCount(c) || Date.now() < c.settledAt) return false;
+    return c.acp ? !c.acp.busy() && !c.acp.unsent().length && c.acp.canReopenWithTools() : !c.early?.length && !deps.terminalAlive(sid);
+  }
+  // 떠 있는 codex 는 다른 계정·API 열쇠로 다시 로그인한 것을 모른다(같은 ChatGPT 계정이면 안다) → 다시 띄워서 잇는다.
+  // 닫으면 같이 멈출 것이 있으면 그대로 보낸다. claude 는 글마다 로그인을 새로 읽는다
+  const needsNewLogin = (c: Chat) => c.oldLogin && !!c.acp && canReopen(c) && !c.acp.background() && !deps.leads?.(c.info.chatId);
   // 도구 없이 뜬 쉬는 채팅이고 지금은 도구를 붙일 수 있다 → 'yes'. 닫으면 잃는 것(도는 턴·카드·안 보낸 글)이 있으면 null.
   // 'busy': 뒤에서 도는 명령만 걸린다. 말없이 끄지 않고 그대로 두며, 왜 못 맡기는지 알린다
   function lacksTools(c: Chat): 'yes' | 'busy' | null {
-    const sid = c.info.sessionId;
-    if (c.tools || c.worker || !sid || c.info.state !== 'idle' || isClosing(c) || pendingCount(c) || Date.now() < c.settledAt) return null;
-    if (c.acp ? c.acp.busy() || c.acp.unsent().length > 0 || !c.acp.canReopenWithTools() : !!c.early?.length || deps.terminalAlive(sid)) return null;
+    if (c.tools || !canReopen(c)) return null;
     if (!deps.leaderMcp?.(c.info.chatId)) return null;     // 이 값은 쓰지 않는다. 채팅이 끝나면 지워진다
     return c.acp?.background() || [...c.workers.values()].some((w) => w.state === 'running' && !c.cut.has(w.id)) ? 'busy' : 'yes';
   }
@@ -887,7 +899,7 @@ export function createChatManager(o: ChatManagerOptions): ChatManager {
   }
   async function say(chatId: string, text: string) {
     const c = must(chatId);
-    const how = typeof text === 'string' && text.trim() ? lacksTools(c) : null;
+    const how = typeof text === 'string' && text.trim() ? needsNewLogin(c) ? 'yes' : lacksTools(c) : null;
     if (how === 'yes') return reopen(c, text);
     const r = send(chatId, text);
     return how === 'busy' ? { ...r, warnings: [...r.warnings, KEEPS_RUNNING] } : r;

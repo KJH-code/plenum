@@ -68,7 +68,7 @@ export function useSetup(ais: Ais): Setup {
   const [error, setError] = useState<Setup['error']>(null);
   const [after, setAfter] = useState<'want' | Ai[] | null>(null); // 설치가 끝났다 → 새로 확인해야 한다('want') → 첫 확인이 도는 중(그 확인을 시작할 때의 목록)
   const [said, setSaid] = useState('');
-  const { checking, recheck, list } = ais;
+  const { checking, recheck, list, of } = ais;
 
   // 못 읽으면 전에 읽은 것을 그대로 둔다
   const read = useMemo(() => serial(async () => { try { setInfo(await api.setup()); } catch { setInfo((cur) => cur ?? CANNOT); } }), []);
@@ -103,7 +103,12 @@ export function useSetup(ais: Ais): Setup {
 
   const openedAi = opened && opened !== 'git' ? ais.of(opened) : null;
   const ready = !!openedAi?.info && !openedAi.info.problem;
-  useEffect(() => { if (ready && !checking) { setSaid(`${openedAi!.name} 준비됨`); setOpened(null); } }, [ready, checking]);
+  const again = useRef(false);                        // 준비됨인데 다시 로그인하러 갔다: 돌아와서 확인이 한 번 끝날 때까지 안내를 둔다
+  useEffect(() => {
+    if (!ready || checking) return;
+    if (again.current) { again.current = false; return; }
+    setSaid(`${openedAi!.name} 준비됨`); setOpened(null);
+  }, [ready, checking]);
   useBackCheck(opened !== null, recheck);
 
   const run = useCallback(async (tool: SetupTool, f: () => Promise<unknown>) => {
@@ -111,7 +116,9 @@ export function useSetup(ais: Ais): Setup {
     try { await f(); } catch (e: any) { setError({ tool, text: e.message }); void read(); }
   }, [read]);
   const install = useCallback((tool: SetupTool) => { void run(tool, async () => { const r = await api.setupInstall(tool); setInfo(r); if (tool === 'git') setOpened('git'); }); }, [run]);
-  const login = useCallback((ai: SetupAi) => { void run(ai, async () => { await api.setupLogin(ai); setOpened(ai); }); }, [run]);
+  const ofNow = useRef(of);
+  ofNow.current = of;
+  const login = useCallback((ai: SetupAi) => { void run(ai, async () => { await api.setupLogin(ai); const { info: cur } = ofNow.current(ai); again.current = !!cur && !cur.problem; setOpened(ai); }); }, [run]);
   const tool = job?.tool ?? null;
   const cancel = useCallback(() => { if (tool) void run(tool, async () => { await api.setupCancel(); await read(); }); }, [run, read, tool]);
 

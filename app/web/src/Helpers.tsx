@@ -123,12 +123,14 @@ function Form({ old, list, ais, caps, limits, aiLimits, onClose, onSaved }: {
   const go = async (force = false) => {
     if (wrong || busy) return;
     setErr(null);
+    setMine((m) => ({ ...m, provider: draft.provider }));   // 안 골랐던 것도 여기서 정해진다: 시험이 실패해서 상태가 바뀌어도 다른 AI 로 넘어가지 않게
     if (force || !testing) return save(draft, false);
     const n = ++turn.current;
     setPhase({ k: 'test', since: Date.now() });
     try {
       const r = await api.testHelper({ provider: draft.provider, model: draft.model, effort: draft.effort });
       if (n !== turn.current) return;
+      if (!r.ok || ai?.info?.problem) ais.recheck();   // 시험의 결과가 위의 상태와 다르다
       if (!r.ok) return setPhase({ k: 'failed', why: r.message });
       passed.current = aiKey(draft);
       await save(draft, true);

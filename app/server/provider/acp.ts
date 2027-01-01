@@ -61,7 +61,6 @@ const own = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k)
 // codex 는 한 세션을 한 프로세스만 쓸 수 있다(진짜 codex-acp 2.18.0 의 session/load 답으로 확인)
 export const inUse = (e: { data?: unknown }): boolean => isObj(e.data) && e.data.reason === 'thread_active_writer';
 const AUTH_REQUIRED = -32000;
-export const AUTH_SUBTYPE = `error/${AUTH_REQUIRED}`; // 턴 도중에 로그인이 풀렸을 때의 rawSubtype
 const NOT_FOUND = -32601;
 const REQUEST_CANCELLED = -32800;
 const OUTPUT_MAX = 2000;
@@ -541,7 +540,7 @@ export function createAcpDriver(o: AcpDriverOptions): AcpDriver {
     const end = { ...base(), type: 'turnEnd' as const, deniedCount: denied };
     if (r.error) {
       if (interrupted && r.error.code === REQUEST_CANCELLED) evs.push({ ...end, stopReason: 'cancelled', text: null, rawSubtype: 'cancelled', isError: false });
-      else evs.push({ ...end, stopReason: 'error', text: errorText(r.error), rawSubtype: `error/${String(r.error.code)}`, isError: true });
+      else evs.push({ ...end, stopReason: 'error', text: errorText(r.error), rawSubtype: `error/${String(r.error.code)}`, isError: true, ...(r.error.code === AUTH_REQUIRED ? { authLost: true as const } : {}) });
     } else {
       const s = isObj(r.result) ? r.result.stopReason : undefined;
       const known = typeof s === 'string' && own(STOPS, s) ? STOPS[s] : null;

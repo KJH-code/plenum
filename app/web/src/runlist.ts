@@ -64,7 +64,7 @@ export function stateText(r: RunInfo): { text: string; tone: Tone } {
 const REASON: Record<RunReason, string> = {
   start: 'AI를 켜지 못했다',
   copy: '일할 복사본을 만들지 못했다',
-  login: 'AI에 로그인이 안 되어 있다. 로그인한 뒤 다시 맡긴다',
+  login: 'AI에 로그인이 안 되어 있다. 설정 › AI 연결에서 로그인한 뒤 다시 맡긴다',
   limit: 'AI의 한도를 다 썼다. 다시 채워진 뒤에 맡긴다',
   denied: '허락받지 못한 것이 있어서 멈췄다',
   timeout: '너무 오래 걸려서 멈췄다',

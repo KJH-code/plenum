@@ -197,7 +197,10 @@ try {
     say(why);
     await failed.locator('.error').filter({ hasText: text }).waitFor(T);
     assert.doesNotMatch(await failed.locator('.error').innerText(), /인터넷/);
-    await failed.getByText('직접 해 보기', { exact: true }).click();
+    // 다시 하기로 안 풀리는 것은 직접 쓸 명령을 펼쳐 두고, 그 단추를 돋보이게 하지 않는다
+    const byHand = why === 'old';
+    assert.deepEqual([await failed.locator('.cmd').isVisible(), await button('Codex 설치 다시 하기').getAttribute('class')], [byHand, byHand ? 'btn' : 'btn primary']);
+    if (!byHand) await failed.getByText('직접 해 보기', { exact: true }).click();
     await fits(`실패 ${why}`);
     await shot(`3-failed-${why}`);
     await shot(`3-failed-${why}-390`, 390, 700);

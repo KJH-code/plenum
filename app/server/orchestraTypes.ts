@@ -36,6 +36,7 @@ export interface Copies {
 export interface WorkerSummary { name: string; ai: string; good_at: string; may: string; problem?: string }
 export type MergeResult = { state: 'merged' | 'denied' | 'waiting_for_user' | 'nothing' } | { state: 'conflict'; files: string[] } | { state: 'blocked'; files: string[]; why: string };
 export interface Orchestra {
+  leads(chatId: string): boolean;               // 이 채팅이 맡긴 일이 도는 중인가
   leaderMcp: LeaderMcpOf;
   chatOf(key: string): string | null;                         // 비밀 값 → 지휘자 채팅
   list(): Promise<WorkerSummary[]>;

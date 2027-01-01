@@ -35,7 +35,7 @@ export function AiButton({ ai, primary = false }: { ai: Ai; primary?: boolean })
   if (problem === 'failed' && !ai.info!.installed) return null; // Plenum 쪽 파일이 없는 것이다. AI 를 다시 깔아도 그대로다
   const again = problem !== 'login' && problem !== 'failed' && (job?.state === 'failed' || job?.state === 'cancelled');
   return (
-    <button type="button" className={`btn${primary ? ' primary' : ''}`} aria-label={`${ai.name} ${VERB[problem]}${again ? ' 다시 하기' : ''}`} disabled={problem !== 'login' && isRunning(s)}
+    <button type="button" className={`btn${primary && !(again && job.stuck) ? ' primary' : ''}`} aria-label={`${ai.name} ${VERB[problem]}${again ? ' 다시 하기' : ''}`} disabled={problem !== 'login' && isRunning(s)}
       onClick={() => (problem === 'login' ? s.login(id) : s.install(id))}>{again ? '다시 하기' : VERB[problem]}</button>
   );
 }
@@ -48,17 +48,18 @@ export function AiMore({ ai }: { ai: Ai }) {
   if (job?.state === 'running') return <div className="s-more hint">몇 분 걸릴 수 있다. 다른 화면에 가 있어도 계속된다.</div>;
   const bad = job && problem && problem !== 'login' && !s.settling && (job.state === 'failed' || job.state === 'cancelled') ? job : null;
   const error = s.error?.tool === ai.id ? s.error.text : null;
-  if (!bad && !error && !(problem === 'login' && s.opened === ai.id)) return null;
+  const opened = (problem === 'login' || !problem) && s.opened === ai.id;   // 준비됨이어도 다시 로그인할 수 있다
+  if (!bad && !error && !opened) return null;
   return (
     <div className="s-more">
-      {problem === 'login' && s.opened === ai.id && <p data-testid="login-opened" role="status">새로 열린 창에서 로그인한다. 끝나면 여기로 돌아온다.</p>}
+      {opened && <p data-testid="login-opened" role="status">새로 열린 창에서 로그인한다. 끝나면 여기로 돌아온다.</p>}
       {error && <p className="error" role="alert">{error}</p>}
       {bad?.state === 'cancelled' && <p className="muted">{bad.message}</p>}
       {bad?.state === 'failed' && (
         <div className="s-failed" data-testid="install-failed">
           <p className="error">{bad.message}</p>
           <details><summary>설치 프로그램이 남긴 글</summary><pre className="doc raw">{bad.output || '남긴 글이 없다'}</pre></details>
-          <details>
+          <details open={bad.stuck === 'by-hand'}>
             <summary>직접 해 보기</summary>
             <p className="muted">시작 메뉴에서 PowerShell을 찾아 열고, 이 줄을 붙여 넣은 뒤 Enter를 누른다.</p>
             <div className="s-cmd"><code className="cmd">{bad.manual}</code><Copy text={bad.manual} /></div>
@@ -70,7 +71,8 @@ export function AiMore({ ai }: { ai: Ai }) {
 }
 
 const OPEN = { kind: 'open' } as const;
-function AiRows({ ais, primary = [] }: { ais: Ais; primary?: SetupAi[] }) {
+// relogin: 준비됨이어도 다시 로그인할 수 있게 한다. 만료된 로그인은 확인할 때는 멀쩡해 보인다(로그인 파일이 그대로 있다)
+function AiRows({ ais, primary = [], relogin = false }: { ais: Ais; primary?: SetupAi[]; relogin?: boolean }) {
   const s = useContext(SetupContext);
   return (
     <ul className="s-rows" aria-label="AI 목록" data-checking={ais.checking}>
@@ -86,7 +88,10 @@ function AiRows({ ais, primary = [] }: { ais: Ais; primary?: SetupAi[] }) {
               {problem && !running && s.info && (!mine || problem === 'old-version') && <div className="hint">{a.info!.hint}{!mine && DOCS[a.id] && problem !== 'login' && <> <a href={DOCS[a.id]} target="_blank" rel="noreferrer">설치 안내</a></>}</div>}
               {problem === 'failed' && mine && <div className="hint">{failedHint(a)}</div>}
             </div>
-            <div className="s-acts"><AiButton ai={a} primary={primary.some((id) => id === a.id)} /></div>
+            <div className="s-acts">
+              <AiButton ai={a} primary={primary.some((id) => id === a.id)} />
+              {relogin && mine && a.info && !problem && !running && <button type="button" className="btn ghost" aria-label={`${a.name} 다시 로그인`} onClick={() => s.login(a.id as SetupAi)}>다시 로그인</button>}
+            </div>
             <AiMore ai={a} />
           </li>
         );
@@ -141,13 +146,15 @@ export function StartPage({ ais, menu, onAdd, onAdded }: { ais: Ais; menu: React
 export function AiSettings({ ais }: { ais: Ais }) {
   const s = useContext(SetupContext);
   const noGit = s.info?.git === false;
-  useBackCheck(anyProblem(ais) || noGit, ais.recheck);
+  const { recheck } = ais;
+  useEffect(() => { recheck(); }, [recheck]);   // 대화하다가 로그인이 풀려서 왔을 수 있다
+  useBackCheck(anyProblem(ais) || noGit, recheck);
   const error = s.error?.tool === 'git' ? s.error.text : null;
   return (
     <>
       <div className="title-row plist-head"><h1>AI 연결</h1><Recheck ais={ais} /></div>
       {ais.error && <p className="error" role="alert">AI 상태를 확인하지 못했다. {ais.error}</p>}
-      <div className="narrow"><AiRows ais={ais} /></div>
+      <div className="narrow"><AiRows ais={ais} relogin /></div>
       <div className="narrow">
         <h2>함께 쓰는 프로그램</h2>
         <ul className="s-rows" aria-label="함께 쓰는 프로그램">

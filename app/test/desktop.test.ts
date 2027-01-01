@@ -82,11 +82,12 @@ it('asnode.js: 진짜로 띄운 자식은 환경 변수를 안 물려받고, pro
 // ── 켜기·끄기 ──
 it('trackBusy: 답하는 중·카드로 기다리는 채팅과 도는 맡긴 일만 센다. 맡긴 일의 채팅은 두 번 세지 않는다', () => {
   let tell!: (chat: any, ev: any) => void, other = false;
+  const at = { moving: false, setup: false, clones: false };
   const chats: Record<string, string> = {}, runs: Record<string, string> = {};
   const busy = trackBusy({
     chats: { onEvent: (f: any) => { tell = f; return () => {}; }, get: (id: string) => (id in chats ? { state: chats[id] } : null) },
-    orchestra: { get: (id: string) => (id in runs ? { state: runs[id] } : null), moving: () => false },
-    setup: { busy: () => false }, clones: { busy: () => false },
+    orchestra: { get: (id: string) => (id in runs ? { state: runs[id] } : null), moving: () => at.moving },
+    setup: { busy: () => at.setup }, clones: { busy: () => at.clones },
   } as any, () => other);
   expect(busy()).toEqual({ chats: 0, runs: 0, other: false });
   for (const s of ['starting', 'running', 'waiting', 'idle', 'ended']) { chats[s] = s; tell({ chatId: s }, { type: 'state' }); tell({ chatId: s }, { type: 'init' }); }
@@ -96,6 +97,9 @@ it('trackBusy: 답하는 중·카드로 기다리는 채팅과 도는 맡긴 일
   delete chats.running; delete runs.running; chats.waiting = 'idle'; other = true;   // 지운 것, 끝난 것
   expect(busy()).toEqual({ chats: 1, runs: 2, other: true });
   expect(busyCount(busy())).toBe(4);
+  other = false;   // AI 설치·레포 받기·맡긴 일 합치기 가운데 하나만 돌아도
+  for (const k of ['moving', 'setup', 'clones'] as const) { at[k] = true; expect(busy().other, k).toBe(true); at[k] = false; }
+  expect(busy().other).toBe(false);
 });
 
 it('startServer: 디스크에 열쇠를 안 남기고, 도는 채팅을 세고, 끄면 채팅과 서버가 끝난다', async () => {

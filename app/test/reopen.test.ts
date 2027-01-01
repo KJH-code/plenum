@@ -80,6 +80,31 @@ describe('Codex', () => {
     }
   });
 
+  it('로그인 때문에 거절당한 대화는 다음 글에서 다시 띄워 새 로그인으로 잇는다. 맡긴 일이 도는 동안은 닫지 않는다', async () => {
+    const b = makeBox(), s = await serve(b), l = await s.lead({ text: steps('해', [{ say: '준비' }]) });
+    const refused = async (id: string) => {
+      const n = of(s, id, 'result').length;
+      expect((await say(s, id, steps('또', [{ error: { code: -32000, message: 'Authentication required' } }]))).chat.chatId).toBe(id);
+      await until(() => of(s, id, 'result').length > n);
+      await idle(s, id);
+    };
+    await refused(l.id);
+    const next = await say(s, l.id, '다시 보냄');
+    expect([next.status, next.chat.chatId === l.id, next.chat.sessionId]).toEqual([200, false, l.sid]);
+    await idle(s, next.chat.chatId);
+    expect(opened(b).map((m) => m.method)).toEqual(['session/new', 'session/load']);
+    expect((await say(s, next.chat.chatId, '셋째')).chat.chatId).toBe(next.chat.chatId);   // 잘 된 뒤로는 그대로
+    await idle(s, next.chat.chatId);
+    await s.hire();
+    const lead = (await say(s, next.chat.chatId, '도구를 붙인다')).chat.chatId;
+    await idle(s, lead);
+    const run = await s.give(lead, [{ hang: true }]);
+    await until(() => s.orchestra.get(run.id)!.state === 'running');
+    await refused(lead);
+    expect((await say(s, lead, '맡긴 일이 도는 중')).chat.chatId).toBe(lead);
+    expect(s.orchestra.get(run.id)!.state).toBe('running');
+  });
+
   it('거부한 파일 고치기는 뒤에서 도는 명령이 아니다: 그 뒤 보낸 글로 도구를 붙인다', async () => {
     const b = makeBox(), s = await serve(b), l = await s.lead({ text: steps('해', [{ say: '준비' }]) });
     await say(s, l.id, steps('고쳐', [{ edit: [{ path: path.join(b.dir, 'a.txt'), old: '하나', new: '둘' }] }]));

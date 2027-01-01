@@ -5,7 +5,7 @@ import {
   type Card, type CardReply, type ChatConflict, type ChatEvent, type ChatInfo, type ChatState, type Limits, type ModeName, type ProviderLimits, type SessionSummary, type TranscriptItem, type WorkerRun,
 } from './api';
 import { CARD_GREW, Line, Mark, PermissionCard, permTitle, QuestionCard, resolvedText, Safe, UnknownCard, type Resolved } from './Cards';
-import { AiProblem, PROBLEM_ID, SessionProblem } from './AiPick';
+import { AiProblem, LoginLost, PROBLEM_ID, SessionProblem } from './AiPick';
 import { CLAUDE, gateOf, type AiLimits, type Ais } from './ais';
 import { AiMark } from './common';
 import { chatDraft, drafts, NEW_DRAFT, sessionDraft, useDraft } from './drafts';
@@ -49,8 +49,9 @@ export interface ChatView {
   gen: number;                // 끝난 채팅을 같은 세션으로 다시 시작하면 seq 가 1부터 → 줄 key 가 겹치지 않게
   asked: Record<string, string>; // 도구 호출 ID → 그 호출을 물은 카드(또는 자동 허용) 줄의 key
   runs: Runs;                 // 다른 AI 에게 맡긴 일(오른쪽 칸)
+  loginLost: boolean;         // 지난 글이 로그인 때문에 거절당했다. 다음 글을 보내면 내린다
 }
-export const emptyView = (): ChatView => ({ lastSeq: 0, items: [], workers: {}, state: null, mode: null, sessionId: null, model: null, permission: null, turnWorkers: null, gen: 0, asked: {}, runs: {} });
+export const emptyView = (): ChatView => ({ lastSeq: 0, items: [], workers: {}, state: null, mode: null, sessionId: null, model: null, permission: null, turnWorkers: null, gen: 0, asked: {}, runs: {}, loginLost: false });
 
 const runsOf = (v: ChatView): ToolRun[] => v.items.flatMap((it) => (it.k === 'tools' ? it.tools : []));
 // 턴이 끝났는데 결과가 없는 도구는 더 돌지 않는다
@@ -94,7 +95,7 @@ export function applyEvent(v: ChatView, ev: ChatEvent): boolean {
   const last = v.items[v.items.length - 1];
   switch (ev.type) {
     case 'init': v.sessionId = ev.sessionId || v.sessionId; v.model = ev.model ?? v.model; v.permission = ev.permissionMode ?? v.permission; break;
-    case 'user': v.items.push({ k: 'user', key, text: ev.text }); v.turnWorkers = null; break;
+    case 'user': v.items.push({ k: 'user', key, text: ev.text }); v.turnWorkers = null; v.loginLost = false; break;
     case 'text-delta': {
       const it = v.items.find((x) => x.k === 'text' && x.messageId === ev.messageId && !x.final) as Extract<Item, { k: 'text' }> | undefined;
       if (it) it.text += ev.text;
@@ -163,6 +164,7 @@ export function applyEvent(v: ChatView, ev: ChatEvent): boolean {
     }
     case 'exit': endChat(v); break;
     case 'notice':
+      if (ev.code === 'login') v.loginLost = true;
       if (ev.code !== 'unknown-request') v.items.push({ k: 'notice', key, level: ev.level, message: ev.message, code: ev.code }); // 모르는 요청은 카드가 안내한다
       break;
     default: break;
@@ -574,6 +576,7 @@ export function Chat(props: ChatProps) {
         if (!applyEvent(viewRef.current, ev)) return;
         if (ev.type === 'init' && ev.sessionId) drafts.link(chatId, ev.sessionId);
         if (ev.type === 'init' && newModels.current) { newModels.current = false; cbRef.current.ais.reload(); }   // 시작하면서 모델 목록을 알게 됐다
+        if (ev.type === 'notice' && ev.code === 'login') cbRef.current.ais.recheck();
         if (ev.type === 'unsent') takeBackNow.current(chatId);
         else if (ev.type === 'state' && lostNowRef.current()) void leaveChat(chatId);
         if (ev.type === 'provider-limits') cbRef.current.onAiLimits(ev.provider, ev.limits);
@@ -888,7 +891,7 @@ export function Chat(props: ChatProps) {
         {err && <Line level="error">{err}</Line>}
         {runsErr && <Line level="error" testid="runs-error">{runsErr}</Line>}
         {lostNow && <SessionProblem lost={lostNow} ais={ais} looking={looking} onRetry={() => { setTries((t) => t + 1); recheck(); }} />}
-        {askAgain && aiInfo && <AiProblem ai={aiInfo} ais={ais} />}
+        {askAgain && aiInfo ? <AiProblem ai={aiInfo} ais={ais} /> : v.loginLost && aiInfo && <LoginLost ai={aiInfo} />}
         {hasRuns && !wide && <RunsLine runs={runs} off={runsOff} open={overlay} onOpen={() => setOver(true)} btn={lineRef} />}
         <div className="composer">
           <label htmlFor="composer" className="sr-only">메시지</label>

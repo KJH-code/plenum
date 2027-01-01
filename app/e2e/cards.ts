@@ -72,7 +72,13 @@ const snap = async (name: string, c: Locator) => {
   await page.setViewportSize(was);
   await page.waitForTimeout(100);
 };
-const allow = async (c: Locator) => { await c.getByRole('button', { name: '허용', exact: true }).click(); await c.getByTestId('card-result').waitFor(T); };
+// 답한 카드의 "허용"은 명령이 아무리 길어도 한 줄이다(글자마다 꺾이지 않는다)
+const allow = async (c: Locator) => {
+  await c.getByRole('button', { name: '허용', exact: true }).click();
+  const done = c.getByTestId('card-result');
+  await done.waitFor(T);
+  if (await done.innerText() === '허용') assert.ok((await done.boundingBox())!.height < 30, `"허용"이 꺾였다: ${(await c.innerText()).slice(0, 60)}`);
+};
 // 칸의 마지막 글자가 칸 안쪽(보이는 곳)에 있는지
 const lastVisible = (box: Locator) => box.evaluate((e) => {
   const w = document.createTreeWalker(e, NodeFilter.SHOW_TEXT);

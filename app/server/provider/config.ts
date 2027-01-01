@@ -194,7 +194,8 @@ export function loadProviders(cfgDir: string, appDir = APP_DIR): LoadedProviders
 }
 
 // 채팅·감지가 띄울 claude 명령(두 단을 합친 것)
-export const claudeCommand = (cfgDir: string): ProviderConfig['command'] => loadProviders(cfgDir).providers.find((p) => p.id === 'claude')!.command;
+export const claudeConfig = (cfgDir: string): ProviderConfig => loadProviders(cfgDir).providers.find((p) => p.id === 'claude')!;
+export const claudeCommand = (cfgDir: string): ProviderConfig['command'] => claudeConfig(cfgDir).command;
 
 // 화면의 단추로 깔고 로그인할 수 있는 곳인가(server/setup.ts 가 해 준다). 터미널을 쓰라는 말 대신 단추가 있는 곳을 알려 준다
 export const SETUP_PLACE = '설정 › AI 연결에서';

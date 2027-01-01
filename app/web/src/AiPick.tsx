@@ -1,5 +1,5 @@
 // AI 고르기 카드(새 세션 화면)와, 고른 AI 를 못 쓸 때 무엇을 하면 되는지
-import { useContext } from 'react';
+import { useContext, useState } from 'react';
 import type { Limits, ProviderProblem } from './api';
 import { CLAUDE, firstLimit, gateOf, PROBLEM, type Ai, type AiLimits, type Ais } from './ais';
 import { AiMark } from './common';
@@ -62,6 +62,21 @@ export function AiProblem({ ai, ais, id = PROBLEM_ID }: { ai: Ai; ais: Ais; id?:
       <AiButton ai={ai} />
       <button type="button" className="btn small again" disabled={ais.checking} onClick={ais.recheck}>{ais.checking ? '확인하는 중…' : '다시 확인'}</button>
       <AiMore ai={ai} />
+    </div>
+  );
+}
+
+// 대화하는 중에 로그인이 풀렸다. 만료된 것은 상태를 확인해도 준비됨으로 나온다 → 확인 결과와 상관없이 단추를 준다. 단추가 없는 OS 는 대화 줄의 글이 방법을 말한다
+export function LoginLost({ ai }: { ai: Ai }) {
+  const s = useContext(SetupContext);
+  const [went, setWent] = useState(false);   // 돌아온 뒤에도 남는다: 로그인이 됐는지는 다시 보내 봐야 안다
+  if (!hasButtons(s, ai.id)) return null;
+  const id = ai.id, error = s.error?.tool === id ? s.error.text : null;
+  return (
+    <div className="notice ai-problem" data-testid="login-lost">
+      <div role="status"><b>{ai.name} — 로그인이 풀렸다</b><div>{went && !error ? '새로 열린 창에서 로그인한다. 로그인했으면 다시 보낸다.' : '로그인을 누르면 새 창이 열린다. 그 창에서 로그인하고 돌아와서 다시 보낸다.'}</div></div>
+      <button type="button" className="btn" aria-label={`${ai.name} 로그인`} onClick={() => { setWent(true); s.login(id); }}>로그인</button>
+      {error && <p className="error" role="alert">{error}</p>}
     </div>
   );
 }

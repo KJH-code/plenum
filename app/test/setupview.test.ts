@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { ProviderInfo, SetupInfo, SetupJob } from '../server/chatTypes.ts';
 import { aiName, type Ai, type Ais } from '../web/src/ais.ts';
-import { AiPicker, AiProblem } from '../web/src/AiPick.tsx';
+import { AiPicker, AiProblem, LoginLost } from '../web/src/AiPick.tsx';
 import { catsFor } from '../web/src/Settings.tsx';
 import { AiSettings, StartPage } from '../web/src/Setup.tsx';
 import { elapsed, nextStep, NO_SETUP, SetupContext, type Setup } from '../web/src/setupState.ts';
@@ -62,6 +62,26 @@ describe('안내와 단추(Windows)', () => {
     const ours = ai('codex', 'failed', 'Codex 연결 파일(codex-acp)이 없다. Plenum 을 다시 설치한다');
     ours.info!.installed = false;
     for (const html of [problem(ours), start([ours])]) { expect(html).toContain('Plenum 을 다시 설치한다'); expect(html).not.toContain('>다시 설치</button>'); }
+  });
+  it('다시 하기로 안 풀리는 실패: 그 단추가 돋보이지 않고, 직접 쓸 명령이 있으면 펼쳐 둔다', () => {
+    const at = (stuck?: SetupJob['stuck']) => start([ai('claude', 'not-installed'), ai('codex', 'not-installed')], setup({ job: job({ state: 'failed', message: '이유', stuck }) }));
+    const redo = (html: string) => /class="([^"]*)" aria-label="Codex 설치 다시 하기"/.exec(html)![1];
+    expect([at(), at('by-hand'), at('other-copy')].map(redo)).toEqual(['btn primary', 'btn', 'btn']);
+    expect([at(), at('by-hand'), at('other-copy')].map((h) => /<details open="">\s*<summary>직접 해 보기/.test(h))).toEqual([false, true, false]);
+  });
+  it('준비됨이어도 설정에서는 다시 로그인할 수 있다(만료된 로그인은 준비됨으로 보인다). 첫 화면에는 없다', () => {
+    const list = [ai('claude', 'not-installed'), ai('codex', null), ai('my-ai', null)];
+    const set = (s: Setup) => draw(s, createElement(AiSettings, { ais: ais(list) }));
+    expect(set(setup()).match(/aria-label="[^"]* 다시 로그인"/g)).toEqual(['aria-label="Codex 다시 로그인"']);
+    expect(set(setup({}, { opened: 'codex' }))).toContain('새로 열린 창에서 로그인한다');
+    expect(set(setup({ job: job() }))).not.toContain('다시 로그인');
+    for (const html of [set(NO_SETUP), set(setup(null)), start(list)]) expect(html).not.toContain('다시 로그인');
+  });
+  it('대화하다가 로그인이 풀렸다: 상태가 준비됨이어도 로그인 단추. 단추가 없는 OS 에서는 대화 줄의 글만', () => {
+    const lost = (s: Setup) => draw(s, createElement(LoginLost, { ai: ai('codex', null) }));
+    expect(lost(setup())).toMatch(/로그인이 풀렸다[\s\S]*다시 보낸다[\s\S]*>로그인<\/button>/);
+    expect(lost(setup({}, { error: { tool: 'codex', text: '창을 열지 못했다' } }))).toContain('창을 열지 못했다');
+    expect([lost(NO_SETUP), lost(setup(null))]).toEqual(['', '']);
   });
   it('설정으로 더한 AI 에는 단추가 없고 서버의 안내를 그대로', () => {
     const html = problem(ai('my-ai', 'not-installed', 'my-ai 를 설치하고 다시 확인한다'));

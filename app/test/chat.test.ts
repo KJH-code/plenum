@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { chatArgs, chatEnv, pluginCacheRule, createChatManager, LIMIT_UNKNOWN_RESET, type ChatManager } from '../server/chat.ts';
 import type { Card, CardReply, ChatEvent } from '../server/chatTypes.ts';
 import { readLimits, readSessions, saveLimits } from '../server/store.ts';
@@ -292,6 +292,25 @@ describe('합성 대본', () => {
     expect(s.fake.stdin().find((x) => x.type === 'control_response')).toEqual({ type: 'control_response', response: { subtype: 'error', request_id: 'el-1', error: 'Plenum 채팅이 처리하지 못하는 요청' } });
     await expect(Promise.resolve().then(() => m.respond(id, { requestId: 'el-1', action: 'allow' }))).rejects.toMatchObject({ status: 409 });
     await expect(Promise.resolve().then(() => m.respond(id, { requestId: 'nope', action: 'allow' }))).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('대화하는 중에 로그인이 풀리면 어디서 로그인하는지 말한다. 답으로 나온 같은 글에는 속지 않는다', async () => {
+    const s = setup(), file = path.join(s.root, 'login.jsonl'), EN = 'Failed to authenticate. API Error: 401 OAuth token has expired.';
+    const says = (text: string, error?: string) => ({ dir: 'out', msg: { type: 'assistant', message: { id: `m${text.length}${error}`, content: [{ type: 'text', text }] }, parent_tool_use_id: null, ...(error ? { error } : {}) } }) as const;
+    writeScript(file, [...HELLO, { dir: 'out', msg: INIT('2.1.323') },
+      says(EN, 'authentication_failed'), { dir: 'out', msg: { ...RESULT, is_error: true, result: EN } }, { dir: 'in', msg: { type: 'user' } },
+      says(EN), { dir: 'out', msg: { ...RESULT, result: EN } }, { dir: 'in', msg: { type: 'user' } },
+      { dir: 'out', msg: { ...RESULT, is_error: true, result: 'Not logged in · Please run /login' } }, { dir: 'exit', code: 0 }]);
+    const m = manager(s, s.fake.env({ script: file })), { chat: { chatId: id } } = await m.start(s.project, { text: '안녕' });
+    const results = () => events(m, id).filter((e) => e.type === 'result'), notices = () => events(m, id).filter((e) => e.type === 'notice').map((e: any) => [e.level, e.code, e.message]);
+    const text = `Claude 로그인이 필요하다 — ${process.platform === 'win32' ? '설정 › AI 연결에서 로그인을' : '터미널에서 claude auth login 을'} 하고 다시 보낸다`;
+    await vi.waitFor(() => expect(results()).toHaveLength(1), 10000);
+    expect([results()[0], notices()]).toMatchObject([{ isError: true, text }, [['error', 'login', text]]]);
+    expect((await m.say(id, '둘')).chat.chatId).toBe(id);   // claude 는 떠 있는 채로 새 로그인을 읽는다
+    await vi.waitFor(() => expect(results()).toHaveLength(2), 10000);
+    expect([results()[1], notices().length]).toMatchObject([{ isError: false, text: EN }, 1]);
+    m.send(id, '셋');
+    await vi.waitFor(() => expect(notices()).toEqual([['error', 'login', text], ['error', 'login', text]]), 10000);
   });
 
   it('turnAt: 시작할 때와 글을 보낼 때(이어하기로 전달된 글 포함)만 바뀌고, 답 이벤트로는 안 바뀐다', async () => {

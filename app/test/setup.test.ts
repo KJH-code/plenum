@@ -233,12 +233,20 @@ describe('깔고 나서 켜 본다', () => {
     const m = make({ env: { ...baseEnv(), CODEX_PATH: old }, disk: [old, CODEX_EXE], opts: { versionOf: RUN("console.log('codex-cli 0.165.9')") } });
     await m.setup.install('codex');
     const j = await m.done();
-    expect([j.state, j.message]).toEqual(['failed', `새로 깔았지만 Plenum 은 다른 Codex(0.165.9)를 쓴다. 0.166.0 이상이 있어야 한다: ${old}`]);
+    expect([j.state, j.stuck, j.message]).toEqual(['failed', 'other-copy', `새로 깔았지만 Plenum 은 다른 Codex(0.165.9)를 쓴다: ${old}. 그것을 0.166.0 이상으로 올리거나 지우고 다시 확인한다`]);
+  });
+  it('옛 단독 설치본 때문에 멈췄으면 다시 하기로는 안 풀린다고 표시한다', async () => {
+    for (const [ai, stuck] of [['codex', 'by-hand'], ['claude', undefined]] as const) {
+      const m = make({ script: "console.error('Cannot replace older standalone install without confirmation: C:\\\\x\\nAt line:514 char:9'); process.exit(1)" });
+      await m.setup.install(ai);
+      const j = await m.done();
+      expect([j.state, j.stuck]).toEqual(['failed', stuck]);
+    }
   });
   it('답이 늦으면 실패로 치지 않는다. 취소·끄기에 같이 끝난다', async () => {
     for (const how of ['시간', 'cancel', 'shutdown', 'killNow'] as const) {
       const file = path.join(tmpDir('홍길동 켜기-'), 'pids');
-      const m = make({ disk: [CODEX_EXE], opts: { versionOf: RUN(HANG(file)), ...(how === '시간' ? { checkMs: 1500 } : {}) } });
+      const m = make({ disk: [CODEX_EXE], opts: { versionOf: RUN(HANG(file)), checkMs: how === '시간' ? 1500 : 600_000 } });   // 시간이 다 돼서 끝난 것을 취소로 끝났다고 보지 않게
       await m.setup.install('codex');
       await until(() => fs.existsSync(file) && fs.readFileSync(file, 'utf8').includes(' '));
       expect(m.setup.info().job!.state).toBe('running');

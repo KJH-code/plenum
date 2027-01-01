@@ -109,6 +109,7 @@ summary.c-done-line:hover { color: var(--fg-text); }
 .c-done-what { flex: 0 1 auto; font-size: var(--fs-xs); line-height: 22px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .c-done-line .c-done-what { min-width: 64px; }
 .c-result { color: var(--fg-muted); }
+.c-done-line > .c-result { flex: none; max-width: 60%; }
 .c-done-body { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
 .c-done-body .cmd, .c-done-body .diff { background: var(--bg-side); color: var(--fg-muted); }
 

@@ -198,7 +198,7 @@ describe('시작 실패', () => {
   });
 
   it('대화하는 중에 로그인이 풀려도 같은 곳을 알려 준다', async () => {
-    for (const platform of ['linux', 'win32'] as const) {
+    for (const platform of new Set([process.platform, 'win32' as const])) {   // Windows 에서 다른 OS 인 척하면 C:\ 경로를 못 찾는다
       const s = setup(), exe = path.join(s.root, 'codex.exe');
       fs.writeFileSync(exe, '');
       const m = manager({ ...s, env: { ...s.env, CODEX_PATH: exe } }, { platform });
@@ -206,8 +206,8 @@ describe('시작 실패', () => {
       await until(() => of(m, id, 'result').length === 1, '첫 답');
       m.send(id, steps('또', [{ error: { code: -32000, message: 'Authentication required' } }]));
       await until(() => notices(m, id).length > 0, '알림');
-      const text = `Codex 로그인이 필요하다 — ${platform === 'win32' ? '설정 › AI 연결에서 로그인을' : '터미널에서 codex login 을'} 하고 다시 시작한다`;
-      expect(notices(m, id)).toEqual([['error', text]]);
+      const text = `Codex 로그인이 필요하다 — ${platform === 'win32' ? '설정 › AI 연결에서 로그인을' : '터미널에서 codex login 을'} 하고 다시 보낸다`;
+      expect(of(m, id, 'notice').map((n) => [n.level, n.code, n.message])).toEqual([['error', 'login', text]]);
       expect(of(m, id, 'result').at(-1)).toMatchObject({ isError: true, text });
       await m.shutdownAll(3000);
     }
@@ -601,6 +601,22 @@ describe('지난 세션 API', () => {
     h.refresh();
     await until(() => got.length === 2, '둘째 한도');
     expect(got).toEqual([12, 100]);
+  });
+  it('지난 기록을 여는 동안 로그인이 풀렸으면 어디서 로그인하는지 말한다', async () => {
+    for (const platform of new Set([process.platform, 'win32' as const])) {
+      const s = setup(), exe = path.join(s.root, 'codex.exe');
+      fs.writeFileSync(exe, '');
+      s.env.CODEX_PATH = exe;
+      const m = manager(s), { chat: { chatId: id } } = await m.start(s.project, { ...CODEX, text: '안녕' });
+      await idle(m, id);
+      await m.close(id);
+      const h = createHelpers({ cfgDir: s.cfgDir, env: s.env, platform });
+      cleanups.push(() => h.shutdown());
+      h.refresh();
+      await until(() => h.sessionsOf(s.project.path).length === 1, '목록');
+      s.env.FAKE_ACP_LOGIN = 'needed';
+      await expect(h.transcript(h.sessionsOf(s.project.path)[0])).rejects.toMatchObject({ status: 400, message: `Codex 로그인이 필요하다 — ${platform === 'win32' ? '설정 › AI 연결에서 로그인' : '터미널에서 codex login'}` });
+    }
   });
   it('기록을 읽은 프로세스가 세션을 놓은 뒤에 이어한다', async () => {
     const s = setup({ FAKE_ACP_LINGER: '700' });

@@ -130,7 +130,7 @@ export function createHandler(opts: ServerOptions = {}) {
   let activityRef: ReturnType<typeof createActivity> | null = null;
   // ACP(Codex 등)의 지난 세션·한도를 물어보는 도우미. 한도는 채팅 매니저가 한곳에 둔다
   const helpers = createHelpers({ cfgDir, env, ...opts.helperOptions, onQuota: (id, windows) => chats.setProviderLimits(id, windows) });
-  const chats: ChatManager = opts.chats ?? createChatManager({ cfgDir, env, deps: { caps: providers.claude, released: helpers.released, workerModel: kitModel, terminalAlive: (sid) => activityRef?.terminalAlive(sid) ?? false, leaderMcp: (id) => orchestra.leaderMcp(id), ...opts.chatDeps } });
+  const chats: ChatManager = opts.chats ?? createChatManager({ cfgDir, env, deps: { caps: providers.claude, released: helpers.released, workerModel: kitModel, terminalAlive: (sid) => activityRef?.terminalAlive(sid) ?? false, leaderMcp: (id) => orchestra.leaderMcp(id), leads: (id) => orchestra.leads(id), ...opts.chatDeps } });
   // 다른 AI 에게 일 맡기기. 도구 서버 /mcp 는 지휘하는 채팅의 비밀 값으로 막는다
   const orchestra = createOrchestra({ cfgDir, env, chats, providers: async () => (await providers.list()).providers, ...opts.orchestraOptions });
   const mcp = createMcp({ orchestra, chats, pingMs: opts.orchestraOptions?.pingMs });

@@ -509,6 +509,7 @@ export function createOrchestra(o: OrchestraOptions): OrchestraServer {
 
   const self: OrchestraServer = {
     setPort(p) { port = p; },
+    leads: (chatId) => [...runs.values()].some((r) => r.leader === chatId && isActive(r)),
     leaderMcp(chatId) {
       for (const id of keys.keys()) if (!alive(id)) keys.delete(id); // 시작하지 못한 채팅의 것
       if (closing || port === null) return null;

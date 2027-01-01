@@ -189,6 +189,7 @@ export function createClaudeDriver(opts: { hookNonce?: string | null; memory?: M
   // tool_use_id → 우리 PreToolUse 훅이 알려 준 셸의 실제 폴더. null = 같은 id 에 다른 값이 와서 모름(자동 허용 안 함)
   const cwdByToolUse = new Map<string, string | null>();
   let intN = 0;
+  let refused = false;                         // 이번 턴에 로그인 때문에 거절당했다. result 를 받으면 내린다
   let interrupted = false;                     // 이번 턴에 interrupt() 를 만들었음. result 를 받으면 내린다
   let thrown = 0;                              // decode 가 안에서 잡은 예외 수(계약 테스트 (b) 가 0 인지 본다)
 
@@ -338,6 +339,7 @@ export function createClaudeDriver(opts: { hookNonce?: string | null; memory?: M
         const msg = m.message;
         if (!isObj(msg) || !Array.isArray(msg.content)) { hit('assistant/no-content'); return [unknown(raw, 'field', 'assistant')]; }
         const parent = str(m.parent_tool_use_id);
+        if (m.error === 'authentication_failed') refused = true;
         const out: ProviderEvent[] = [];
         for (const b of msg.content) {
           if (!isObj(b)) continue;
@@ -386,11 +388,13 @@ export function createClaudeDriver(opts: { hookNonce?: string | null; memory?: M
         const isError = !!m.is_error;
         const wasInterrupted = interrupted;
         interrupted = false;
+        const authLost = isError && (refused || /· Please run \/login/.test(str(m.result) ?? ''));
+        refused = false;
         // 턴이 끝나면 claude 가 답을 더 기다리지 않는다(앱도 카드를 취소한다)
         pending.clear();
         return [{
           ...base(), type: 'turnEnd', stopReason: stopReasonOf(rawSubtype, isError, wasInterrupted), text: str(m.result),
-          deniedCount: Array.isArray(m.permission_denials) ? m.permission_denials.length : 0, rawSubtype, isError,
+          deniedCount: Array.isArray(m.permission_denials) ? m.permission_denials.length : 0, rawSubtype, isError, ...(authLost ? { authLost: true as const } : {}),
         }];
       }
       default:
