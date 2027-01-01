@@ -32,7 +32,7 @@ DevVault: Projects/jh-kit
 - 진짜 Codex 흐름: `CODEX_PATH=<codex 실행 파일> npm run e2e:codex` (가짜 모델 서버, 로그인·OpenAI 요청 없음)
 - 맡기기 진짜 흐름: `CLAUDE_PATH=<claude 실행 파일> CODEX_PATH=<codex 실행 파일> npm run e2e:orch` (모델만 가짜, 사용자 설정은 안 읽는다). 샌드박스: `CODEX_PATH=… npm run e2e:sandbox [-- --all]`. 둘 다 홈 아래에 임시 프로젝트를 만든다(임시 폴더는 Codex 가 원래 쓸 수 있는 곳이라 검사가 안 된다)
 - 데스크톱(`desktop/`에서): `npm ci` → `npm run pack`(이 OS 의 폴더만) → `CODEX_PATH=<codex> npm run e2e`(화면 없는 Linux 는 `xvfb-run -a` 를 앞에). 설치 파일은 `npm run dist` — NSIS 가 Windows(또는 wine)를 써서 클라우드 세션에서는 CI 로만 만든다. 창만 띄우기 `npm start`
-- CI: `.github/workflows/test.yml` (ubuntu·windows, 한글 임시 폴더, 새 클론 연기 테스트. `desktop` 작업은 Windows 에서 설치 파일을 만들어 깔고, 첫 화면의 단추로 진짜 Codex·Claude Code 를 깔고, 파일을 고치고, 지운다. 화면 그림은 artifact `desktop-shots`)
+- CI: `.github/workflows/test.yml` (ubuntu·windows, 한글 임시 폴더, 새 클론 연기 테스트. `desktop` 작업은 Windows 에서 설치 파일을 만들어 깔고, 첫 화면의 단추로 진짜 Codex·Claude Code 를 깔고, 파일을 고치고, 지운다. 화면 그림은 artifact `desktop-shots`. 손으로 켜면서 `draft` 를 고르면 `draft` 작업이 깔아 본 설치 파일을 비공개 초안 Release 에 올린다. 설치 파일을 artifact 로 올리지 않는다 — 공개 레포라 누구나 받는다)
 - 설정 파일: `%APPDATA%\plenum\config.json` (그 밖 `~/.config/plenum`, 테스트는 `PLENUM_CONFIG_DIR`). 설치본은 `~/.claude/plugins/installed_plugins.json`(`CLAUDE_CONFIG_DIR`)
 
 ## 규칙
