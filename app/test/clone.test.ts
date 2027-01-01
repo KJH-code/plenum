@@ -34,7 +34,9 @@ function box() {
   if (process.platform === 'win32') fs.writeFileSync(path.join(bin, 'git.cmd'), `@"${process.execPath}" "%~dp0git.mjs" %*\r\n`);
   else fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, { mode: 0o755 });
   saveConfig({ ...defaultConfig(), cloneDir }, cfgDir);
-  const env: NodeJS.ProcessEnv = { ...process.env, PATH: bin, Path: bin, FAKE_GIT_PIDS: pidFile };
+  // Windows 는 git.cmd 를 cmd.exe 가 돌린다 → 시스템 폴더도 있어야 한다(진짜 git 은 거기에 없다)
+  const PATH = [bin, ...(process.platform === 'win32' ? [path.join(process.env.SystemRoot!, 'System32')] : [])].join(path.delimiter);
+  const env: NodeJS.ProcessEnv = { ...process.env, PATH, Path: PATH, FAKE_GIT_PIDS: pidFile };
   const pids = () => { try { return fs.readFileSync(pidFile, 'utf8').split('\n').filter(Boolean).map(Number); } catch { return []; } };
   return { root, bin, cloneDir, cfgDir, env, pids, at: (n: string) => path.join(cloneDir, n), git: resolveCommand('git', env)! };
 }
